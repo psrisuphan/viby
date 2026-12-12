@@ -751,13 +751,23 @@ impl Database {
     // Library folder operations
     // =========================================================================
 
+    #[cfg(test)]
     pub fn add_library_folder(&self, path: &str) -> SqlResult<()> {
-        let id = uuid::Uuid::new_v4().to_string();
-        self.writer().execute(
-            "INSERT OR IGNORE INTO library_folders (id, path) VALUES (?1,?2)",
-            params![id, path],
-        )?;
-        Ok(())
+        self.add_library_folders(&[path.to_owned()])
+    }
+
+    pub fn add_library_folders(&self, paths: &[String]) -> SqlResult<()> {
+        let conn = self.writer();
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO library_folders (id, path) VALUES (?1, ?2) ON CONFLICT(path) DO NOTHING",
+            )?;
+            for path in paths {
+                insert.execute(params![uuid::Uuid::new_v4().to_string(), path])?;
+            }
+        }
+        tx.commit()
     }
 
     pub fn remove_library_folder(&self, path: &str) -> SqlResult<()> {
@@ -2322,6 +2332,25 @@ mod tests {
                 .is_err()
         );
         assert_eq!(entries(), original);
+    }
+
+    #[test]
+    fn folder_batch_rolls_back_on_error_and_accepts_existing_paths() {
+        let db = open_in_memory();
+        db.add_library_folder("/existing").unwrap();
+        db.writer()
+            .execute_batch(
+                "CREATE TRIGGER reject_folder BEFORE INSERT ON library_folders
+                 WHEN NEW.path = '/rejected'
+                 BEGIN SELECT RAISE(ABORT, 'folder rejected'); END;",
+            )
+            .unwrap();
+        let mut paths = vec!["/existing".into(), "/new".into(), "/rejected".into()];
+        assert!(db.add_library_folders(&paths).is_err());
+        assert_eq!(db.get_library_folders().unwrap(), ["/existing"]);
+        paths.pop();
+        db.add_library_folders(&paths).unwrap();
+        assert_eq!(db.get_library_folders().unwrap(), ["/existing", "/new"]);
     }
 
     #[test]

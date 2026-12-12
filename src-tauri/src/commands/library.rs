@@ -127,10 +127,7 @@ fn register_library_folders(
     paths: &[String],
 ) -> Result<(), AppError> {
     let _guard = ScanGuard::acquire(scan_lock)?;
-    for path in paths {
-        db.add_library_folder(path).map_err(AppError::from)?;
-    }
-    Ok(())
+    db.add_library_folders(paths).map_err(AppError::from)
 }
 
 /// Remove a music folder from the library.
