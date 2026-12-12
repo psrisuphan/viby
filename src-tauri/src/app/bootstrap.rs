@@ -22,7 +22,7 @@ use crate::platform::window_state::{
 use crate::playback::{preferences::PlaybackPreferencesStore, queue::{PlaybackQueue, QueueState}};
 use crate::ipc_builder;
 use crate::utils;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,22 @@ fn system_media_controls_hwnd<R: tauri::Runtime>(
     None
 }
 
+fn artwork_protocol_response(
+    result: Result<Option<(Vec<u8>, String)>, crate::error::AppError>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{StatusCode, header};
+
+    let response = tauri::http::Response::builder().header(header::CACHE_CONTROL, "no-store");
+    match result {
+        Ok(Some((bytes, mime))) => response.header(header::CONTENT_TYPE, mime).body(bytes),
+        Ok(None) => response.status(StatusCode::NOT_FOUND).body(Vec::new()),
+        Err(_) => response
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Vec::new()),
+    }
+    .expect("valid artwork protocol response")
+}
+
 #[cfg(test)]
 mod tests {
     use crate::platform::window_state::{WindowState, clamp_window_axis, window_state_from_dimensions};
@@ -282,17 +298,12 @@ mod tests {
 
     #[test]
     fn artwork_cache_enforces_byte_and_entry_limits() {
-        let mut cache = ArtworkCache {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            max_entries: 2,
-            max_bytes: 6,
-            current_bytes: 0,
-        };
+        let mut cache = ArtworkCache::new(2, 6);
+        let epoch = cache.epoch();
 
-        cache.insert("one".into(), Some((vec![1; 3], "image/jpeg".into())));
-        cache.insert("two".into(), Some((vec![2; 3], "image/jpeg".into())));
-        cache.insert("three".into(), Some((vec![3; 3], "image/jpeg".into())));
+        cache.insert_if_current(epoch, "one".into(), (vec![1; 3], "image/jpeg".into()));
+        cache.insert_if_current(epoch, "two".into(), (vec![2; 3], "image/jpeg".into()));
+        cache.insert_if_current(epoch, "three".into(), (vec![3; 3], "image/jpeg".into()));
 
         assert!(cache.get("one").is_none());
         assert!(cache.get("two").is_some());
@@ -302,6 +313,42 @@ mod tests {
         cache.clear();
         assert_eq!(cache.current_bytes, 0);
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn artwork_cache_rejects_raw_and_sized_writes_from_before_clear() {
+        let mut cache = ArtworkCache::new(4, 64);
+        let before_clear = cache.epoch();
+        cache.clear();
+        let after_clear = cache.epoch();
+        for key in ["raw:track:a", "sized:128:track:a"] {
+            cache.insert_if_current(before_clear, key.into(), (vec![1], "image/png".into()));
+            assert!(cache.get(key).is_none());
+            cache.insert_if_current(after_clear, key.into(), (vec![2], "image/png".into()));
+            cache.insert_if_current(before_clear, key.into(), (vec![1], "image/png".into()));
+            assert_eq!(cache.get(key).unwrap().0, vec![2]);
+        }
+    }
+
+    #[test]
+    fn artwork_protocol_never_caches_hits_misses_or_failures() {
+        let hit = artwork_protocol_response(Ok(Some((vec![1], "image/png".into()))));
+        let miss = artwork_protocol_response(Ok(None));
+        let failure =
+            artwork_protocol_response(Err(crate::error::AppError::Other("bad image".into())));
+        assert_eq!(hit.status(), tauri::http::StatusCode::OK);
+        assert_eq!(hit.headers()["content-type"], "image/png");
+        assert_eq!(hit.body().as_slice(), &[1]);
+        assert_eq!(miss.status(), tauri::http::StatusCode::NOT_FOUND);
+        assert_eq!(
+            failure.status(),
+            tauri::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(miss.body().is_empty());
+        assert!(failure.body().is_empty());
+        for response in [hit, miss, failure] {
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
     }
 
     #[test]
@@ -431,17 +478,12 @@ pub fn run() {
             let artwork_cache = app.state::<Mutex<ArtworkCache>>();
             let size = lib_cmds::artwork_size_from_query(request.uri().query());
 
-            match lib_cmds::fetch_sized_artwork(path, size, &db, &artwork_cache) {
-                Ok(Some((bytes, mime))) => tauri::http::Response::builder()
-                    .header("Content-Type", mime)
-                    .header("Cache-Control", "public, max-age=31536000")
-                    .body(bytes)
-                    .unwrap(),
-                _ => tauri::http::Response::builder()
-                    .status(404)
-                    .body(Vec::new())
-                    .unwrap(),
-            }
+            artwork_protocol_response(lib_cmds::fetch_sized_artwork(
+                path,
+                size,
+                &db,
+                &artwork_cache,
+            ))
         })
         .on_window_event(|window, event| {
             match event {
@@ -735,13 +777,7 @@ pub fn run() {
             app.manage(NormalizationAnalysisLock(AtomicBool::new(false)));
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
-            app.manage(Mutex::new(ArtworkCache {
-                entries: HashMap::new(),
-                order: VecDeque::new(),
-                max_entries: 128,
-                max_bytes: 64 * 1024 * 1024,
-                current_bytes: 0,
-            }));
+            app.manage(Mutex::new(ArtworkCache::new(128, 64 * 1024 * 1024)));
 
             // Initialize Discord Rich Presence (optional — silently skipped if
             // Discord is not running or the client ID is not configured).

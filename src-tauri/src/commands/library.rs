@@ -34,7 +34,6 @@ use crate::models::{
     ScanPayload, ScanProgress, ScanRootOutcome, ScanRootStatus, ScanStatus, SearchResults,
     TopArtist, Track,
 };
-use image::ImageFormat;
 use image::{ImageReader, Limits};
 use tauri_specta::Event as _;
 
@@ -1086,85 +1085,106 @@ pub struct ArtworkPayload {
     pub mime_type: String,
 }
 
-/// Get the embedded artwork for a track.
-/// Helper to get the embedded or folder artwork bytes for a track (cached).
+/// Get validated original artwork for consumers that do not need a thumbnail.
 pub fn fetch_raw_artwork(
     track_id: &str,
     db: &Database,
     artwork_cache: &Mutex<ArtworkCache>,
 ) -> Result<Option<(Vec<u8>, String)>, AppError> {
-    // Look up the track to get its album identity and file path.
-    let track = match db.get_track(track_id).map_err(AppError::from)? {
-        Some(t) => t,
-        None => return Ok(None),
-    };
+    fetch_artwork(track_id, None, db, artwork_cache)
+}
 
-    // Cache key is (album, album_artist) so all tracks on the same album share
-    // one entry — avoids storing N identical copies of the same cover image.
-    let album_key = format!("{}||{}", track.album, track.album_artist);
-
-    let raw_cache_key = format!("raw:{album_key}");
-    if let Ok(cache) = artwork_cache.lock()
-        && let Some(entry) = cache.get(&raw_cache_key)
+fn artwork_source_key(track: &Track) -> String {
+    let album = track.album.trim();
+    let artist = track.album_artist.trim();
+    if album.is_empty()
+        || artist.is_empty()
+        || album.eq_ignore_ascii_case("Unknown Album")
+        || artist.eq_ignore_ascii_case("Unknown Artist")
     {
-        return Ok(entry);
+        return format!("track:{}", track.id);
     }
+    // Length-prefix the first field so arbitrary tag text cannot collide.
+    format!(
+        "album:{}:{}{}",
+        track.album.len(),
+        track.album,
+        track.album_artist
+    )
+}
 
-    let meta = match metadata::extract_metadata(&track.file_path) {
-        Ok(m) => m,
-        Err(_) => return Ok(None),
+fn read_artwork_source(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
+    use lofty::file::TaggedFileExt;
+    use lofty::picture::PictureType;
+
+    // Read the picture directly: the general metadata extractor drops oversized
+    // pictures, but a rejected picture is not evidence of missing artwork.
+    let tagged = lofty::read_from_path(path)
+        .map_err(|err| AppError::Other(format!("Could not read artwork metadata: {err}")))?;
+    if let Some(picture) = tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .and_then(|tag| {
+            tag.pictures()
+                .iter()
+                .find(|picture| picture.pic_type() == PictureType::CoverFront)
+                .or_else(|| tag.pictures().first())
+        })
+    {
+        if picture.data().len() > metadata::MAX_ARTWORK_BYTES {
+            return Err(AppError::Other("Artwork exceeds size limit".into()));
+        }
+        return Ok(Some(picture.data().to_vec()));
+    }
+    drop(tagged);
+
+    let Some(parent) = path.parent() else {
+        return Ok(None);
     };
-
-    // Try embedded artwork first, then fall back to common folder image files.
-    let artwork_bytes = meta.artwork.or_else(|| {
-        let path = std::path::Path::new(&track.file_path);
-        if let Some(parent) = path.parent() {
-            let common_names = [
-                "cover.jpg",
-                "cover.jpeg",
-                "cover.png",
-                "folder.jpg",
-                "folder.jpeg",
-                "folder.png",
-                "front.jpg",
-                "front.jpeg",
-                "front.png",
-                "Artwork.jpg",
-                "Artwork.jpeg",
-                "Artwork.png",
-            ];
-            for entry in std::fs::read_dir(parent).ok()?.flatten() {
-                if let Ok(file_type) = entry.file_type()
-                    && file_type.is_file()
-                    && let Some(file_name) = entry.file_name().to_str()
-                {
-                    let file_name_lower = file_name.to_lowercase();
-                    if common_names
-                        .iter()
-                        .any(|name| file_name_lower == name.to_lowercase())
-                        && let Ok(bytes) = read_bounded_artwork(&entry.path())
-                    {
-                        return Some(bytes);
-                    }
-                }
+    let common_names = [
+        "cover.jpg",
+        "cover.jpeg",
+        "cover.png",
+        "folder.jpg",
+        "folder.jpeg",
+        "folder.png",
+        "front.jpg",
+        "front.jpeg",
+        "front.png",
+        "artwork.jpg",
+        "artwork.jpeg",
+        "artwork.png",
+    ];
+    let mut read_error = None;
+    for entry in std::fs::read_dir(parent)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                read_error = Some(err);
+                continue;
             }
+        };
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|name| {
+            common_names
+                .iter()
+                .any(|cover| name.eq_ignore_ascii_case(cover))
+        }) {
+            continue;
         }
-        None
-    });
-
-    let result = match artwork_bytes {
-        Some(bytes) => {
-            let mime_type = detect_image_mime(&bytes);
-            Some((bytes, mime_type))
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => match read_bounded_artwork(&entry.path()) {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(err) => read_error = Some(err),
+            },
+            Ok(_) => {}
+            Err(err) => read_error = Some(err),
         }
-        None => None,
-    };
-
-    if let Ok(mut cache) = artwork_cache.lock() {
-        cache.insert(raw_cache_key, result.clone());
     }
-
-    Ok(result)
+    match read_error {
+        Some(err) => Err(err.into()),
+        None => Ok(None),
+    }
 }
 
 pub const THUMBNAIL_ARTWORK_SIZE: u32 = 128;
@@ -1188,38 +1208,34 @@ pub fn artwork_size_from_query(query: Option<&str>) -> u32 {
         .unwrap_or(STANDARD_ARTWORK_SIZE)
 }
 
-fn resize_artwork(bytes: &[u8], max_edge: u32) -> Option<(Vec<u8>, String)> {
+/// A successful `None` means the original passed validation and needs no resize.
+fn resize_artwork(
+    bytes: &[u8],
+    max_edge: Option<u32>,
+) -> Result<(Option<Vec<u8>>, String), AppError> {
     if bytes.len() > metadata::MAX_ARTWORK_BYTES {
-        return None;
+        return Err(AppError::Other("Artwork exceeds size limit".into()));
     }
-    let format = image::guess_format(bytes).ok()?;
+    let decode_error = |err| AppError::Other(format!("Could not decode artwork: {err}"));
+    let format = image::guess_format(bytes).map_err(decode_error)?;
     let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
-    if image.width() <= max_edge && image.height() <= max_edge {
-        return Some((bytes.to_vec(), detect_image_mime(bytes)));
-    }
+    let image = reader.decode().map_err(decode_error)?;
+    let mime = format.to_mime_type().to_string();
+    let Some(max_edge) = max_edge.filter(|&edge| image.width().max(image.height()) > edge) else {
+        return Ok((None, mime));
+    };
 
     let resized = image.thumbnail(max_edge, max_edge);
-    let output_format = match format {
-        ImageFormat::Jpeg => ImageFormat::Jpeg,
-        ImageFormat::Gif => ImageFormat::Gif,
-        ImageFormat::WebP => ImageFormat::WebP,
-        _ => ImageFormat::Png,
-    };
     let mut output = std::io::Cursor::new(Vec::new());
-    resized.write_to(&mut output, output_format).ok()?;
-    let mime = match output_format {
-        ImageFormat::Jpeg => "image/jpeg",
-        ImageFormat::Gif => "image/gif",
-        ImageFormat::WebP => "image/webp",
-        _ => "image/png",
-    };
-    Some((output.into_inner(), mime.to_string()))
+    resized
+        .write_to(&mut output, format)
+        .map_err(|err| AppError::Other(format!("Could not encode resized artwork: {err}")))?;
+    Ok((Some(output.into_inner()), mime))
 }
 
 fn read_bounded_artwork(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
@@ -1244,23 +1260,59 @@ pub fn fetch_sized_artwork(
     db: &Database,
     artwork_cache: &Mutex<ArtworkCache>,
 ) -> Result<Option<(Vec<u8>, String)>, AppError> {
+    fetch_artwork(track_id, Some(size), db, artwork_cache)
+}
+
+fn fetch_artwork(
+    track_id: &str,
+    size: Option<u32>,
+    db: &Database,
+    artwork_cache: &Mutex<ArtworkCache>,
+) -> Result<Option<(Vec<u8>, String)>, AppError> {
+    // Capture before looking up the track so a pre-clear DB snapshot cannot
+    // populate the post-clear cache.
+    let epoch = artwork_cache.lock().ok().map(|cache| cache.epoch());
     let Some(track) = db.get_track(track_id).map_err(AppError::from)? else {
         return Ok(None);
     };
-    let album_key = format!("{}||{}", track.album, track.album_artist);
-    let cache_key = format!("sized:{album_key}:{size}");
-    if let Ok(cache) = artwork_cache.lock()
-        && let Some(entry) = cache.get(&cache_key)
+    let source_key = artwork_source_key(&track);
+    let raw_key = format!("raw:{source_key}");
+    let sized_key = size.map(|size| format!("sized:{size}:{source_key}"));
+    let cached_raw = if let Ok(cache) = artwork_cache.lock()
+        && Some(cache.epoch()) == epoch
     {
-        return Ok(entry);
-    }
+        if let Some(hit) = cache.get(sized_key.as_deref().unwrap_or(&raw_key)) {
+            return Ok(Some(hit));
+        }
+        sized_key.as_ref().and_then(|_| cache.get(&raw_key))
+    } else {
+        None
+    };
+    let (bytes, cache_raw) = match cached_raw {
+        Some((bytes, _)) => (bytes, false),
+        None => {
+            let Some(bytes) = read_artwork_source(Path::new(&track.file_path))? else {
+                // A sibling track can still have embedded artwork.
+                return Ok(None);
+            };
+            (bytes, true)
+        }
+    };
 
-    let raw = fetch_raw_artwork(track_id, db, artwork_cache)?;
-    let result = raw.map(|(bytes, mime)| resize_artwork(&bytes, size).unwrap_or((bytes, mime)));
-    if let Ok(mut cache) = artwork_cache.lock() {
-        cache.insert(cache_key, result.clone());
+    let (resized, mime) = resize_artwork(&bytes, size)?;
+    if let Some(epoch) = epoch
+        && let Ok(mut cache) = artwork_cache.lock()
+        && epoch == cache.epoch()
+    {
+        if cache_raw {
+            cache.insert_if_current(epoch, raw_key, (bytes.clone(), mime.clone()));
+        }
+        if let Some(sized_key) = sized_key {
+            let payload = resized.as_ref().unwrap_or(&bytes);
+            cache.insert_if_current(epoch, sized_key, (payload.clone(), mime.clone()));
+        }
     }
-    Ok(result)
+    Ok(Some((resized.unwrap_or(bytes), mime)))
 }
 
 /// Get the embedded artwork for a track.
@@ -1300,21 +1352,6 @@ pub fn clear_artwork_cache(artwork_cache: State<'_, Mutex<ArtworkCache>>) -> Res
         .map_err(|e| AppError::Other(e.to_string()))?;
     cache.clear();
     Ok(())
-}
-
-/// Detect the MIME type of image bytes from their magic number header.
-fn detect_image_mime(bytes: &[u8]) -> String {
-    if bytes.starts_with(b"\x89PNG") {
-        "image/png".to_string()
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        "image/jpeg".to_string()
-    } else if bytes.starts_with(b"GIF") {
-        "image/gif".to_string()
-    } else if bytes.starts_with(b"WEBP") || (bytes.len() > 12 && &bytes[8..12] == b"WEBP") {
-        "image/webp".to_string()
-    } else {
-        "image/jpeg".to_string()
-    }
 }
 
 /// Simple base64 encoding (to avoid adding a crate dependency).
@@ -1400,23 +1437,24 @@ mod tests {
     use super::{
         FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, STANDARD_ARTWORK_SIZE, ScanGuard,
         ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query,
-        build_reveal_command, finish_scan, normalize_windows_explorer_path, prune_scanned_roots,
-        read_bounded_artwork, register_library_folders, resize_artwork,
-        resolve_track_path_to_reveal, run_bounded_scan_tasks, run_clear_play_history_blocking,
-        scan_folders, scan_library_inner, scan_library_inner_with_folders, scan_worker_count,
-        unregister_library_folder, windows_explorer_raw_arg,
+        artwork_source_key, build_reveal_command, fetch_raw_artwork, fetch_sized_artwork,
+        finish_scan, normalize_windows_explorer_path, prune_scanned_roots, read_bounded_artwork,
+        register_library_folders, resize_artwork, resolve_track_path_to_reveal,
+        run_bounded_scan_tasks, run_clear_play_history_blocking, scan_folders, scan_library_inner,
+        scan_library_inner_with_folders, scan_worker_count, unregister_library_folder,
+        windows_explorer_raw_arg,
     };
-    use crate::ScanLock;
     use crate::error::AppError;
     use crate::library::database::Database;
     use crate::library::play_history::PlayHistoryWriter;
     use crate::models::{ScanPayload, ScanRootOutcome, ScanRootStatus, ScanStatus, Track};
+    use crate::{ArtworkCache, ScanLock};
     use image::{DynamicImage, ImageFormat};
     use std::ffi::OsStr;
     use std::io::Cursor;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -2674,21 +2712,116 @@ mod tests {
         );
     }
 
-    #[test]
-    fn artwork_resize_bounds_longest_edge_without_upscaling() {
+    fn artwork_png(width: u32, height: u32) -> Vec<u8> {
         let mut source = Cursor::new(Vec::new());
-        DynamicImage::new_rgb8(800, 400)
+        DynamicImage::new_rgb8(width, height)
             .write_to(&mut source, ImageFormat::Png)
             .unwrap();
-        let source = source.into_inner();
+        source.into_inner()
+    }
 
-        let (resized, mime) = resize_artwork(&source, STANDARD_ARTWORK_SIZE).unwrap();
-        let resized = image::load_from_memory(&resized).unwrap();
+    #[test]
+    fn artwork_resize_bounds_longest_edge_without_upscaling() {
+        let source = artwork_png(800, 400);
+        let (resized, mime) = resize_artwork(&source, Some(STANDARD_ARTWORK_SIZE)).unwrap();
+        let resized = image::load_from_memory(&resized.unwrap()).unwrap();
         assert_eq!((resized.width(), resized.height()), (384, 192));
         assert_eq!(mime, "image/png");
 
-        let (unchanged, _) = resize_artwork(&source, 1024).unwrap();
-        assert_eq!(unchanged, source);
+        let (unchanged, mime) = resize_artwork(&source, Some(1024)).unwrap();
+        assert!(unchanged.is_none());
+        assert_eq!(mime, "image/png");
+    }
+
+    #[test]
+    fn artwork_cache_keys_do_not_collide_on_delimiter_tags_or_unknown_albums() {
+        let mut a = track_for_path("a", Path::new("a.wav"));
+        let mut b = track_for_path("b", Path::new("b.wav"));
+        assert_eq!(artwork_source_key(&a), artwork_source_key(&b));
+        a.album = "a||b".into();
+        a.album_artist = "c".into();
+        b.album = "a".into();
+        b.album_artist = "b||c".into();
+        assert_ne!(artwork_source_key(&a), artwork_source_key(&b));
+
+        a.album = "Unknown Album".into();
+        b.album = a.album.clone();
+        b.album_artist = a.album_artist.clone();
+        assert_ne!(artwork_source_key(&a), artwork_source_key(&b));
+        a.album = "Known Album".into();
+        b.album = a.album.clone();
+        a.album_artist = "Unknown Artist".into();
+        b.album_artist = a.album_artist.clone();
+        assert_ne!(artwork_source_key(&a), artwork_source_key(&b));
+    }
+
+    #[test]
+    fn artwork_failures_and_misses_do_not_poison_shared_album_entries() {
+        let base = std::env::temp_dir().join(format!("viby-artwork-{}", uuid::Uuid::new_v4()));
+        let empty_dir = base.join("empty");
+        let covered_dir = base.join("covered");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        std::fs::create_dir_all(&covered_dir).unwrap();
+        let empty_path = empty_dir.join("empty.wav");
+        let covered_path = covered_dir.join("covered.wav");
+        let cover = covered_dir.join("cover.png");
+        write_valid_wav(&empty_path);
+        write_valid_wav(&covered_path);
+
+        let db = Database::open(":memory:").unwrap();
+        db.upsert_track(&track_for_path("empty", &empty_path))
+            .unwrap();
+        db.upsert_track(&track_for_path("covered", &covered_path))
+            .unwrap();
+        let cache = Mutex::new(ArtworkCache::new(8, 1_000_000));
+        let size = THUMBNAIL_ARTWORK_SIZE;
+
+        assert!(
+            fetch_sized_artwork("empty", size, &db, &cache)
+                .unwrap()
+                .is_none()
+        );
+        std::fs::File::create(&cover)
+            .unwrap()
+            .set_len(crate::library::metadata::MAX_ARTWORK_BYTES as u64 + 1)
+            .unwrap();
+        assert!(fetch_sized_artwork("covered", size, &db, &cache).is_err());
+        std::fs::write(&cover, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(fetch_sized_artwork("covered", size, &db, &cache).is_err());
+        assert!(fetch_raw_artwork("covered", &db, &cache).is_err());
+        assert!(cache.lock().unwrap().entries.is_empty());
+
+        let original = artwork_png(32, 16);
+        std::fs::write(&cover, &original).unwrap();
+        let payload = (original, "image/png".to_string());
+        assert_eq!(
+            fetch_sized_artwork("covered", size, &db, &cache)
+                .unwrap()
+                .as_ref(),
+            Some(&payload)
+        );
+        assert_eq!(
+            fetch_sized_artwork("empty", size, &db, &cache)
+                .unwrap()
+                .as_ref(),
+            Some(&payload)
+        );
+        assert_eq!(
+            fetch_raw_artwork("empty", &db, &cache).unwrap().as_ref(),
+            Some(&payload)
+        );
+
+        // Simulate the frontend's post-scan clear: neither variant may keep the old cover.
+        let replacement = artwork_png(64, 32);
+        std::fs::write(&cover, &replacement).unwrap();
+        cache.lock().unwrap().clear();
+        let payload = Some((replacement, "image/png".to_string()));
+        assert_eq!(fetch_raw_artwork("covered", &db, &cache).unwrap(), payload);
+        assert_eq!(
+            fetch_sized_artwork("covered", size, &db, &cache).unwrap(),
+            payload
+        );
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

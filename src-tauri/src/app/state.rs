@@ -12,11 +12,12 @@ pub(crate) struct OpenFilesWorker(
 );
 
 pub struct ArtworkCache {
-    pub entries: HashMap<String, Option<(Vec<u8>, String)>>,
+    pub entries: HashMap<String, (Vec<u8>, String)>,
     pub order: VecDeque<String>,
     pub max_entries: usize,
     pub max_bytes: usize,
     pub current_bytes: usize,
+    epoch: u64,
 }
 
 pub(crate) fn claim_artwork_fetch(
@@ -31,20 +32,35 @@ pub(crate) fn release_artwork_fetch(in_flight: &mut std::collections::HashSet<St
 }
 
 impl ArtworkCache {
-    pub fn get(&self, key: &str) -> Option<Option<(Vec<u8>, String)>> {
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries,
+            max_bytes,
+            current_bytes: 0,
+            epoch: 0,
+        }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn get(&self, key: &str) -> Option<(Vec<u8>, String)> {
         self.entries.get(key).cloned()
     }
 
-    pub fn insert(&mut self, key: String, value: Option<(Vec<u8>, String)>) {
-        let value_bytes = value.as_ref().map_or(0, |(bytes, _)| bytes.len());
-        if value_bytes > self.max_bytes {
+    pub fn insert_if_current(&mut self, epoch: u64, key: String, value: (Vec<u8>, String)) {
+        let value_bytes = value.0.len();
+        if epoch != self.epoch || value_bytes > self.max_bytes {
             return;
         }
 
         if let Some(previous) = self.entries.remove(&key) {
             self.current_bytes = self
                 .current_bytes
-                .saturating_sub(previous.as_ref().map_or(0, |(bytes, _)| bytes.len()));
+                .saturating_sub(previous.0.len());
             self.order.retain(|existing| existing != &key);
         }
 
@@ -57,7 +73,7 @@ impl ArtworkCache {
             if let Some(previous) = self.entries.remove(&oldest) {
                 self.current_bytes = self
                     .current_bytes
-                    .saturating_sub(previous.as_ref().map_or(0, |(bytes, _)| bytes.len()));
+                    .saturating_sub(previous.0.len());
             }
         }
 
@@ -67,6 +83,7 @@ impl ArtworkCache {
     }
 
     pub fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.entries.clear();
         self.order.clear();
         self.current_bytes = 0;
