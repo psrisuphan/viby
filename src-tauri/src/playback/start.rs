@@ -341,8 +341,6 @@ pub(crate) fn open_audio_files(
     Ok(())
 }
 
-/// Pause the current playback.
-
 #[cfg(test)]
 mod play_tracks_tests {
     use super::{

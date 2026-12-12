@@ -1,8 +1,6 @@
+use super::native_transport::{self, Direction};
 use crate::audio::player::AudioPlayer;
-use crate::commands::playback as play_cmds;
-use crate::library::database::Database;
 use crate::platform::window_modes::{show_main_window, show_mini_player};
-use crate::playback::queue::QueueState;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, Wry};
@@ -52,29 +50,13 @@ pub(super) fn initialize(app: &tauri::App) -> tauri::Result<(TrayIcon<Wry>, Menu
             }
             "play_pause" => {
                 let player = app.state::<AudioPlayer>();
-                if player.is_playing() {
-                    player.pause();
-                } else {
-                    player.resume();
-                }
+                native_transport::toggle(&player);
             }
             "next" => {
-                let _ = play_cmds::next_track(
-                    app.clone(),
-                    Some(true),
-                    app.state::<AudioPlayer>(),
-                    app.state::<QueueState>(),
-                    app.state::<Database>(),
-                );
+                native_transport::navigate(app, Direction::Next);
             }
             "previous" => {
-                let _ = play_cmds::previous_track(
-                    app.clone(),
-                    Some(true),
-                    app.state::<AudioPlayer>(),
-                    app.state::<QueueState>(),
-                    app.state::<Database>(),
-                );
+                native_transport::navigate(app, Direction::Previous);
             }
             "show" => show_main_window(app),
             "quit" => {

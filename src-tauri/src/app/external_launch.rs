@@ -1,9 +1,8 @@
+use super::native_transport::{self, Direction};
 use super::{launch_args, state::OpenFilesWorker};
 use crate::audio::player::AudioPlayer;
-use crate::commands::playback as play_cmds;
-use crate::library::{database::Database, scanner};
+use crate::library::scanner;
 use crate::platform::window_modes::{show_main_window, show_mini_player};
-use crate::playback::queue::QueueState;
 use std::path::Path;
 use tauri::Manager;
 
@@ -11,7 +10,7 @@ pub(super) fn start_worker(app: &tauri::App) {
     let (open_files_tx, open_files_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for (app, paths, ticket) in open_files_rx {
-            if let Err(error) = play_cmds::open_audio_files(&app, paths, ticket) {
+            if let Err(error) = crate::playback::start::open_audio_files(&app, paths, ticket) {
                 eprintln!("[Viby] Failed to open audio files: {error}");
             }
         }
@@ -64,29 +63,13 @@ fn handle_cli_action_args(app: &tauri::AppHandle, args: &[String]) -> bool {
         true
     } else if args.iter().any(|arg| arg == "--toggle-play") {
         let player = app.state::<AudioPlayer>();
-        if player.is_playing() {
-            player.pause();
-        } else {
-            player.resume();
-        }
+        native_transport::toggle(&player);
         true
     } else if args.iter().any(|arg| arg == "--next") {
-        let _ = play_cmds::next_track(
-            app.clone(),
-            Some(true),
-            app.state::<AudioPlayer>(),
-            app.state::<QueueState>(),
-            app.state::<Database>(),
-        );
+        native_transport::navigate(app, Direction::Next);
         true
     } else if args.iter().any(|arg| arg == "--previous") {
-        let _ = play_cmds::previous_track(
-            app.clone(),
-            Some(true),
-            app.state::<AudioPlayer>(),
-            app.state::<QueueState>(),
-            app.state::<Database>(),
-        );
+        native_transport::navigate(app, Direction::Previous);
         true
     } else {
         false

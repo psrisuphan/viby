@@ -1,8 +1,7 @@
+use super::native_transport::{self, Direction};
 use crate::audio::player::AudioPlayer;
-use crate::commands::playback as play_cmds;
-use crate::library::database::Database;
 use crate::platform::window_modes::show_main_window;
-use crate::playback::{preferences::PlaybackPreferencesStore, queue::QueueState};
+use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::utils;
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
@@ -45,8 +44,6 @@ pub(super) fn initialize(app: &tauri::App) {
                 let app_handle = app.handle().clone();
                 if let Err(err) = controls.attach(move |event| {
                     let player = app_handle.state::<AudioPlayer>();
-                    let queue = app_handle.state::<QueueState>();
-                    let db = app_handle.state::<Database>();
                     let handle = app_handle.clone();
 
                     match event {
@@ -57,21 +54,16 @@ pub(super) fn initialize(app: &tauri::App) {
                             player.pause();
                         }
                         souvlaki::MediaControlEvent::Toggle => {
-                            if player.is_playing() {
-                                player.pause();
-                            } else {
-                                player.resume();
-                            }
+                            native_transport::toggle(&player);
                         }
                         souvlaki::MediaControlEvent::Next => {
-                            let _ = play_cmds::next_track(handle, Some(true), player, queue, db);
+                            native_transport::navigate(&handle, Direction::Next);
                         }
                         souvlaki::MediaControlEvent::Previous => {
-                            let _ =
-                                play_cmds::previous_track(handle, Some(true), player, queue, db);
+                            native_transport::navigate(&handle, Direction::Previous);
                         }
                         souvlaki::MediaControlEvent::Stop => {
-                            if let Err(error) = play_cmds::stop_playback(&player) {
+                            if let Err(error) = crate::playback::controls::stop_playback(&player) {
                                 eprintln!("[Viby] Failed to stop playback: {error}");
                             }
                         }

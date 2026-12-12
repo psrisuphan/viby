@@ -31,15 +31,11 @@ use crate::library::database::Database;
 use crate::models::{PlaybackState, QueuePayload, RepeatMode, TrackEqOverride};
 use crate::playback::advance::{self, advance_to_next};
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use crate::playback::start::play_tracks_with_ticket;
+use crate::playback::start::{play_track_with_ticket, play_tracks_with_ticket};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, playback_ipc_ingress_ticket, request_playback_transition,
 };
 use crate::playback::{controls, metadata_refresh, queue_service};
-
-// Keep these paths available to the bootstrap and platform integrations.
-pub(crate) use crate::playback::controls::stop_playback;
-pub(crate) use crate::playback::start::{open_audio_files, play_track_with_ticket};
 
 fn gains_array(gains: Vec<f32>) -> [f32; BAND_COUNT] {
     let mut arr = [0f32; BAND_COUNT];
@@ -186,6 +182,7 @@ pub async fn play_tracks(
     play_tracks_with_ticket(track_ids, start_index, shuffle, app, ticket).await
 }
 
+/// Pause the current playback.
 /// Frontend: `invoke('pause')`
 #[tauri::command]
 #[specta::specta]
@@ -206,7 +203,7 @@ pub fn resume(player: State<'_, AudioPlayer>) {
 #[tauri::command]
 #[specta::specta]
 pub fn stop(player: State<'_, AudioPlayer>) {
-    if let Err(error) = stop_playback(&player) {
+    if let Err(error) = controls::stop_playback(&player) {
         eprintln!("[PlaybackCommand] Failed to stop playback: {error}");
     }
 }

@@ -2,6 +2,7 @@ mod bootstrap;
 mod external_launch;
 mod launch_args;
 mod media_controls;
+mod native_transport;
 mod presence;
 mod runtime;
 pub(crate) mod state;
