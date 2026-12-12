@@ -712,33 +712,11 @@ where
         return Ok(());
     }
 
-    // Walk and stat sequentially on one blocking worker. Hand discovery back
-    // first so progress and the DB fingerprint snapshot still precede stats.
-    let (discovery_tx, discovery_rx) = tokio::sync::oneshot::channel();
-    let (fingerprints_tx, fingerprints_rx) =
-        tokio::sync::oneshot::channel::<HashMap<String, TrackFingerprint>>();
-    let preparation = tauri::async_runtime::spawn_blocking(move || {
-        let mut discovery = scan_folders(&folders);
-        let files = std::mem::take(&mut discovery.files);
-        let total_files = files.len();
-        if discovery_tx.send((discovery, total_files)).is_err() {
-            return Vec::new();
-        }
-
-        // If the caller exits (e.g. all roots failed), drop the paths without
-        // starting the stat pass.
-        match fingerprints_rx.blocking_recv() {
-            Ok(fingerprints) => collect_scan_candidates(files, &fingerprints),
-            Err(_) => Vec::new(),
-        }
-    });
+    // The scan guard bounds both blocking stages to one active job at a time.
     let worker_error = |error| AppError::Other(format!("Scan preparation worker failed: {error}"));
-    let Ok((discovery, total_files)) = discovery_rx.await else {
-        preparation.await.map_err(worker_error)?;
-        return Err(AppError::Other(
-            "Scan preparation ended before discovery completed.".to_string(),
-        ));
-    };
+    let discovery = tauri::async_runtime::spawn_blocking(move || scan_folders(&folders))
+        .await
+        .map_err(worker_error)?;
 
     // Isolate root failures: successful folders remain usable and failed roots
     // are omitted from pruning, while their paths/errors are reported.
@@ -754,34 +732,26 @@ where
             })
             .count();
     }
-    summary.total_files = total_files;
+    summary.total_files = discovery.files.len();
     emit_progress(summary, ScanStatus::Scanning);
 
-    let fingerprints = if scanned_roots.is_empty() {
-        Err(AppError::Other(
+    if scanned_roots.is_empty() {
+        return Err(AppError::Other(
             "All configured library folders failed to scan.".to_string(),
-        ))
-    } else {
-        // Pre-load existing file fingerprints so changed files are refreshed too.
-        db.get_track_fingerprints().map_err(AppError::from)
-    };
-    let fingerprints = match fingerprints {
-        Ok(fingerprints) => fingerprints,
-        Err(error) => {
-            drop(fingerprints_tx);
-            let _ = preparation.await;
-            return Err(error);
-        }
-    };
+        ));
+    }
 
-    let existing_by_path = fingerprints
-        .into_iter()
-        .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
-        .collect();
-
-    // If sending fails, join below to surface the worker failure.
-    let _ = fingerprints_tx.send(existing_by_path);
-    let candidates = preparation.await.map_err(worker_error)?;
+    let reader = db.clone();
+    let candidates = tauri::async_runtime::spawn_blocking(move || {
+        let existing_by_path = reader
+            .get_track_fingerprints()?
+            .into_iter()
+            .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
+            .collect();
+        Ok::<_, AppError>(collect_scan_candidates(discovery.files, &existing_by_path))
+    })
+    .await
+    .map_err(worker_error)??;
     let candidate_count = candidates.len();
 
     // Unchanged tracks are already accounted for; `skipped_files` is reserved
