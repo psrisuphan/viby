@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::error::AppError;
 use crate::library::database::Database;
-use crate::models::{Playlist, Track};
+use crate::models::{Playlist, PlaylistEntry};
 
 #[tauri::command]
 #[specta::specta]
@@ -42,8 +42,9 @@ pub fn get_playlists(db: State<'_, Database>) -> Result<Vec<Playlist>, AppError>
 pub fn get_playlist_tracks(
     playlist_id: String,
     db: State<'_, Database>,
-) -> Result<Vec<Track>, AppError> {
-    db.get_playlist_tracks(&playlist_id).map_err(AppError::from)
+) -> Result<Vec<PlaylistEntry>, AppError> {
+    db.get_playlist_entries(&playlist_id)
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -61,10 +62,10 @@ pub fn add_to_playlist(
 #[specta::specta]
 pub fn remove_from_playlist(
     playlist_id: String,
-    track_id: String,
+    entry_id: String,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    db.remove_track_from_playlist(&playlist_id, &track_id)
+    db.remove_playlist_entry(&playlist_id, &entry_id)
         .map_err(AppError::from)
 }
 
@@ -72,9 +73,9 @@ pub fn remove_from_playlist(
 #[specta::specta]
 pub fn reorder_playlist(
     playlist_id: String,
-    track_ids: Vec<String>,
+    entry_ids: Vec<String>,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    db.reorder_playlist(&playlist_id, &track_ids)
+    db.reorder_playlist(&playlist_id, &entry_ids)
         .map_err(AppError::from)
 }

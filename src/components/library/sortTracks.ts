@@ -62,13 +62,12 @@ function compareArtistIdentity(left: Track, right: Track): number {
   );
 }
 
-export function sortTracks(
-  tracks: readonly Track[],
+export function createTrackComparator(
   field: TrackSortField,
   direction: SortDirection,
-): Track[] {
+): (left: Track, right: Track) => number {
   const multiplier = direction === "asc" ? 1 : -1;
-  return [...tracks].sort((left, right) => {
+  return (left, right) => {
     let primary: number;
     if (field === "title") primary = compareText(left.title, right.title);
     else if (field === "artist")
@@ -101,7 +100,15 @@ export function sortTracks(
       if (discTrack !== 0) return discTrack;
     }
     return compareStableFields(left, right);
-  });
+  };
+}
+
+export function sortTracks(
+  tracks: readonly Track[],
+  field: TrackSortField,
+  direction: SortDirection,
+): Track[] {
+  return [...tracks].sort(createTrackComparator(field, direction));
 }
 
 export function orderTracks(

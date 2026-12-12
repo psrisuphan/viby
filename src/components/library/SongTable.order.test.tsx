@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../types";
 
+const { scrollToIndex } = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
+
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({
     count,
@@ -22,7 +24,7 @@ vi.mock("@tanstack/react-virtual", () => ({
       getVirtualItems: () => virtualItems,
       getTotalSize: () => count * size,
       isScrolling: false,
-      scrollToIndex: vi.fn(),
+      scrollToIndex,
     };
   },
 }));
@@ -90,11 +92,87 @@ describe("SongTable source ordering", () => {
         .getAllByRole("listitem")
         .map((row) => row.querySelector(".col-title")?.textContent);
 
-    fireEvent.click(screen.getByRole("button", { name: "Sort by Title, ascending" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort by Title, ascending" }),
+    );
     expect(readTitles()).toEqual(["Apple", "Echo", "Zebra"]);
-    fireEvent.click(screen.getByRole("button", { name: "Sort by Title, ascending" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort by Title, ascending" }),
+    );
     expect(readTitles()).toEqual(["Zebra", "Echo", "Apple"]);
-    fireEvent.click(screen.getByRole("button", { name: "Sort by Title, descending" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort by Title, descending" }),
+    );
     expect(readTitles()).toEqual(["Zebra", "Apple", "Echo"]);
+  });
+});
+
+describe("SongTable row selection", () => {
+  it("keeps duplicate playlist entries independently selectable and focused when sorted", () => {
+    const zebra = makeTrack("z", "Zebra");
+    render(
+      <SongTable
+        tracks={[zebra, makeTrack("a", "Apple"), zebra]}
+        entryIds={["first-zebra", "apple", "second-zebra"]}
+        hideArtwork
+      />,
+    );
+
+    const rows = screen.getAllByRole("listitem");
+    const secondZebra = rows[2];
+    const checked = () =>
+      screen
+        .getAllByRole<HTMLInputElement>("checkbox")
+        .map((checkbox) => checkbox.checked);
+
+    fireEvent.keyDown(secondZebra, { key: " " });
+    expect(checked()).toEqual([false, false, true]);
+    expect(secondZebra.tabIndex).toBe(0);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort by Title, ascending" }),
+    );
+    expect(checked()).toEqual([false, false, true]);
+    expect(screen.getAllByRole("listitem")[2]).toBe(secondZebra);
+    expect(secondZebra.tabIndex).toBe(0);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort by Title, ascending" }),
+    );
+    expect(checked()).toEqual([false, true, false]);
+    expect(screen.getAllByRole("listitem")[1]).toBe(secondZebra);
+    expect(secondZebra.tabIndex).toBe(0);
+
+    fireEvent.keyDown(screen.getAllByRole("listitem")[0], {
+      key: " ",
+      shiftKey: true,
+    });
+    expect(checked()).toEqual([true, true, false]);
+    fireEvent.keyDown(secondZebra, { key: " " });
+    expect(checked()).toEqual([true, false, false]);
+  });
+
+  it("preserves selection by track ID when entry IDs are omitted", () => {
+    render(
+      <SongTable
+        tracks={[makeTrack("z", "Zebra"), makeTrack("a", "Apple")]}
+        hideArtwork
+      />,
+    );
+
+    const zebra = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: "Select Zebra",
+    });
+    fireEvent.click(zebra);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort by Title, ascending" }),
+    );
+    expect(zebra.checked).toBe(true);
+    expect(
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "Select Apple" })
+        .checked,
+    ).toBe(false);
+    fireEvent.click(zebra);
+    expect(zebra.checked).toBe(false);
   });
 });
