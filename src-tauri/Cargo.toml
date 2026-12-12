@@ -73,7 +73,7 @@ walkdir = "2"
 
 # Audiophile-grade IIR filtering: TDF2 biquads, SVF (ZDF), auto preamp, export formats
 # 0.5.30 compiles ARM NEON intrinsics on x86_64. Recheck Linux before unpinning.
-math-iir-fir = "=0.5.14"
+math-iir-fir = "=0.5.30"
 
 # High-quality audio resampling for oversampling EQ
 rubato = "0.14"
