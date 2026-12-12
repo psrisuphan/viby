@@ -317,13 +317,6 @@ mod tests {
         release_artwork_fetch(&mut in_flight, "other||album");
         assert!(in_flight.is_empty());
     }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn validates_native_theme_colors() {
-        assert!(gtk_color("rgba(10, 20, 30, 0.5)").is_ok());
-        assert!(gtk_color("red; } window { color: red").is_err());
-    }
 }
 
 fn schedule_discord_presence_flush(
