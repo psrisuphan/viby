@@ -179,6 +179,11 @@ pub(crate) fn run_audio_thread(
     .run();
 }
 
+enum StopContext {
+    Standalone,
+    DuringLoad,
+}
+
 impl AudioRuntime {
     fn run(&mut self) {
         loop {
@@ -318,7 +323,7 @@ impl AudioRuntime {
             AudioCommand::LoadTrack(request) => return self.handle_load(request),
             AudioCommand::Pause => self.handle_pause(),
             AudioCommand::Resume => self.handle_resume(),
-            AudioCommand::Stop => self.handle_stop(),
+            AudioCommand::Stop => self.handle_stop(StopContext::Standalone),
             AudioCommand::Seek(position_secs) => self.handle_seek(position_secs),
             command @ (AudioCommand::SetVolume(_) | AudioCommand::ToggleMute) => {
                 if let Ok(mut state) = self.inner.lock()
@@ -368,6 +373,7 @@ impl AudioRuntime {
         let _ = done.send(());
         ControlFlow::Break(())
     }
+
     fn handle_load(&mut self, request: LoadTrackRequest) -> ControlFlow<()> {
         let mut request = request;
         let mut pending_volume = None;
@@ -405,27 +411,7 @@ impl AudioRuntime {
         } = match intent {
             Ok(intent) => intent,
             Err(LoadInterrupted::Stop) => {
-                if let Some(active) = self.session.as_mut() {
-                    active.sink.pause();
-                    active.sink.clear();
-                }
-                if let Ok(mut state) = self.inner.lock() {
-                    advance_progress_generation(&mut state);
-                    state.is_playing = false;
-                    state.current_track = None;
-                    state.current_path = None;
-                    state.queued_track = None;
-                    state.queued_path = None;
-                    state.position_secs = 0.0;
-                    state.duration_secs = 0.0;
-                    state.sample_rate = 48_000;
-                    state.channels = 2;
-                    state.bits_per_sample = None;
-                    state.seek_position_offset = 0.0;
-                    state.seek_guard_until = None;
-                }
-                self.pending_state_emit = true;
-
+                self.handle_stop(StopContext::DuringLoad);
                 return ControlFlow::Continue(());
             }
             Err(LoadInterrupted::Shutdown(done)) => return self.shutdown(done),
@@ -710,6 +696,7 @@ impl AudioRuntime {
         self.pending_state_emit = true;
         ControlFlow::Continue(())
     }
+
     fn handle_pause(&mut self) {
         let paused_sink_position = self.session.as_mut().map(|active| {
             active.sink.pause();
@@ -730,6 +717,7 @@ impl AudioRuntime {
             self.pending_state_emit = true;
         }
     }
+
     fn handle_resume(&mut self) {
         self.paused_since = None;
         let mut restored_session = false;
@@ -810,13 +798,16 @@ impl AudioRuntime {
             self.pending_state_emit = true;
         }
     }
-    fn handle_stop(&mut self) {
-        self.paused_since = None;
+
+    fn handle_stop(&mut self, context: StopContext) {
+        if matches!(context, StopContext::Standalone) {
+            self.paused_since = None;
+        }
         if let Some(active) = self.session.as_mut() {
             active.sink.pause();
             active.sink.clear();
         }
-        let command_update = if let Ok(mut state) = self.inner.lock() {
+        if let Ok(mut state) = self.inner.lock() {
             advance_progress_generation(&mut state);
             state.is_playing = false;
             state.current_track = None;
@@ -829,16 +820,16 @@ impl AudioRuntime {
             state.channels = 2;
             state.bits_per_sample = None;
             state.seek_position_offset = 0.0;
-            state.sink_baseline_secs = 0.0;
             state.seek_guard_until = None;
-            Some(())
-        } else {
-            None
-        };
-        if command_update.is_some() {
+            if matches!(context, StopContext::Standalone) {
+                state.sink_baseline_secs = 0.0;
+            }
+            self.pending_state_emit = true;
+        } else if matches!(context, StopContext::DuringLoad) {
             self.pending_state_emit = true;
         }
     }
+
     fn handle_seek(&mut self, position_secs: f64) {
         let Some((duration_secs, was_playing, fallback_request)) =
             self.inner.lock().ok().map(|state| {
@@ -967,6 +958,7 @@ impl AudioRuntime {
         self.check_track_completion(stale_handoff);
         self.publish_updates();
     }
+
     fn recover_stalled_output(&mut self, sink_pos: f64) {
         let Some(AudioSession { output, sink }) = self.session.as_mut() else {
             return;
@@ -1049,6 +1041,7 @@ impl AudioRuntime {
             }
         }
     }
+
     fn promote_and_preload(&mut self, sink_pos: f64) -> bool {
         let Some(AudioSession { output, sink }) = self.session.as_mut() else {
             return false;
@@ -1191,6 +1184,7 @@ impl AudioRuntime {
         }
         false
     }
+
     fn check_track_completion(&mut self, mut should_emit_ended: bool) {
         let Some(AudioSession { sink, .. }) = self.session.as_mut() else {
             return;
@@ -1240,6 +1234,7 @@ impl AudioRuntime {
             }
         }
     }
+
     fn publish_updates(&mut self) {
         let mut state_to_emit = None;
         let mut progress_to_emit = None;
