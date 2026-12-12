@@ -9,9 +9,34 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'release-bundle') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  plan:
+    name: Plan CI
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.plan.outputs.frontend }}
+      rust: ${{ steps.plan.outputs.rust }}
+      package: ${{ steps.plan.outputs.package }}
+      check-suffix: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-bundle' && ' (unrelated label)' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run check:workflow-triggers
+      - id: plan
+        run: node scripts/ci-plan.mjs
+
   frontend:
-    name: Frontend checks
+    name: Frontend checks${{ needs.plan.outputs.check-suffix }}
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,19 +45,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run check:workflow-triggers
       - run: npm run check:style
       - run: npm test
       - run: npm run build
 
   rust:
-    name: Rust checks
+    name: Rust checks${{ needs.plan.outputs.check-suffix }}
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: npm ci
       - name: Install Tauri Linux dependencies
         run: |
@@ -55,6 +82,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             src-tauri -> target
       - run: npm run check:rust-format
@@ -63,8 +91,9 @@ jobs:
       - run: npm run check:ipc-bindings
 
   package:
-    name: Tauri package (${{ matrix.os }})
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'release-bundle'))
+    name: Tauri package (${{ matrix.os }})${{ needs.plan.outputs.check-suffix }}
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -79,6 +108,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             src-tauri -> target
       - name: Install Tauri Linux dependencies
@@ -106,3 +136,24 @@ jobs:
         run: |
           test -d src-tauri/target/release/bundle
           find src-tauri/target/release/bundle -type f -print -quit | grep -q .
+
+  gate:
+    name: CI gate${{ needs.plan.outputs.check-suffix }}
+    needs: [plan, frontend, rust, package]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify planned job results
+        if: >-
+          ${{ always() && !(
+            needs.plan.result == 'success' &&
+            ((needs.plan.outputs.frontend == 'true' && needs.frontend.result == 'success') ||
+             (needs.plan.outputs.frontend == 'false' && needs.frontend.result == 'skipped')) &&
+            ((needs.plan.outputs.rust == 'true' && needs.rust.result == 'success') ||
+             (needs.plan.outputs.rust == 'false' && needs.rust.result == 'skipped')) &&
+            ((needs.plan.outputs.package == 'true' && needs.package.result == 'success') ||
+             (needs.plan.outputs.package == 'false' && needs.package.result == 'skipped'))
+          ) }}
+        run: |
+          echo '::error::CI planning failed or a job result did not match the plan.'
+          exit 1
