@@ -1,40 +1,193 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
-const pullRequestBlock = workflow.match(
-  /^ {2}pull_request:\s*\n([\s\S]*?)(?=^ {2}[a-z_]+:)/m,
-);
-assert.ok(pullRequestBlock, "CI must declare a pull_request trigger");
 
-const pullRequestTypes = pullRequestBlock[1].match(
-  /^\s+types:\s*\[([^\]]+)\]/m,
+// Match the workflow's indentation so step fields cannot satisfy job checks.
+function block(source, key, indent) {
+  const heading = new RegExp(`^ {${indent}}${key}:[ \\t]*\\r?$`, "m");
+  const match = heading.exec(source);
+  assert.ok(match, `CI must declare ${key}`);
+  return source
+    .slice(match.index + match[0].length + 1)
+    .split(new RegExp(`^ {0,${indent}}[^ #\\r\\n]`, "m"), 1)[0];
+}
+
+function field(source, key, indent) {
+  return source
+    .match(new RegExp(`^ {${indent}}${key}:[ \\t]*(.+)$`, "m"))?.[1]
+    .trim();
+}
+
+function list(value) {
+  assert.match(value ?? "", /^\[.*\]$/, "expected an inline YAML list");
+  return value
+    .slice(1, -1)
+    .split(",")
+    .map((item) => item.trim());
+}
+
+function condition(source) {
+  return field(source, "if", 4)?.replace(/^\$\{\{\s*(.*?)\s*\}\}$/, "$1");
+}
+
+const triggers = block(workflow, "on", 0);
+const pullRequest = block(triggers, "pull_request", 2);
+const push = block(triggers, "push", 2);
+assert.deepEqual(list(field(pullRequest, "types", 4)).sort(), [
+  "labeled",
+  "opened",
+  "reopened",
+  "synchronize",
+  "unlabeled",
+]);
+assert.deepEqual(list(field(push, "branches", 4)), ["main"]);
+assert.doesNotMatch(triggers, /^ {4}(?:paths(?:-ignore)?|branches-ignore):/m);
+assert.doesNotMatch(pullRequest, /^ {4}branches:/m);
+
+const isPullRequest = "github.event_name == 'pull_request'";
+const isLabelChange =
+  "(github.event.action == 'labeled' || github.event.action == 'unlabeled')";
+const isNotLabelChange =
+  "(github.event.action != 'labeled' && github.event.action != 'unlabeled')";
+const labelName = "github.event.label.name";
+const concurrency = block(workflow, "concurrency", 0);
+assert.equal(
+  field(concurrency, "group", 2),
+  `\${{ github.workflow }}-` +
+    `\${{ ${isPullRequest} && (${isNotLabelChange} || ${labelName} == 'release-bundle') && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}`,
+  "unrelated label events and pushes must not share the cancellable PR group",
 );
-assert.ok(pullRequestTypes, "pull_request must declare explicit event types");
-const subscribedActions = new Set(
-  pullRequestTypes[1].split(",").map((action) => action.trim()),
+assert.equal(
+  field(concurrency, "cancel-in-progress", 2),
+  `\${{ ${isPullRequest} }}`,
+  "new runs must cancel older runs only for pull requests",
 );
-assert.ok(subscribedActions.has("labeled"), "adding a PR label must start CI");
+
+const jobs = block(workflow, "jobs", 0);
+const plan = block(jobs, "plan", 2);
+assert.equal(condition(plan), undefined, "plan must run on every CI trigger");
+const work = ["frontend", "rust", "package"];
+const outputs = block(plan, "outputs", 4);
+assert.equal(
+  field(outputs, "check-suffix", 6),
+  `\${{ ${isPullRequest} && ${isLabelChange} && ${labelName} != 'release-bundle' && ' (unrelated label)' || '' }}`,
+  "only unrelated PR label changes may get distinct check names",
+);
+const steps = plan.split(/^ {6}- /m).slice(1);
+const checkoutIndex = steps.findIndex((step) =>
+  /^uses: actions\/checkout@v4$/m.test(step),
+);
+assert.notEqual(checkoutIndex, -1, "plan must check out the repository");
+assert.match(steps[checkoutIndex], /^ {10}fetch-depth: 0$/m);
+const plannerIndex = steps.findIndex((step) =>
+  /^(?: {8})?run: node scripts\/ci-plan\.mjs$/m.test(step),
+);
+assert.ok(plannerIndex > checkoutIndex, "plan must run the CLI after checkout");
+const checkerIndex = steps.findIndex((step) =>
+  /^(?: {8})?run: npm run check:workflow-triggers$/m.test(step),
+);
 assert.ok(
-  subscribedActions.has("unlabeled"),
-  "removing a PR label must re-evaluate CI",
+  checkerIndex > checkoutIndex && checkerIndex < plannerIndex,
+  "plan must run the checker before the planner, including on skipped PRs",
+);
+const plannerId =
+  steps[plannerIndex].match(/^ {8}id: ([\w-]+)$/m)?.[1] ??
+  steps[plannerIndex].match(/^id: ([\w-]+)$/m)?.[1];
+assert.ok(plannerId, "the planner step must have an output-producing ID");
+
+function assertWorkJob(job, name) {
+  const needs = field(job, "needs", 4);
+  assert.deepEqual(needs === "plan" ? [needs] : list(needs), ["plan"]);
+  assert.equal(
+    condition(job),
+    `needs.plan.outputs.${name} == 'true'`,
+    `${name} must run only when its plan output is true`,
+  );
+}
+
+for (const name of work) {
+  assert.equal(
+    field(outputs, name, 6),
+    `\${{ steps.${plannerId}.outputs.${name} }}`,
+    `plan must forward the CLI's ${name} output`,
+  );
+  assertWorkJob(block(jobs, name, 2), name);
+}
+
+const frontend = block(jobs, "frontend", 2);
+const packageBlock = block(jobs, "package", 2);
+const rustBlock = block(jobs, "rust", 2);
+const gate = block(jobs, "gate", 2);
+for (const [job, name] of [
+  [frontend, "Frontend checks"],
+  [rustBlock, "Rust checks"],
+  [packageBlock, `Tauri package (\${{ matrix.os }})`],
+  [gate, "CI gate"],
+]) {
+  assert.equal(
+    field(job, "name", 4),
+    `${name}\${{ needs.plan.outputs.check-suffix }}`,
+    `${name} must keep its normal check name and append the planned suffix`,
+  );
+}
+assert.deepEqual(list(field(gate, "needs", 4)).sort(), [
+  "frontend",
+  "package",
+  "plan",
+  "rust",
+]);
+assert.equal(
+  condition(gate),
+  "always()",
+  "gate must run even after skips or failures",
 );
 
-const packageStart = workflow.indexOf("\n  package:");
-assert.notEqual(packageStart, -1, "CI must declare a package job");
-const packageBlock = workflow.slice(packageStart);
-const packageCondition = packageBlock.match(/^\s+if:\s*(.+)$/m)?.[1];
-assert.ok(packageCondition, "package job must have an explicit release gate");
-assert.match(packageCondition, /github\.event_name\s*==\s*'push'/);
-assert.match(packageCondition, /github\.event_name\s*==\s*'pull_request'/);
-assert.match(
-  packageCondition,
-  /contains\(github\.event\.pull_request\.labels\.\*\.name,\s*'release-bundle'\)/,
+function assertGateGuard(job) {
+  // Verify the failure step as a unit; a plan failure must independently
+  // trigger it, even when all downstream jobs were skipped.
+  const guard = job.match(
+    /^ {8}if: >-\n([\s\S]*?)^ {8}run: \|\n((?:^ {10}[^\n]*\n?)+)/m,
+  );
+  assert.ok(guard, "gate must have a conditional failure step");
+  assert.doesNotMatch(job, /^ {4}(?: {4})?continue-on-error:/m);
+  const success = [
+    "needs.plan.result == 'success'",
+    ...work.map(
+      (name) =>
+        `((needs.plan.outputs.${name} == 'true' && needs.${name}.result == 'success') || ` +
+        `(needs.plan.outputs.${name} == 'false' && needs.${name}.result == 'skipped'))`,
+    ),
+  ].join(" && ");
+  assert.equal(
+    guard[1]
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/\( /g, "(")
+      .replace(/ \)/g, ")"),
+    `\${{ always() && !(${success}) }}`,
+    "gate must reject planning failure and every job result that disagrees with the plan",
+  );
+  assert.match(guard[2], /^ {10}exit 1[ \t]*$/m);
+}
+
+assertGateGuard(gate);
+assert.throws(
+  () => assertGateGuard(gate.replace("needs.plan.result == 'success' &&", "")),
+  /gate must reject planning failure/,
+);
+assert.throws(
+  () => assertGateGuard(gate.replace("always() && !(", "!(")),
+  /gate must reject planning failure/,
+  "the failure step must bypass the implicit success() condition",
 );
 
-const rustStart = workflow.indexOf("\n  rust:");
-assert.notEqual(rustStart, -1, "CI must declare a Rust job");
-const rustBlock = workflow.slice(rustStart, packageStart);
+assert.throws(
+  () => assertWorkJob(frontend.replace("== 'true'", "!= 'true'"), "frontend"),
+  /frontend must run only/,
+);
+
 assert.match(
   rustBlock,
   /uses:\s*actions\/setup-node@v4[\s\S]*?node-version:\s*22/,
@@ -42,7 +195,11 @@ assert.match(
 
 function assertRustNpmInstallOrdering(jobBlock) {
   const nodeSetupIndex = jobBlock.indexOf("- uses: actions/setup-node@v4");
-  assert.notEqual(nodeSetupIndex, -1, "Rust job must set up Node before npm ci");
+  assert.notEqual(
+    nodeSetupIndex,
+    -1,
+    "Rust job must set up Node before npm ci",
+  );
 
   const install = jobBlock.match(/^\s*- run:\s*npm ci\s*$/m);
   assert.ok(install, "Rust job must install npm dependencies with npm ci");
@@ -69,9 +226,7 @@ function assertRustNpmInstallOrdering(jobBlock) {
 assertRustNpmInstallOrdering(rustBlock);
 
 const rustNpmInstall = rustBlock.match(/^\s*- run:\s*npm ci\s*$/m);
-const firstRustNpmScript = rustBlock.match(
-  /^\s*- run:\s*npm run\s+[^\r\n]+/m,
-);
+const firstRustNpmScript = rustBlock.match(/^\s*- run:\s*npm run\s+[^\r\n]+/m);
 assert.ok(rustNpmInstall && firstRustNpmScript);
 const installAfterFirstScript = rustBlock
   .replace(`${rustNpmInstall[0]}\n`, "")
@@ -96,6 +251,11 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
     cacheStart,
     nextStep < 0 ? undefined : nextStep,
   );
+  assert.equal(
+    field(block(cacheStep, "with", 8), "cache-on-failure", 10),
+    "true",
+    `${jobName} must save its Rust cache on failure`,
+  );
   assert.match(
     cacheStep,
     /workspaces:\s*\|\n\s+src-tauri -> target(?:\s|$)/,
@@ -106,182 +266,10 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
 
-// Evaluate the supported subset of GitHub Actions expressions so these
-// fixtures exercise the condition extracted from ci.yml, not a second copy of
-// the packaging policy. Unsupported syntax fails closed and requires an
-// explicit checker update.
-function parsePackageCondition(condition) {
-  const tokens = [];
-  let cursor = 0;
-
-  while (cursor < condition.length) {
-    if (/\s/.test(condition[cursor])) {
-      cursor += 1;
-      continue;
-    }
-
-    const remaining = condition.slice(cursor);
-    const atoms = [
-      [/^github\.event_name\s*==\s*'push'/, { type: "atom", value: "push" }],
-      [
-        /^github\.event_name\s*==\s*'pull_request'/,
-        { type: "atom", value: "pull_request" },
-      ],
-      [
-        /^contains\s*\(\s*github\.event\.pull_request\.labels\.\*\.name\s*,\s*'release-bundle'\s*\)/,
-        { type: "atom", value: "release-bundle" },
-      ],
-    ];
-    const atom = atoms
-      .map(([pattern, token]) => {
-        const match = pattern.exec(remaining);
-        return match ? { match, token } : null;
-      })
-      .find(Boolean);
-
-    if (atom) {
-      tokens.push(atom.token);
-      cursor += atom.match[0].length;
-      continue;
-    }
-
-    const operator = [
-      ["&&", "and"],
-      ["||", "or"],
-      ["!", "not"],
-      ["(", "left"],
-      [")", "right"],
-    ].find(([text]) => remaining.startsWith(text));
-    assert.ok(operator, `unsupported package condition near: ${remaining}`);
-    tokens.push({ type: operator[1] });
-    cursor += operator[0].length;
-  }
-
-  let index = 0;
-  const peek = (type) => tokens[index]?.type === type;
-  const consume = (type) => {
-    assert.ok(peek(type), `expected ${type} in package condition`);
-    return tokens[index++];
-  };
-
-  function parsePrimary() {
-    if (peek("not")) {
-      consume("not");
-      return { type: "not", child: parsePrimary() };
-    }
-    if (peek("left")) {
-      consume("left");
-      const child = parseOr();
-      consume("right");
-      return child;
-    }
-    return { type: "atom", value: consume("atom").value };
-  }
-
-  function parseAnd() {
-    let node = parsePrimary();
-    while (peek("and")) {
-      consume("and");
-      node = { type: "and", left: node, right: parsePrimary() };
-    }
-    return node;
-  }
-
-  function parseOr() {
-    let node = parseAnd();
-    while (peek("or")) {
-      consume("or");
-      node = { type: "or", left: node, right: parseAnd() };
-    }
-    return node;
-  }
-
-  const root = parseOr();
-  assert.equal(index, tokens.length, "unexpected trailing package condition");
-
-  function evaluate(node, event) {
-    switch (node.type) {
-      case "atom":
-        if (node.value === "push") return event.name === "push";
-        if (node.value === "pull_request") return event.name === "pull_request";
-        return event.labels.includes("release-bundle");
-      case "not":
-        return !evaluate(node.child, event);
-      case "and":
-        return evaluate(node.left, event) && evaluate(node.right, event);
-      case "or":
-        return evaluate(node.left, event) || evaluate(node.right, event);
-      default:
-        throw new Error(
-          `unsupported parsed package condition node: ${node.type}`,
-        );
-    }
-  }
-
-  return (event) => evaluate(root, event);
-}
-
-const fixtures = [
-  {
-    name: "push",
-    event: { name: "push", labels: [] },
-    expected: true,
-  },
-  {
-    name: "labeled",
-    event: {
-      name: "pull_request",
-      action: "labeled",
-      labels: ["release-bundle"],
-    },
-    expected: true,
-  },
-  {
-    name: "labeled without release-bundle",
-    event: { name: "pull_request", action: "labeled", labels: ["bug"] },
-    expected: false,
-  },
-  {
-    name: "unlabeled release-bundle",
-    event: { name: "pull_request", action: "unlabeled", labels: [] },
-    expected: false,
-  },
-];
-
-function assertPackageFixturesMatch(condition) {
-  const packageRuns = parsePackageCondition(condition);
-  for (const fixture of fixtures) {
-    if (fixture.event.name === "pull_request") {
-      assert.ok(
-        subscribedActions.has(fixture.event.action),
-        `pull_request.${fixture.event.action} must start CI`,
-      );
-    }
-    assert.equal(packageRuns(fixture.event), fixture.expected, fixture.name);
-  }
-}
-
-assertPackageFixturesMatch(packageCondition);
-
-const brokenConjunction = packageCondition.replace(" || ", " && ");
-assert.notEqual(brokenConjunction, packageCondition);
-assert.throws(
-  () => assertPackageFixturesMatch(brokenConjunction),
-  /push/,
-  "fixtures must reject a broken push/PR conjunction",
-);
-
-const brokenNegation = packageCondition.replace(
-  "contains(github.event.pull_request.labels.*.name, 'release-bundle')",
-  "!contains(github.event.pull_request.labels.*.name, 'release-bundle')",
-);
-assert.notEqual(brokenNegation, packageCondition);
-assert.throws(
-  () => assertPackageFixturesMatch(brokenNegation),
-  /labeled/,
-  "fixtures must reject a negated release-label gate",
-);
+execFileSync(process.execPath, ["--test", "scripts/ci-plan.test.mjs"], {
+  stdio: "inherit",
+});
 
 console.info(
-  "CI workflow check passed: PRs package while release-bundle is present, label changes re-evaluate the gate, pushes package, the Rust job uses Node 22 and installs npm dependencies before dependency-using scripts, and both Rust caches target src-tauri/target.",
+  "CI workflow wiring, gates, check names, concurrency, install ordering, and caches passed.",
 );
