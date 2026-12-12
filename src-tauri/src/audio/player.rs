@@ -38,13 +38,13 @@ use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::eq::{BAND_COUNT, BandConfig, EqParams, PEQ_BAND_COUNT};
 use crate::audio::normalization::NormalizationParams;
 use crate::audio::output::OutputSummary;
-use crate::audio::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use crate::audio::queue::QueueState;
 use crate::audio::runtime::run_audio_thread;
 use crate::library::play_history::queue_play_history;
 use crate::models::{
     AudioPathStatus, PlaybackProgressPayload, PlaybackState, RepeatMode, Track, TrackEqOverride,
 };
+use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
+use crate::playback::queue::QueueState;
 
 pub(crate) fn playback_debug_enabled() -> bool {
     std::env::var("VIBY_PLAYBACK_DEBUG")
@@ -993,10 +993,10 @@ impl Drop for AudioPlayer {
 
 #[cfg(test)]
 mod tests {
-    use crate::audio::media::prune_artwork_files;
-    use crate::audio::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
     use crate::audio::session::normalized_seek_position;
+    use crate::integrations::media::prune_artwork_files;
     use crate::models::Track;
+    use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
 
     use super::playback_progress_due;
     use super::{

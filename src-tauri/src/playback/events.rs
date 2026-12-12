@@ -1,9 +1,9 @@
 use tauri::AppHandle;
 use tauri_specta::Event as _;
 
-use crate::audio::queue::PlaybackQueue;
-use crate::commands::playback::playback_debug_enabled;
+use super::support::playback_debug_enabled;
 use crate::models::{QueueChanged, QueuePayload, QueuePositionChanged, QueuePositionPayload};
+use crate::playback::queue::PlaybackQueue;
 
 pub(crate) fn queue_changed_payload(queue: &PlaybackQueue) -> QueuePayload {
     QueuePayload {

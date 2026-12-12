@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use tauri::Manager;
 
-use crate::app_state::{ArtworkCache, RendererLifecycleState};
-use crate::set_frontend_visibility;
-use crate::window_state::sync_window_state;
+use crate::app::set_frontend_visibility;
+use crate::app::state::{ArtworkCache, RendererLifecycleState};
+use crate::platform::window_state::sync_window_state;
 
 #[cfg(target_os = "linux")]
-use crate::{background_app, gnome_desktop_detected as is_gnome_desktop};
+use crate::platform::{background_app, desktop::gnome_desktop_detected as is_gnome_desktop};
 
 #[cfg(target_os = "linux")]
 thread_local! {

@@ -206,7 +206,7 @@ pub fn get_target_curves(app: tauri::AppHandle) -> Result<Vec<TargetCurve>, Stri
 
     // Start with curves compiled into the binary. User-provided curves are
     // merged below while retaining legacy Diamond Beta files from older builds.
-    let embedded = crate::embedded_curves::get_embedded_curves();
+    let embedded = crate::audio::embedded_curves::get_embedded_curves();
     let mut imported = Vec::new();
 
     // 2. Supplement with user-imported curves from the user's AppData target-reference folder.

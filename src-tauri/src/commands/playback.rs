@@ -16,8 +16,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::Instant;
 
 pub use super::curves::{
@@ -27,14 +26,22 @@ pub use super::curves::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::app_state::PlaybackTransitionTicket;
+use crate::playback::advance::advance_to_next;
+use crate::playback::support::{playback_debug_enabled, record_play, track_eq_override_for_play};
+use crate::playback::transition::{
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, lock_playback_transition,
+    playback_ipc_ingress_ticket, request_playback_transition, run_latest_prepare_and_apply_with_tickets,
+    run_latest_transition,
+};
+#[cfg(test)]
+use crate::playback::transition::{PlaybackTransitionTickets, run_latest_transition_with_tickets};
 use crate::audio::dsp::BandConfig;
 use crate::audio::eq::{BAND_COUNT, PEQ_BAND_COUNT};
 use crate::audio::eq::{graphic_band_configs, response_db_at};
 use crate::audio::player::AudioPlayer;
-use crate::audio::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use crate::audio::queue::PlaybackQueue;
-use crate::commands::queue_events::{
+use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
+use crate::playback::queue::PlaybackQueue;
+use crate::playback::events::{
     emit_queue_payload_changed, emit_queue_position_changed, queue_changed_payload,
     queue_position_payload,
 };
@@ -46,18 +53,6 @@ use crate::models::{PlaybackState, QueuePayload, RepeatMode, Track, TrackEqOverr
 // =============================================================================
 // Helper functions
 // =============================================================================
-
-fn record_play(history: &PlayHistoryWriter, track_id: &str, context: &str) {
-    if let Err(error) = history.try_record_play(track_id, context) {
-        eprintln!("[PlaybackCommand] Could not queue history for {track_id} ({context}): {error}");
-    }
-}
-
-pub(crate) fn playback_debug_enabled() -> bool {
-    std::env::var("VIBY_PLAYBACK_DEBUG")
-        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
-        .unwrap_or(false)
-}
 
 fn debug_log_event(event_type: &str, message: &str) {
     if playback_debug_enabled() {
@@ -104,10 +99,6 @@ pub(crate) fn validate_graphic_eq(preamp: f32, gains: &[f32]) -> Result<(), Stri
     gains
         .iter()
         .try_for_each(|gain| validate_gain(*gain, "gain"))
-}
-
-fn track_eq_override_for_play(db: &Database, track_id: &str) -> Option<TrackEqOverride> {
-    db.get_track_eq_override(track_id).ok().flatten()
 }
 
 struct PreparedPlaybackTrack {
@@ -239,99 +230,6 @@ fn apply_play_tracks_after_handoff(
     })
 }
 
-static PLAYBACK_TRANSITION_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Default)]
-struct PlaybackTransitionTickets(AtomicU64);
-
-impl PlaybackTransitionTickets {
-    fn issue(&self) -> PlaybackTransitionTicket {
-        PlaybackTransitionTicket(self.0.fetch_add(1, Ordering::SeqCst).wrapping_add(1))
-    }
-
-    fn is_current(&self, ticket: PlaybackTransitionTicket) -> bool {
-        self.0.load(Ordering::SeqCst) == ticket.0
-    }
-
-    fn current(&self) -> PlaybackTransitionTicket {
-        PlaybackTransitionTicket(self.0.load(Ordering::SeqCst))
-    }
-
-    fn apply_if_current<T>(
-        &self,
-        ticket: PlaybackTransitionTicket,
-        action: impl FnOnce() -> Result<T, AppError>,
-    ) -> Result<Option<T>, AppError> {
-        if !self.is_current(ticket) {
-            return Ok(None);
-        }
-
-        Ok(Some(action()?))
-    }
-}
-
-static PLAYBACK_TRANSITION_TICKETS: PlaybackTransitionTickets =
-    PlaybackTransitionTickets(AtomicU64::new(0));
-
-/// Assign a request-order ticket before an intentional playback transition is
-/// handed to another thread or worker.
-pub(crate) fn request_playback_transition() -> PlaybackTransitionTicket {
-    PLAYBACK_TRANSITION_TICKETS.issue()
-}
-
-/// Snapshot the latest explicit request for automatic audio-engine transitions.
-/// This lets natural track completion yield to a newer user request without
-/// making the automatic transition itself supersede that request.
-pub(crate) fn current_playback_transition() -> PlaybackTransitionTicket {
-    PLAYBACK_TRANSITION_TICKETS.current()
-}
-
-// This serializes authoritative track and queue mutations with sibling
-// commands. Slow source preparation runs outside this lock; commands revalidate
-// their ticket and selected source before committing under the lock.
-fn lock_playback_transition() -> Result<MutexGuard<'static, ()>, AppError> {
-    PLAYBACK_TRANSITION_LOCK
-        .lock()
-        .map_err(|error| AppError::Other(error.to_string()))
-}
-
-fn run_latest_transition_with_tickets<T>(
-    tickets: &PlaybackTransitionTickets,
-    ticket: PlaybackTransitionTicket,
-    action: impl FnOnce() -> Result<T, AppError>,
-) -> Result<Option<T>, AppError> {
-    let _transition = lock_playback_transition()?;
-    tickets.apply_if_current(ticket, action)
-}
-
-fn run_latest_transition<T>(
-    ticket: PlaybackTransitionTicket,
-    action: impl FnOnce() -> Result<T, AppError>,
-) -> Result<Option<T>, AppError> {
-    run_latest_transition_with_tickets(&PLAYBACK_TRANSITION_TICKETS, ticket, action)
-}
-
-fn playback_ipc_ingress_ticket(
-    tickets: &PlaybackTransitionTickets,
-    command: &str,
-) -> Option<PlaybackTransitionTicket> {
-    matches!(command, "play_track" | "play_tracks").then(|| tickets.issue())
-}
-
-fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
-    tickets: &PlaybackTransitionTickets,
-    ticket: PlaybackTransitionTicket,
-    prepare: impl FnOnce() -> Result<Prepared, AppError>,
-    apply: impl FnOnce(Prepared) -> Result<T, AppError>,
-) -> Result<Option<T>, AppError> {
-    if !tickets.is_current(ticket) {
-        return Ok(None);
-    }
-
-    let prepared = prepare()?;
-    run_latest_transition_with_tickets(tickets, ticket, || apply(prepared))
-}
-
 async fn run_playback_blocking<T>(task: impl FnOnce() -> T + Send + 'static) -> Result<T, AppError>
 where
     T: Send + 'static,
@@ -426,7 +324,7 @@ pub(crate) fn dispatch_playback_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -
 // =============================================================================
 
 // QueueState is defined in audio/queue.rs and re-exported here for convenience.
-pub use crate::audio::queue::QueueState;
+pub use crate::playback::queue::QueueState;
 
 // =============================================================================
 // Playback commands
@@ -838,8 +736,8 @@ pub fn refresh_playback_metadata(
 mod metadata_refresh_tests {
     use super::refresh_playback_metadata_from_database;
     use crate::audio::player::AudioPlayer;
-    use crate::audio::preferences::PlaybackPreferencesStore;
-    use crate::audio::queue::{PlaybackQueue, QueueState};
+    use crate::playback::preferences::PlaybackPreferencesStore;
+    use crate::playback::queue::{PlaybackQueue, QueueState};
     use crate::library::database::Database;
     use crate::models::Track;
     use std::sync::Mutex;
@@ -1180,60 +1078,6 @@ pub fn set_eq_topology(mode: u8, player: State<'_, AudioPlayer>) {
 #[specta::specta]
 pub fn export_peq(format: String, player: State<'_, AudioPlayer>) -> Result<String, String> {
     crate::audio::eq_export::format_peq(&format, &player.eq_params().snapshot())
-}
-
-/// Skip to the next track in the queue.
-pub(crate) fn advance_to_next(
-    app: &AppHandle,
-    user_initiated: bool,
-    player: &AudioPlayer,
-    queue: &QueueState,
-    db: &Database,
-    ticket: PlaybackTransitionTicket,
-) -> Result<(), AppError> {
-    let _ = run_latest_transition(ticket, || {
-        let started = Instant::now();
-        let (next, payload) = {
-            let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
-            let previous_queue = q.clone();
-            let next = q.next(user_initiated).cloned();
-            if let Some(track) = &next {
-                let path = track.file_path.clone();
-                let track_eq_override = track_eq_override_for_play(db, &track.id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-                    *q = previous_queue;
-                    return Ok(());
-                }
-                if let Err(error) =
-                    player.load_track_with_eq_override(&path, track.clone(), track_eq_override)
-                {
-                    *q = previous_queue;
-                    return Err(AppError::Other(error));
-                }
-            } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-                *q = previous_queue;
-                return Ok(());
-            }
-            (next, queue_position_payload(&q))
-        };
-        emit_queue_position_changed(app, &payload);
-
-        if let Some(track) = next {
-            record_play(&app.state::<PlayHistoryWriter>(), &track.id, "next_track");
-        } else {
-            player.stop();
-        }
-
-        if playback_debug_enabled() {
-            eprintln!(
-                "[PlaybackCommand] next_track user_initiated={user_initiated} took={:?}",
-                started.elapsed()
-            );
-        }
-
-        Ok(())
-    })?;
-    Ok(())
 }
 
 /// Frontend: `invoke('next_track', { userInitiated: true })`
@@ -1863,7 +1707,7 @@ mod play_tracks_tests {
         validate_prepare_and_apply_play_tracks,
     };
     use crate::audio::player::{AudioCommand, AudioPlayer, AudioPlayerInner};
-    use crate::audio::queue::QueueState;
+    use crate::playback::queue::QueueState;
     use crate::library::database::Database;
     use crate::library::play_history::PlayHistoryWriter;
     use crate::models::{Track, TrackEqOverride};
@@ -3144,7 +2988,7 @@ mod playback_mode_tests {
 #[cfg(test)]
 mod playback_preference_startup_tests {
     use super::initialize_runtime_preferences;
-    use crate::audio::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
+    use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
     use std::fs;
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread;

@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::playback::transition::PlaybackTransitionTicket;
+
 pub(crate) struct OpenFilesWorker(
     pub(crate)  std::sync::mpsc::Sender<(
         tauri::AppHandle,
@@ -8,9 +10,6 @@ pub(crate) struct OpenFilesWorker(
         PlaybackTransitionTicket,
     )>,
 );
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlaybackTransitionTicket(pub(crate) u64);
 
 pub struct ArtworkCache {
     pub entries: HashMap<String, Option<(Vec<u8>, String)>>,

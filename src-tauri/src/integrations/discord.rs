@@ -1,4 +1,4 @@
-use crate::artwork_cache::ArtworkInfo;
+use crate::integrations::discord_artwork::ArtworkInfo;
 use crate::models::PlaybackState;
 use discord_rich_presence::{
     DiscordIpc, DiscordIpcClient,

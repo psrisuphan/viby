@@ -1,6 +1,6 @@
 use std::path::Path;
 
-pub(super) fn gpu_acceleration_enabled(app_data_dir: &Path, default_enabled: bool) -> bool {
+pub(crate) fn gpu_acceleration_enabled(app_data_dir: &Path, default_enabled: bool) -> bool {
     std::fs::read_to_string(app_data_dir.join("gpu_settings.json"))
         .ok()
         .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
@@ -8,7 +8,7 @@ pub(super) fn gpu_acceleration_enabled(app_data_dir: &Path, default_enabled: boo
         .unwrap_or(default_enabled)
 }
 
-pub(super) fn configure_webview_gpu(enabled: bool) {
+pub(crate) fn configure_webview_gpu(enabled: bool) {
     if !enabled {
         eprintln!("[Viby] GPU acceleration disabled for WebView.");
         // Disable GPU acceleration for Linux (WebKit2GTK).

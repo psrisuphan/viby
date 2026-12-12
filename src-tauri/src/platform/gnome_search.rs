@@ -68,7 +68,7 @@ impl GnomeSearchProvider {
         if let Some(track_id) = id.strip_prefix("track_") {
             let app_handle = self.app.clone();
             let track_id = track_id.to_string();
-            let ticket = crate::commands::playback::request_playback_transition();
+            let ticket = crate::playback::transition::request_playback_transition();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = crate::commands::playback::play_track_with_ticket(
                     track_id.clone(),
@@ -80,12 +80,12 @@ impl GnomeSearchProvider {
                     eprintln!("{}", playback_failure_diagnostic(&error));
                 }
             });
-            crate::show_main_window(&self.app);
+            super::window_modes::show_main_window(&self.app);
         }
     }
 
     fn launch_search(&self, _terms: Vec<String>, _timestamp: u32) {
-        crate::show_main_window(&self.app);
+        super::window_modes::show_main_window(&self.app);
     }
 }
 

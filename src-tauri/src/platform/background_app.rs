@@ -240,7 +240,7 @@ pub fn hide_to_background(
     if let Some(theater) = app.get_webview_window("theater") {
         let _ = theater.hide();
     }
-    crate::hide_main_window(&app, &window)?;
+    crate::platform::window_modes::hide_main_window(&app, &window)?;
 
     Ok(status)
 }

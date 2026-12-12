@@ -22,23 +22,23 @@ struct EmbeddedCurve {
 const EMBEDDED_CURVES: &[EmbeddedCurve] = &[
     EmbeddedCurve {
         name: "Harman IE 2019",
-        data: include_str!("../target-reference/Harman IE 2019.txt"),
+        data: include_str!("../../target-reference/Harman IE 2019.txt"),
     },
     EmbeddedCurve {
         name: "Harman OE 2018",
-        data: include_str!("../target-reference/Harman OE 2018.txt"),
+        data: include_str!("../../target-reference/Harman OE 2018.txt"),
     },
     EmbeddedCurve {
         name: "HiFiEndgame",
-        data: include_str!("../target-reference/HiFiEndgame.txt"),
+        data: include_str!("../../target-reference/HiFiEndgame.txt"),
     },
     EmbeddedCurve {
         name: "IEF Preference 2025",
-        data: include_str!("../target-reference/IEF Preference 2025.txt"),
+        data: include_str!("../../target-reference/IEF Preference 2025.txt"),
     },
     EmbeddedCurve {
         name: "PEQdB Diamond β",
-        data: include_str!("../target-reference/PEQdB Diamond Beta.txt"),
+        data: include_str!("../../target-reference/PEQdB Diamond Beta.txt"),
     },
 ];
 
