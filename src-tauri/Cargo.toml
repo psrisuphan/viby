@@ -1,5 +1,6 @@
 [package]
 name = "viby"
+default-run = "viby"
 version = "0.1.0"
 description = "A modern, minimal, aesthetic local music player"
 authors = ["Phuditsaphat Srisuphan"]
@@ -11,17 +12,17 @@ name = "viby_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [
+tauri = { version = "~2.13.0", features = [
   "macos-private-api",
   "tray-icon",
   "image-png",
 ] }
-tauri-plugin-dialog = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tauri-plugin-dialog = "2.8.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 specta-typescript = "=0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
@@ -59,19 +60,20 @@ lofty = "0.22"
 opus-decoder = "0.1.1"
 
 # SQLite database — stores the indexed music library locally
-rusqlite = { version = "0.34", features = ["backup", "bundled"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled"] }
 
 # Async runtime — needed for Tauri commands and background tasks
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 
 # UUID generation — for unique IDs (playlists, queue items)
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1.29.3", features = ["v4"] }
 
 # File path globbing — for scanning music directories
 walkdir = "2"
 
 # Audiophile-grade IIR filtering: TDF2 biquads, SVF (ZDF), auto preamp, export formats
-math-iir-fir = "0.5"
+# 0.5.30 compiles ARM NEON intrinsics on x86_64. Recheck Linux before unpinning.
+math-iir-fir = "=0.5.14"
 
 # High-quality audio resampling for oversampling EQ
 rubato = "0.14"
@@ -81,12 +83,12 @@ thiserror = "1"
 
 # Discord Rich Presence — shows current track in Discord status
 discord-rich-presence = "1"
-libc = "0.2"
+libc = "0.2.191"
 
 # HTTP client for iTunes artwork lookups (Discord CDN can't reach localhost)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
-tauri-plugin-single-instance = "2.4.2"
+tauri-plugin-single-instance = "2.5.5"
 souvlaki = "0.8.3"
 window-vibrancy = "0.6.0"
 ebur128-stream = "0.2.0"
@@ -101,9 +103,9 @@ souvlaki = { path = "vendor/souvlaki" }
 cocoa = "0.24.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18.2"
+gtk = "0.19"
 zbus = "5.16.0"
-webkit2gtk = { version = "2.0.2", features = ["v2_34"] }
+webkit2gtk = { version = "3", features = ["v2_34"] }
 
 # Optimize dependencies even in debug builds to prevent audio crackling during FLAC playback
 [profile.dev.package."*"]

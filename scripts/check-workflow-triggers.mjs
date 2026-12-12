@@ -32,6 +32,21 @@ function condition(source) {
   return field(source, "if", 4)?.replace(/^\$\{\{\s*(.*?)\s*\}\}$/, "$1");
 }
 
+function pinnedActionStep(job, action) {
+  const steps = block(job, "steps", 4)
+    .split(/^ {6}- /m)
+    .slice(1);
+  const prefix = `uses: ${action}@`;
+  const matches = steps.filter((step) => step.startsWith(prefix));
+  assert.equal(matches.length, 1, `expected exactly one ${action} step`);
+  assert.match(
+    matches[0].split(/\r?\n/, 1)[0].slice(prefix.length),
+    /^[0-9a-f]{40}(?:[ \t]+#[^\r\n]*)?$/,
+    `${action} must be pinned to a full commit SHA`,
+  );
+  return matches[0];
+}
+
 const labeler = readFileSync(".github/workflows/labeler.yml", "utf8");
 const labelEvents = block(labeler, "on", 0);
 assert.doesNotMatch(labelEvents, /pull_request_target/);
@@ -91,9 +106,7 @@ assert.equal(
   "only unrelated PR label changes may get distinct check names",
 );
 const steps = plan.split(/^ {6}- /m).slice(1);
-const checkoutIndex = steps.findIndex((step) =>
-  /^uses: actions\/checkout@v4$/m.test(step),
-);
+const checkoutIndex = steps.indexOf(pinnedActionStep(plan, "actions/checkout"));
 assert.notEqual(checkoutIndex, -1, "plan must check out the repository");
 assert.match(steps[checkoutIndex], /^ {10}fetch-depth: 0$/m);
 const plannerIndex = steps.findIndex((step) =>
@@ -203,18 +216,20 @@ assert.throws(
   /frontend must run only/,
 );
 
-assert.match(
-  rustBlock,
-  /uses:\s*actions\/setup-node@v4[\s\S]*?node-version:\s*22/,
-);
+for (const job of [plan, frontend, rustBlock, packageBlock]) {
+  pinnedActionStep(job, "actions/checkout");
+  const setup = pinnedActionStep(job, "actions/setup-node");
+  const inputs = block(setup, "with", 8);
+  assert.equal(field(inputs, "node-version", 10), "22");
+  assert.equal(field(inputs, "cache", 10), job === plan ? undefined : "npm");
+  if (job === plan) {
+    assert.equal(field(inputs, "package-manager-cache", 10), "false");
+  }
+}
 
 function assertRustNpmInstallOrdering(jobBlock) {
-  const nodeSetupIndex = jobBlock.indexOf("- uses: actions/setup-node@v4");
-  assert.notEqual(
-    nodeSetupIndex,
-    -1,
-    "Rust job must set up Node before npm ci",
-  );
+  const setup = pinnedActionStep(jobBlock, "actions/setup-node");
+  const nodeSetupIndex = jobBlock.indexOf(setup);
 
   const install = jobBlock.match(/^\s*- run:\s*npm ci\s*$/m);
   assert.ok(install, "Rust job must install npm dependencies with npm ci");
@@ -281,9 +296,15 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
 
-execFileSync(process.execPath, ["--test", "scripts/ci-plan.test.mjs"], {
-  stdio: "inherit",
-});
+execFileSync(
+  process.execPath,
+  [
+    "--test",
+    "scripts/ci-plan.test.mjs",
+    "scripts/check-clippy-baseline.test.mjs",
+  ],
+  { stdio: "inherit" },
+);
 
 console.info(
   "CI workflow wiring, gates, check names, concurrency, install ordering, and caches passed.",

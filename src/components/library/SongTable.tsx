@@ -417,7 +417,7 @@ export default function SongTable({
     const preservedIndex = visibleRows.findIndex(
       (row) => row.id === focusedRowIdRef.current,
     );
-    const nextIndex = preservedIndex >= 0 ? preservedIndex : 0;
+    const nextIndex = Math.max(0, preservedIndex);
     focusedRowIdRef.current = visibleRows[nextIndex].id;
     setFocusedRowIndex(nextIndex);
     pendingFocusIndexRef.current = songRowHadFocusRef.current
