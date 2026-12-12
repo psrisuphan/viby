@@ -2763,8 +2763,9 @@ mod tests {
         // Only one token present → no match (artist matches but title doesn't have "xyz")
         assert_eq!(db.search_tracks("love xyz").unwrap().len(), 0);
     }
+
     // Opt-in, intentionally ignored: run with
-    // `VIBY_RUN_LIBRARY_BENCHMARKS=1 cargo test --release library_scale_benchmark -- --ignored --nocapture`.
+    // `cargo test --lib --release library_scale_benchmark -- --ignored --nocapture`.
     // This measures the SQLite library snapshot/search APIs only, not native app startup.
     #[ignore = "opt-in large-library benchmark; see module documentation"]
     #[test]
@@ -2772,17 +2773,12 @@ mod tests {
         use std::hint::black_box;
         use std::time::Instant;
 
-        if std::env::var("VIBY_RUN_LIBRARY_BENCHMARKS").as_deref() != Ok("1") {
-            eprintln!("Set VIBY_RUN_LIBRARY_BENCHMARKS=1 to run this benchmark");
-            return;
-        }
-
         fn current_rss_bytes() -> Option<u64> {
             #[cfg(target_os = "linux")]
             {
-                let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-                let resident_pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
-                return Some(resident_pages * 4096);
+                let status = std::fs::read_to_string("/proc/self/status").ok()?;
+                let rss = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+                return Some(rss.split_whitespace().next()?.parse::<u64>().ok()? * 1024);
             }
             #[cfg(target_os = "macos")]
             {
@@ -2809,38 +2805,14 @@ mod tests {
         for size in sizes {
             let path = root.join(format!("library-{size}.sqlite"));
             let database = Database::open(&path).expect("open benchmark database");
-            {
-                let mut writer = database.writer();
-                let transaction = writer.transaction().expect("start fixture transaction");
-                for index in 0..size {
-                    let id = format!("bench-{index:05}");
-                    let track = sample_track(&id, &format!("/benchmark/{id}.flac"));
-                    transaction
-                        .execute(
-                            UPSERT_TRACK,
-                            params![
-                                track.id,
-                                track.title,
-                                track.artist,
-                                track.album,
-                                track.album_artist,
-                                track.genre,
-                                track.year,
-                                track.track_number,
-                                track.disc_number,
-                                track.duration_secs,
-                                track.file_path,
-                                track.file_size,
-                                track.replaygain_track_gain,
-                                track.replaygain_track_peak,
-                                track.normalization_source,
-                                track.file_modified_unix,
-                                track.date_added
-                            ],
-                        )
-                        .expect("insert benchmark track");
-                }
-                transaction.commit().expect("commit benchmark fixture");
+            for start in (0..size).step_by(500) {
+                let batch: Vec<_> = (start..start + 500)
+                    .map(|index| {
+                        let id = format!("bench-{index:05}");
+                        sample_track(&id, &format!("/benchmark/{id}.flac"))
+                    })
+                    .collect();
+                database.upsert_tracks_batch(&batch).expect("seed tracks");
             }
             drop(database);
 
