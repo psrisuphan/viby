@@ -2583,11 +2583,10 @@ dependencies = [
 
 [[package]]
 name = "math-iir-fir"
-version = "0.5.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f691cf74f9480b2676a46b87cc9aeb9f009ac22bd83b5492afd771a01b63bd13"
+version = "0.5.30"
+source = "git+https://github.com/pierreaubert/math-audio.git?rev=1e6691d48405bdeba980dfed11c614f052c08855#1e6691d48405bdeba980dfed11c614f052c08855"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "byteorder",
  "hound",
  "ndarray",
@@ -2595,6 +2594,7 @@ dependencies = [
  "num-traits",
  "rustfft",
  "serde",
+ "serde_json",
  "thiserror 2.0.18",
 ]
 
