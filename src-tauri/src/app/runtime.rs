@@ -1,0 +1,93 @@
+use crate::audio::player::AudioPlayer;
+use crate::library::{database::Database, play_history::PlayHistoryWriter};
+use crate::models::RepeatMode;
+use crate::platform::webview_gpu;
+#[cfg(target_os = "macos")]
+use crate::platform::window_modes::show_main_window;
+use crate::playback::{
+    preferences::PlaybackPreferencesStore,
+    queue::{PlaybackQueue, QueueState},
+};
+use std::{path::Path, sync::Mutex};
+use tauri::Manager;
+
+pub(super) fn configure_process() {
+    crate::utils::setup_panic_hook();
+    crate::utils::setup_crash_signal_handler();
+    #[cfg(target_family = "unix")]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        // Bound glibc's per-thread arenas and stop its dynamic trim threshold
+        // from retaining temporary artwork/WebKit allocation bursts.
+        let tunables = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none()
+            && !tunables.contains("glibc.malloc.arena_max=")
+        {
+            libc::mallopt(libc::M_ARENA_MAX, 8);
+            std::env::set_var("MALLOC_ARENA_MAX", "8");
+        }
+        if std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_none()
+            && !tunables.contains("glibc.malloc.trim_threshold=")
+        {
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 131_072);
+            std::env::set_var("MALLOC_TRIM_THRESHOLD_", "131072");
+        }
+    }
+    // Check GPU Acceleration setting before initializing webview/Tauri builder
+    let app_data_dir = crate::utils::get_app_data_dir();
+    let gpu_enabled =
+        webview_gpu::gpu_acceleration_enabled(&app_data_dir, !cfg!(target_os = "linux"));
+    webview_gpu::configure_webview_gpu(gpu_enabled);
+}
+
+pub(super) fn initialize_playback(
+    app: &tauri::App,
+    app_data_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Initialize Database
+    let db_path = app_data_dir.join("viby.db");
+    let db = Database::open(&db_path)?;
+    let play_history_writer = PlayHistoryWriter::new(db.clone())?;
+
+    // Initialize Audio Engine
+    let preferences =
+        PlaybackPreferencesStore::open(app_data_dir.join("playback-preferences.json"));
+    let initial_preferences = preferences.snapshot();
+    let player = AudioPlayer::new(app.handle().clone(), preferences.clone());
+    let mut queue = PlaybackQueue::new();
+    queue.set_shuffle(initial_preferences.shuffle);
+    queue.set_repeat_mode(RepeatMode::from_str(&initial_preferences.repeat_mode));
+
+    // Inject states into Tauri Manager so commands can access them
+    app.manage(db.clone());
+    app.manage(play_history_writer);
+    app.manage(Mutex::new(db));
+    app.manage(player);
+    app.manage(preferences);
+    app.manage(QueueState(Mutex::new(queue)));
+    Ok(())
+}
+
+pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    match event {
+        tauri::RunEvent::Exit => {
+            if let Some(player) = app.try_state::<AudioPlayer>() {
+                player.shutdown();
+            }
+            if let Some(history) = app.try_state::<PlayHistoryWriter>() {
+                history.shutdown();
+            }
+            if let Some(preferences) = app.try_state::<PlaybackPreferencesStore>()
+                && let Err(error) = preferences.flush()
+            {
+                eprintln!("[Viby] Failed to flush playback preferences on exit: {error}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => show_main_window(app),
+        _ => {}
+    }
+}

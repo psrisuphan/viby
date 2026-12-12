@@ -70,7 +70,7 @@ impl GnomeSearchProvider {
             let track_id = track_id.to_string();
             let ticket = crate::playback::transition::request_playback_transition();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = crate::commands::playback::play_track_with_ticket(
+                if let Err(error) = crate::playback::start::play_track_with_ticket(
                     track_id.clone(),
                     app_handle,
                     ticket,

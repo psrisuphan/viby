@@ -1,6 +1,10 @@
 pub(crate) mod advance;
+pub(crate) mod controls;
 pub(crate) mod events;
+pub(crate) mod metadata_refresh;
 pub mod preferences;
 pub mod queue;
+pub(crate) mod queue_service;
+pub(crate) mod start;
 pub(crate) mod support;
 pub(crate) mod transition;
