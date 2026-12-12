@@ -2236,8 +2236,19 @@ mod tests {
         let last = &original[2].0;
         let foreign = &other[0].0;
         assert_ne!(first, last);
+        assert!(db.reorder_playlist("missing", &[]).is_err());
+        db.create_playlist(&Playlist {
+            id: "empty".into(),
+            name: "Empty".into(),
+            track_count: 0,
+            created_at: "2024-01-01T00:00:00Z".into(),
+            updated_at: "2024-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+        db.reorder_playlist("empty", &[]).unwrap();
 
         for invalid in [
+            vec![],
             vec![first.clone()],
             vec![first.clone(), middle.clone(), first.clone()],
             vec![first.clone(), middle.clone(), foreign.clone()],
@@ -2270,6 +2281,47 @@ mod tests {
             ]
         );
         assert_eq!(entries("other"), other);
+    }
+
+    #[test]
+    fn playlist_entry_changes_roll_back_when_timestamp_update_fails() {
+        let db = open_in_memory();
+        db.upsert_track(&sample_track("one", "/music/one.mp3"))
+            .unwrap();
+        db.create_playlist(&Playlist {
+            id: "playlist".into(),
+            name: "Test".into(),
+            track_count: 0,
+            created_at: "2024-01-01T00:00:00Z".into(),
+            updated_at: "2024-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+        db.add_tracks_to_playlist("playlist", &["one".into(), "one".into()])
+            .unwrap();
+        db.writer()
+            .execute_batch(
+                "CREATE TRIGGER reject_playlist_timestamp_update
+                 BEFORE UPDATE OF updated_at ON playlists
+                 BEGIN SELECT RAISE(ABORT, 'timestamp update rejected'); END;",
+            )
+            .unwrap();
+
+        let entries = || {
+            db.get_playlist_entries("playlist")
+                .unwrap()
+                .into_iter()
+                .map(|entry| (entry.id, entry.position))
+                .collect::<Vec<_>>()
+        };
+        let original = entries();
+        let reversed = [original[1].0.clone(), original[0].0.clone()];
+        assert!(db.reorder_playlist("playlist", &reversed).is_err());
+        assert_eq!(entries(), original);
+        assert!(
+            db.remove_playlist_entry("playlist", &original[0].0)
+                .is_err()
+        );
+        assert_eq!(entries(), original);
     }
 
     #[test]
