@@ -145,6 +145,10 @@ fn handle_cli_action_args(app: &tauri::AppHandle, args: &[String]) -> bool {
     }
 }
 
+fn playback_debug_diagnostic(is_playing: bool, position_secs: f64) -> String {
+    format!("Event: playing={}, pos={:.2}s", is_playing, position_secs)
+}
+
 #[cfg(target_os = "windows")]
 fn system_media_controls_hwnd<R: tauri::Runtime>(app: &tauri::App<R>) -> Option<*mut c_void> {
     let Some(window) = app.get_webview_window("main") else {
@@ -316,6 +320,14 @@ mod tests {
         assert!(in_flight.contains("other||album"));
         release_artwork_fetch(&mut in_flight, "other||album");
         assert!(in_flight.is_empty());
+    }
+
+    #[test]
+    fn playback_debug_diagnostic_contains_only_non_identifying_signals() {
+        let diagnostic = playback_debug_diagnostic(true, 12.345);
+
+        assert_eq!(diagnostic, "Event: playing=true, pos=12.35s");
+        assert!(!diagnostic.contains("title"));
     }
 }
 
@@ -857,17 +869,9 @@ pub fn run() {
                 if std::env::var("VIBY_PLAYBACK_DEBUG").is_ok_and(|value| {
                     matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on")
                 }) {
-                    let track_title = state
-                        .current_track
-                        .as_ref()
-                        .map(|t| t.title.as_str())
-                        .unwrap_or("None");
                     crate::utils::log_rust_event(
                         "playback_state_listener",
-                        &format!(
-                            "Event: playing={}, track={}, pos={:.2}s",
-                            state.is_playing, track_title, state.position_secs
-                        ),
+                        &playback_debug_diagnostic(state.is_playing, state.position_secs),
                     );
                 }
 
