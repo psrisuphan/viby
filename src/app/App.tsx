@@ -49,6 +49,7 @@ import { getPlatform } from "../shared/utils/platform";
 import { restoreBackendState } from "./initialization/initializeBackend";
 import { applyThemeRuntimeIcon } from "./lifecycle/runtimeIcon";
 import { useFrontendVisibility } from "./lifecycle/useFrontendVisibility";
+import { invalidateArtwork } from "../shared/hooks/useArtwork";
 import { useGlobalShortcuts } from "./lifecycle/useGlobalShortcuts";
 import { useUnhandledActionRejection } from "./lifecycle/useUnhandledActionRejection";
 import { useUiStore } from "./state/uiStore";
@@ -408,6 +409,10 @@ function App() {
           presentation.error,
           presentation.completionNotice,
         );
+        // Folder covers can change even when the audio fingerprints don't.
+        if (progress.status === "complete" || progress.status === "error") {
+          invalidateArtwork();
+        }
         if (presentation.shouldRefreshLibrary) {
           void refreshLibrary();
         }

@@ -31,8 +31,8 @@ import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import Logo from "../../shared/components/Logo";
 import {
-  clearArtworkCache,
   getArtworkCacheSize,
+  invalidateArtwork,
 } from "../../shared/hooks/useArtwork";
 import { useToastStore } from "../../shared/state/toastStore";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
@@ -164,8 +164,8 @@ export default function SettingsModal({
 
   const handleClearArtwork = async () => {
     try {
-      clearArtworkCache();
       await clearBackendArtworkCache();
+      invalidateArtwork();
       setArtworkCacheSize(0);
       setClearedArtwork(true);
       addToast("Artwork cache cleared", "success");
@@ -177,8 +177,8 @@ export default function SettingsModal({
   const performClearAll = async () => {
     try {
       await clearPlayHistory();
-      clearArtworkCache();
       await clearBackendArtworkCache();
+      invalidateArtwork();
       setArtworkCacheSize(0);
       setClearedHistory(true);
       setClearedArtwork(true);

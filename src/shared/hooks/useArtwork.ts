@@ -1,10 +1,9 @@
-import { useState, useEffect } from 'react';
-import { getPlatform } from '../utils/platform';
-import { getTrackArtwork } from '../../infrastructure/ipc/tauri';
-import { createTaskQueue } from '../utils/taskQueue';
+import { useState, useEffect, useSyncExternalStore } from "react";
+import { getPlatform } from "../utils/platform";
+import { getTrackArtwork } from "../../infrastructure/ipc/tauri";
+import { createTaskQueue } from "../utils/taskQueue";
 
 // Cache sets for fast lookup without IPC
-const noArtworkSet = new Set<string>();
 const hasArtworkSet = new Set<string>();
 
 // On Windows we use IPC + data URIs, so we need to cache the actual data URL
@@ -12,24 +11,12 @@ const hasArtworkSet = new Set<string>();
 const dataUrlCache = new Map<string, string>();
 const MAX_DATA_URL_CACHE_ENTRIES = 64;
 const MAX_HAS_ARTWORK_CACHE_ENTRIES = 512;
-const MAX_NO_ARTWORK_CACHE_ENTRIES = 512;
-const IS_WINDOWS = getPlatform() === 'windows';
+const IS_WINDOWS = getPlatform() === "windows";
 const runArtworkTask = createTaskQueue(4);
 const artworkRequests = new Map<string, Promise<string | null>>();
 let artworkCacheGeneration = 0;
 
-function rememberNoArtwork(cacheKey: string) {
-  noArtworkSet.delete(cacheKey);
-  noArtworkSet.add(cacheKey);
-  while (noArtworkSet.size > MAX_NO_ARTWORK_CACHE_ENTRIES) {
-    const oldest = noArtworkSet.values().next().value;
-    if (!oldest) break;
-    noArtworkSet.delete(oldest);
-  }
-}
-
 function rememberArtwork(cacheKey: string, dataUrl?: string) {
-  noArtworkSet.delete(cacheKey);
   hasArtworkSet.delete(cacheKey);
   hasArtworkSet.add(cacheKey);
   if (IS_WINDOWS && dataUrl !== undefined) {
@@ -62,13 +49,28 @@ function getCachedDataUrl(cacheKey: string) {
 
 export function clearArtworkCache() {
   artworkCacheGeneration += 1;
-  noArtworkSet.clear();
+  artworkRequests.clear();
   hasArtworkSet.clear();
   dataUrlCache.clear();
 }
 
+const listeners = new Set<() => void>();
+let revision = 0;
+const currentRevision = () => revision;
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+// Unlike memory eviction on hide, a rescan must refresh mounted images.
+export function invalidateArtwork() {
+  clearArtworkCache();
+  revision++;
+  for (const listener of listeners) listener();
+}
+
 export function getArtworkCacheSize() {
-  return hasArtworkSet.size + noArtworkSet.size;
+  return hasArtworkSet.size;
 }
 
 export type ArtworkSize = 128 | 384 | 768;
@@ -78,22 +80,22 @@ export function artworkCacheKey(artworkKey: string, size: ArtworkSize) {
 }
 
 function getArtworkUrl(trackId: string, size: ArtworkSize): string {
-  if (!('__TAURI_INTERNALS__' in window)) {
-    if (trackId === 'track-1') {
+  if (!("__TAURI_INTERNALS__" in window)) {
+    if (trackId === "track-1") {
       return 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%238a2be2"/><stop offset="100%" stop-color="%234a00e0"/></linearGradient></defs><rect width="300" height="300" fill="url(%23g)"/></svg>';
     }
-    if (trackId === 'track-2') {
+    if (trackId === "track-2") {
       return 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%23f12711"/><stop offset="100%" stop-color="%23f5af19"/></linearGradient></defs><rect width="300" height="300" fill="url(%23g)"/></svg>';
     }
-    if (trackId === 'track-3') {
+    if (trackId === "track-3") {
       return 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%2311998e"/><stop offset="100%" stop-color="%2338ef7d"/></linearGradient></defs><rect width="300" height="300" fill="url(%23g)"/></svg>';
     }
     return 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%238a2be2"/><stop offset="100%" stop-color="%234a00e0"/></linearGradient></defs><rect width="300" height="300" fill="url(%23g)"/></svg>';
   }
   if (IS_WINDOWS) {
-    return `http://viby-artwork.localhost/${trackId}?size=${size}`;
+    return `http://viby-artwork.localhost/${trackId}?size=${size}&revision=${revision}`;
   }
-  return `viby-artwork://localhost/${trackId}?size=${size}`;
+  return `viby-artwork://localhost/${trackId}?size=${size}&revision=${revision}`;
 }
 
 function requestArtwork(trackId: string, cacheKey: string, size: ArtworkSize) {
@@ -102,9 +104,12 @@ function requestArtwork(trackId: string, cacheKey: string, size: ArtworkSize) {
 
   const generation = artworkCacheGeneration;
   const request = runArtworkTask(async () => {
+    if (generation !== artworkCacheGeneration) return null;
     if (IS_WINDOWS) {
       const payload = await getTrackArtwork(trackId, size);
-      return payload ? `data:${payload.mime_type};base64,${payload.data}` : null;
+      return payload
+        ? `data:${payload.mime_type};base64,${payload.data}`
+        : null;
     }
 
     const url = getArtworkUrl(trackId, size);
@@ -116,17 +121,16 @@ function requestArtwork(trackId: string, cacheKey: string, size: ArtworkSize) {
     });
   })
     .then((url) => {
-      if (generation === artworkCacheGeneration) {
-        if (url) rememberArtwork(cacheKey, IS_WINDOWS ? url : undefined);
-        else rememberNoArtwork(cacheKey);
-      }
+      if (generation !== artworkCacheGeneration) return null;
+      if (url) rememberArtwork(cacheKey, IS_WINDOWS ? url : undefined);
       return url;
     })
-    .catch(() => {
-      if (generation === artworkCacheGeneration) rememberNoArtwork(cacheKey);
-      return null;
-    })
-    .finally(() => artworkRequests.delete(cacheKey));
+    // Image errors cannot distinguish missing artwork from a temporary I/O failure.
+    .catch(() => null)
+    .finally(() => {
+      if (artworkRequests.get(cacheKey) === request)
+        artworkRequests.delete(cacheKey);
+    });
 
   artworkRequests.set(cacheKey, request);
   return request;
@@ -143,14 +147,16 @@ export function useArtwork(
   trackId: string | null,
   options: UseArtworkOptions = {},
 ) {
+  const version = useSyncExternalStore(subscribe, currentRevision);
   const size = options.size ?? 384;
-  const cacheKey = trackId ? artworkCacheKey(trackId, size) : null;
+  const cacheKey = trackId
+    ? `${version}:${artworkCacheKey(trackId, size)}`
+    : null;
   const paused = options.paused ?? false;
   const delayMs = options.delayMs ?? 80;
 
   const [artworkUrl, setArtworkUrl] = useState<string | null>(() => {
     if (!trackId || !cacheKey) return null;
-    if (noArtworkSet.has(cacheKey)) return null;
     if (hasArtworkSet.has(cacheKey)) {
       // On Windows, return cached data URL; on other platforms, return protocol URL
       if (IS_WINDOWS) {
@@ -163,12 +169,12 @@ export function useArtwork(
   });
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
-	  useEffect(() => {
-	    if (!trackId || !cacheKey) {
-	      setArtworkUrl(null);
-	      setIsLoading(false);
-	      return;
-	    }
+  useEffect(() => {
+    if (!trackId || !cacheKey) {
+      setArtworkUrl(null);
+      setIsLoading(false);
+      return;
+    }
 
     // Cache hit - positive
     if (hasArtworkSet.has(cacheKey)) {
@@ -180,26 +186,19 @@ export function useArtwork(
           return;
         }
         hasArtworkSet.delete(cacheKey);
-	      } else {
-          rememberArtwork(cacheKey);
-	        setArtworkUrl(getArtworkUrl(trackId, size));
-          setIsLoading(false);
-          return;
-	      }
-	    }
+      } else {
+        rememberArtwork(cacheKey);
+        setArtworkUrl(getArtworkUrl(trackId, size));
+        setIsLoading(false);
+        return;
+      }
+    }
 
-    // Cache hit - negative (known not to have artwork)
-	    if (noArtworkSet.has(cacheKey)) {
-	      setArtworkUrl(null);
-	      setIsLoading(false);
-	      return;
-	    }
-
-	    setArtworkUrl(null);
-	    if (paused) {
-	      setIsLoading(false);
-	      return;
-	    }
+    setArtworkUrl(null);
+    if (paused) {
+      setIsLoading(false);
+      return;
+    }
 
     let isMounted = true;
 
@@ -207,7 +206,7 @@ export function useArtwork(
     const timer = setTimeout(() => {
       if (!isMounted) return;
 
-	      setIsLoading(true);
+      setIsLoading(true);
 
       requestArtwork(trackId, cacheKey, size).then((url) => {
         if (!isMounted) return;
@@ -220,7 +219,7 @@ export function useArtwork(
       isMounted = false;
       clearTimeout(timer);
     };
-	  }, [trackId, cacheKey, paused, delayMs, size]);
+  }, [trackId, cacheKey, paused, delayMs, size]);
 
   return { artworkUrl, isLoading };
 }

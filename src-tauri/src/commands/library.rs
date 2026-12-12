@@ -675,6 +675,11 @@ pub async fn scan_library(
         emit_scan_progress(&app, summary, status);
     })
     .await;
+    // A folder cover may have changed without changing a track fingerprint.
+    // Invalidate before notifying WebViews, including after partial scans.
+    if let Ok(mut cache) = app.state::<Mutex<ArtworkCache>>().lock() {
+        cache.clear();
+    }
     finish_scan(&summary, outcome, |event, payload| {
         let result = match event {
             ScanEvent::Progress => ScanProgress(payload.clone()).emit(&app),
