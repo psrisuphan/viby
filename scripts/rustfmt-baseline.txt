@@ -1,4 +1,3 @@
 # Existing rustfmt differences at 22391a29; remove each entry as that file is cleaned up.
 src-tauri/src/app/state.rs
-src-tauri/src/audio/runtime.rs
 src-tauri/src/integrations/discord.rs
