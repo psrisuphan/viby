@@ -1066,7 +1066,7 @@ fn create_verified_migration_backup_at(conn: &Connection, backup_path: &Path) ->
     let source_version = schema_version(conn)?;
 
     let backup_result = (|| {
-        conn.backup(rusqlite::DatabaseName::Main, backup_path, None)
+        conn.backup(rusqlite::MAIN_DB, backup_path, rusqlite::backup::NO_PROGRESS)
             .map_err(|error| {
                 migration_diagnostic(format!(
                     "could not create pre-migration backup at {} from schema version {source_version}: {error}",
