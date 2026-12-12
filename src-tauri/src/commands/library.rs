@@ -25,7 +25,7 @@ use crate::ArtworkCache;
 use crate::NormalizationAnalysisLock;
 use crate::ScanLock;
 use crate::error::AppError;
-use crate::library::database::Database;
+use crate::library::database::{Database, TrackFingerprint};
 use crate::library::metadata;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::library::scanner;
@@ -519,6 +519,48 @@ fn scan_folders(folders: &[String]) -> ScanDiscovery {
     discovery
 }
 
+struct ScanCandidate {
+    path: String,
+    id: String,
+    date_added: String,
+    is_changed: bool,
+}
+
+fn collect_scan_candidates(
+    files: Vec<String>,
+    existing_by_path: &HashMap<String, TrackFingerprint>,
+) -> Vec<ScanCandidate> {
+    let date_added = crate::utils::current_timestamp();
+    let mut candidates = Vec::new();
+    for file_path in files {
+        let file_meta = std::fs::metadata(&file_path).ok();
+        let file_size = file_meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
+        let file_modified_unix = file_meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs() as i64);
+
+        match existing_by_path.get(&file_path) {
+            Some(existing)
+                if existing.file_size == file_size
+                    && existing.file_modified_unix == file_modified_unix => {}
+            Some(existing) => candidates.push(ScanCandidate {
+                path: file_path,
+                id: existing.id.clone(),
+                date_added: existing.date_added.clone(),
+                is_changed: true,
+            }),
+            None => candidates.push(ScanCandidate {
+                path: file_path,
+                id: uuid::Uuid::new_v4().to_string(),
+                date_added: date_added.clone(),
+                is_changed: false,
+            }),
+        }
+    }
+    candidates
+}
+
 fn emit_scan_progress(app: &AppHandle, summary: &ScanSummary, status: ScanStatus) {
     let _ = ScanProgress(summary.payload(status, None, false)).emit(app);
 }
@@ -670,12 +712,38 @@ where
         return Ok(());
     }
 
+    // Walk and stat sequentially on one blocking worker. Hand discovery back
+    // first so progress and the DB fingerprint snapshot still precede stats.
+    let (discovery_tx, discovery_rx) = tokio::sync::oneshot::channel();
+    let (fingerprints_tx, fingerprints_rx) =
+        tokio::sync::oneshot::channel::<HashMap<String, TrackFingerprint>>();
+    let preparation = tauri::async_runtime::spawn_blocking(move || {
+        let mut discovery = scan_folders(&folders);
+        let files = std::mem::take(&mut discovery.files);
+        let total_files = files.len();
+        if discovery_tx.send((discovery, total_files)).is_err() {
+            return Vec::new();
+        }
+
+        // If the caller exits (e.g. all roots failed), drop the paths without
+        // starting the stat pass.
+        match fingerprints_rx.blocking_recv() {
+            Ok(fingerprints) => collect_scan_candidates(files, &fingerprints),
+            Err(_) => Vec::new(),
+        }
+    });
+    let worker_error = |error| AppError::Other(format!("Scan preparation worker failed: {error}"));
+    let Ok((discovery, total_files)) = discovery_rx.await else {
+        preparation.await.map_err(worker_error)?;
+        return Err(AppError::Other(
+            "Scan preparation ended before discovery completed.".to_string(),
+        ));
+    };
+
     // Isolate root failures: successful folders remain usable and failed roots
     // are omitted from pruning, while their paths/errors are reported.
-    let discovery = scan_folders(&folders);
     let scanned_roots = discovery.scanned_roots;
     let audio_empty_subtrees = discovery.audio_empty_subtrees;
-    let all_files = discovery.files;
     summary.folder_errors = discovery.folder_errors;
     summary.root_outcomes = discovery.root_outcomes;
     for root in &mut summary.root_outcomes {
@@ -686,60 +754,34 @@ where
             })
             .count();
     }
-    summary.total_files = all_files.len();
+    summary.total_files = total_files;
     emit_progress(summary, ScanStatus::Scanning);
 
-    if scanned_roots.is_empty() {
-        return Err(AppError::Other(
+    let fingerprints = if scanned_roots.is_empty() {
+        Err(AppError::Other(
             "All configured library folders failed to scan.".to_string(),
-        ));
-    }
+        ))
+    } else {
+        // Pre-load existing file fingerprints so changed files are refreshed too.
+        db.get_track_fingerprints().map_err(AppError::from)
+    };
+    let fingerprints = match fingerprints {
+        Ok(fingerprints) => fingerprints,
+        Err(error) => {
+            drop(fingerprints_tx);
+            let _ = preparation.await;
+            return Err(error);
+        }
+    };
 
-    // Pre-load existing file fingerprints so changed files are refreshed too.
-    let existing_by_path: HashMap<String, crate::library::database::TrackFingerprint> = db
-        .get_track_fingerprints()
-        .map_err(AppError::from)?
+    let existing_by_path = fingerprints
         .into_iter()
         .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
         .collect();
 
-    #[derive(Clone)]
-    struct ScanCandidate {
-        path: String,
-        id: String,
-        date_added: String,
-        is_changed: bool,
-    }
-
-    let date_added = crate::utils::current_timestamp();
-    let mut candidates = Vec::new();
-    for file_path in all_files {
-        let file_meta = std::fs::metadata(&file_path).ok();
-        let file_size = file_meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-        let file_modified_unix = file_meta
-            .and_then(|m| m.modified().ok())
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs() as i64);
-
-        match existing_by_path.get(&file_path) {
-            Some(existing)
-                if existing.file_size == file_size
-                    && existing.file_modified_unix == file_modified_unix => {}
-            Some(existing) => candidates.push(ScanCandidate {
-                path: file_path,
-                id: existing.id.clone(),
-                date_added: existing.date_added.clone(),
-                is_changed: true,
-            }),
-            None => candidates.push(ScanCandidate {
-                path: file_path,
-                id: uuid::Uuid::new_v4().to_string(),
-                date_added: date_added.clone(),
-                is_changed: false,
-            }),
-        }
-    }
-
+    // If sending fails, join below to surface the worker failure.
+    let _ = fingerprints_tx.send(existing_by_path);
+    let candidates = preparation.await.map_err(worker_error)?;
     let candidate_count = candidates.len();
 
     // Unchanged tracks are already accounted for; `skipped_files` is reserved
@@ -1939,6 +1981,50 @@ mod tests {
         assert_eq!(discovery.folder_errors.len(), 1);
         assert_eq!(discovery.folder_errors[0].path, folders[1]);
         assert!(!discovery.folder_errors[0].error.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_progress_precedes_stats_and_a_disappearing_file_protects_its_root() {
+        let root = std::env::temp_dir().join(format!("viby-scan-stat-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let wav = root.join("present.wav");
+        write_valid_wav(&wav);
+        let db = Database::open(":memory:").unwrap();
+        let existing = track_for_path("existing", &wav);
+        db.upsert_track(&existing).unwrap();
+        let root_path = root.to_string_lossy().into_owned();
+
+        let mut summary = ScanSummary::default();
+        let mut progress = Vec::new();
+        let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders(
+            &db,
+            &mut summary,
+            vec![root_path.clone()],
+            |summary, status| {
+                if progress.is_empty() {
+                    assert_eq!(summary.total_files, 1);
+                    std::fs::remove_file(&wav).unwrap();
+                }
+                progress.push((status, summary.processed_files));
+            },
+        ));
+        let terminal = finish_scan(&summary, outcome, |_, _| {}).unwrap();
+
+        assert_eq!(
+            progress,
+            [
+                (ScanStatus::Scanning, 0),
+                (ScanStatus::Processing, 0),
+                (ScanStatus::Processing, 1),
+            ]
+        );
+        assert_eq!(terminal.skipped_files, 1);
+        assert_eq!(terminal.removed_tracks, 0);
+        let root_result = root_outcome(&terminal, &root_path);
+        assert_eq!(root_result.status, ScanRootStatus::Partial);
+        assert!(root_result.pruning_skipped);
+        assert!(db.get_track(&existing.id).unwrap().is_some());
         std::fs::remove_dir_all(root).unwrap();
     }
 
