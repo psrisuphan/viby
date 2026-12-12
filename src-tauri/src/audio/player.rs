@@ -992,6 +992,11 @@ impl Drop for AudioPlayer {
 }
 
 #[cfg(test)]
+mod shutdown_tests;
+#[cfg(test)]
+mod transport_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::audio::session::normalized_seek_position;
     use crate::integrations::media::prune_artwork_files;
