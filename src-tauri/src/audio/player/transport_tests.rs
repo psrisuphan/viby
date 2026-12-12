@@ -1,26 +1,6 @@
 use super::*;
 
-fn track(id: &str, duration_secs: f64) -> Track {
-    Track {
-        id: id.into(),
-        title: id.into(),
-        artist: "Artist".into(),
-        album: "Album".into(),
-        album_artist: "Artist".into(),
-        genre: String::new(),
-        year: None,
-        track_number: None,
-        disc_number: None,
-        duration_secs,
-        file_path: format!("/music/{id}.flac"),
-        file_size: 0,
-        replaygain_track_gain: None,
-        replaygain_track_peak: None,
-        normalization_source: None,
-        file_modified_unix: None,
-        date_added: "2024-01-01T00:00:00Z".into(),
-    }
-}
+use super::test_track as track;
 
 fn player_with_current_track() -> (AudioPlayer, mpsc::Receiver<AudioCommand>) {
     let (player, commands) = AudioPlayer::new_for_test();

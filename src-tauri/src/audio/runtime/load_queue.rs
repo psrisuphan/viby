@@ -1,0 +1,124 @@
+use super::{AudioCommand, LoadTrackRequest};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+
+#[derive(Debug)]
+pub(super) struct LoadIntent {
+    pub play_after_load: bool,
+    pub seek_after_load: Option<f64>,
+    pub skipped_loads: usize,
+}
+
+#[derive(Debug)]
+pub(super) enum LoadInterrupted {
+    Stop,
+    Shutdown(Sender<()>),
+    Disconnected,
+}
+
+// Replace the source, not the user's pending transport intent. A stop or
+// shutdown is a barrier: never consume commands that were sent after it.
+pub(super) fn drain_load_commands(
+    rx: &Receiver<AudioCommand>,
+    request: &mut LoadTrackRequest,
+    mut apply_volume: impl FnMut(AudioCommand),
+) -> Result<LoadIntent, LoadInterrupted> {
+    let mut intent = LoadIntent {
+        play_after_load: true,
+        seek_after_load: None,
+        skipped_loads: 0,
+    };
+    loop {
+        match rx.try_recv() {
+            Ok(AudioCommand::LoadTrack(next)) => {
+                *request = next;
+                intent.skipped_loads += 1;
+            }
+            Ok(AudioCommand::Pause) => intent.play_after_load = false,
+            Ok(AudioCommand::Resume) => intent.play_after_load = true,
+            Ok(AudioCommand::Seek(position)) => intent.seek_after_load = Some(position),
+            Ok(
+                command @ (AudioCommand::SetVolume(_)
+                | AudioCommand::ToggleMute
+                | AudioCommand::RestoreVolumePreferences(..)),
+            ) => apply_volume(command),
+            Ok(AudioCommand::Stop) => return Err(LoadInterrupted::Stop),
+            Ok(AudioCommand::Shutdown(done)) => return Err(LoadInterrupted::Shutdown(done)),
+            Err(TryRecvError::Empty) => return Ok(intent),
+            Err(TryRecvError::Disconnected) => return Err(LoadInterrupted::Disconnected),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::player::test_track;
+    use std::sync::mpsc;
+
+    fn load(id: &str) -> LoadTrackRequest {
+        let track = test_track(id, 90.0);
+        LoadTrackRequest {
+            path: track.file_path.clone(),
+            track: Box::new(track),
+            prepared_source: None,
+            track_eq_override: None,
+        }
+    }
+
+    #[test]
+    fn replacement_preserves_pause_seek_and_ordered_volume_changes() {
+        let (tx, rx) = mpsc::channel();
+        let mut request = load("first");
+        for command in [
+            AudioCommand::Pause,
+            AudioCommand::Seek(7.0),
+            AudioCommand::SetVolume(0.3),
+            AudioCommand::LoadTrack(load("last")),
+            AudioCommand::ToggleMute,
+        ] {
+            tx.send(command).unwrap();
+        }
+        let mut volumes = Vec::new();
+        let intent = drain_load_commands(&rx, &mut request, |cmd| volumes.push(cmd)).unwrap();
+        assert_eq!(request.track.id, "last");
+        assert_eq!(intent.skipped_loads, 1);
+        assert!(!intent.play_after_load);
+        assert_eq!(intent.seek_after_load, Some(7.0));
+        assert!(
+            matches!(volumes.as_slice(), [AudioCommand::SetVolume(v),AudioCommand::ToggleMute] if *v == 0.3)
+        );
+    }
+
+    #[test]
+    fn stop_leaves_the_next_load_for_the_worker() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(AudioCommand::Stop).unwrap();
+        tx.send(AudioCommand::LoadTrack(load("next"))).unwrap();
+        assert!(matches!(
+            drain_load_commands(&rx, &mut load("first"), |_| unreachable!()),
+            Err(LoadInterrupted::Stop)
+        ));
+        assert!(
+            matches!(rx.try_recv(), Ok(AudioCommand::LoadTrack(next)) if next.track.id == "next")
+        );
+    }
+
+    #[test]
+    fn shutdown_defers_ack_to_session_teardown_and_disconnect_exits() {
+        let (tx, rx) = mpsc::channel();
+        let (done, ack) = mpsc::channel();
+        tx.send(AudioCommand::Shutdown(done)).unwrap();
+        drop(tx);
+        let Err(LoadInterrupted::Shutdown(reply)) =
+            drain_load_commands(&rx, &mut load("first"), |_| unreachable!())
+        else {
+            panic!("expected shutdown")
+        };
+        assert_eq!(ack.try_recv(), Err(TryRecvError::Empty));
+        drop(reply);
+        assert!(matches!(
+            drain_load_commands(&rx, &mut load("next"), |_| unreachable!()),
+            Err(LoadInterrupted::Disconnected)
+        ));
+    }
+}

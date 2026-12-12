@@ -1,7 +1,6 @@
-use super::player::LoadTrackRequest;
 use std::fs::File;
 use std::ops::ControlFlow;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,13 +23,16 @@ use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::playback::queue::QueueState;
 
 use super::player::{
-    AudioCommand, AudioPlayer, AudioPlayerInner, PlaybackSignature, TrackedMutex,
+    AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
     advance_progress_generation, advance_progress_sequence, apply_failed_load,
     apply_volume_transition, audio_command_timeout, audio_output_should_release, debug_log_event,
     emit_playback_state, media_progress_due, next_preload_candidate, playback_debug_enabled,
     playback_progress_due, playback_signature, playback_state_from_inner, publish_command_state,
     record_play, restore_volume_state, update_output_state,
 };
+
+mod load_queue;
+use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
 
 const PLAYBACK_STATE_MIN_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -367,90 +369,74 @@ impl AudioRuntime {
         ControlFlow::Break(())
     }
     fn handle_load(&mut self, request: LoadTrackRequest) -> ControlFlow<()> {
-        let mut path = request.path;
-        let mut track = request.track;
-        let mut prepared_source = request.prepared_source;
-        let mut track_eq_override = request.track_eq_override;
-        let mut skipped_loads = 0usize;
-        let mut play_after_load = true;
-        let mut seek_after_load = None;
-        let mut pending_volume: Option<f32> = None;
-
-        loop {
-            match self.rx.try_recv() {
-                Ok(AudioCommand::LoadTrack(next_request)) => {
-                    path = next_request.path;
-                    track = next_request.track;
-                    prepared_source = next_request.prepared_source;
-                    track_eq_override = next_request.track_eq_override;
-                    skipped_loads += 1;
+        let mut request = request;
+        let mut pending_volume = None;
+        let intent = drain_load_commands(&self.rx, &mut request, |command| {
+            // Defer volume change — will be applied to the new sink
+            let restore_ack = match &command {
+                AudioCommand::RestoreVolumePreferences(_, done) => Some(done.clone()),
+                _ => None,
+            };
+            let applied = if let Ok(mut state) = self.inner.lock() {
+                if let Some(volume) =
+                    apply_volume_transition(&mut state, &command, &self.preferences)
+                {
+                    pending_volume = Some(volume);
+                    true
+                } else {
+                    false
                 }
-                Ok(command @ AudioCommand::SetVolume(_))
-                | Ok(command @ AudioCommand::ToggleMute)
-                | Ok(command @ AudioCommand::RestoreVolumePreferences(_, _)) => {
-                    // Defer volume change — will be applied to the new sink
-                    let restore_ack = match &command {
-                        AudioCommand::RestoreVolumePreferences(_, done) => Some(done.clone()),
-                        _ => None,
-                    };
-                    let applied = if let Ok(mut state) = self.inner.lock() {
-                        if let Some(volume) =
-                            apply_volume_transition(&mut state, &command, &self.preferences)
-                        {
-                            pending_volume = Some(volume);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if let Some(done) = restore_ack {
-                        let result = if applied {
-                            Ok(())
-                        } else {
-                            Err("Could not apply playback preferences".to_string())
-                        };
-                        let _ = done.send(result);
-                    }
-                }
-                Ok(AudioCommand::Pause) => {
-                    play_after_load = false;
-                }
-                Ok(AudioCommand::Resume) => {
-                    play_after_load = true;
-                }
-                Ok(AudioCommand::Seek(position_secs)) => {
-                    seek_after_load = Some(position_secs);
-                }
-                Ok(AudioCommand::Stop) => {
-                    if let Some(active) = self.session.as_mut() {
-                        active.sink.pause();
-                        active.sink.clear();
-                    }
-                    if let Ok(mut state) = self.inner.lock() {
-                        advance_progress_generation(&mut state);
-                        state.is_playing = false;
-                        state.current_track = None;
-                        state.current_path = None;
-                        state.queued_track = None;
-                        state.queued_path = None;
-                        state.position_secs = 0.0;
-                        state.duration_secs = 0.0;
-                        state.sample_rate = 48_000;
-                        state.channels = 2;
-                        state.bits_per_sample = None;
-                        state.seek_position_offset = 0.0;
-                        state.seek_guard_until = None;
-                    }
-                    self.pending_state_emit = true;
-                    return ControlFlow::Continue(());
-                }
-                Ok(AudioCommand::Shutdown(done)) => return self.shutdown(done),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return ControlFlow::Break(()),
+            } else {
+                false
+            };
+            if let Some(done) = restore_ack {
+                let result = if applied {
+                    Ok(())
+                } else {
+                    Err("Could not apply playback preferences".to_string())
+                };
+                let _ = done.send(result);
             }
-        }
+        });
+        let LoadIntent {
+            play_after_load,
+            mut seek_after_load,
+            skipped_loads,
+        } = match intent {
+            Ok(intent) => intent,
+            Err(LoadInterrupted::Stop) => {
+                if let Some(active) = self.session.as_mut() {
+                    active.sink.pause();
+                    active.sink.clear();
+                }
+                if let Ok(mut state) = self.inner.lock() {
+                    advance_progress_generation(&mut state);
+                    state.is_playing = false;
+                    state.current_track = None;
+                    state.current_path = None;
+                    state.queued_track = None;
+                    state.queued_path = None;
+                    state.position_secs = 0.0;
+                    state.duration_secs = 0.0;
+                    state.sample_rate = 48_000;
+                    state.channels = 2;
+                    state.bits_per_sample = None;
+                    state.seek_position_offset = 0.0;
+                    state.seek_guard_until = None;
+                }
+                self.pending_state_emit = true;
+
+                return ControlFlow::Continue(());
+            }
+            Err(LoadInterrupted::Shutdown(done)) => return self.shutdown(done),
+            Err(LoadInterrupted::Disconnected) => return ControlFlow::Break(()),
+        };
+        let LoadTrackRequest {
+            path,
+            track,
+            mut prepared_source,
+            track_eq_override,
+        } = request;
         if skipped_loads > 0 && playback_debug_enabled() {
             debug_log_event(
                 "audio_thread",
