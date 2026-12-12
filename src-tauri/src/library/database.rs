@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::models::{Album, Artist, Playlist, TopArtist, Track, TrackEqOverride};
+use crate::models::{Album, Artist, Playlist, PlaylistEntry, TopArtist, Track, TrackEqOverride};
 
 const CURRENT_SCHEMA_VERSION: u32 = 7;
 const TRACK_ID_QUERY_CHUNK_SIZE: usize = 500;
@@ -634,19 +634,34 @@ impl Database {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn get_playlist_tracks(&self, playlist_id: &str) -> SqlResult<Vec<Track>> {
+        Ok(self
+            .get_playlist_entries(playlist_id)?
+            .into_iter()
+            .map(|entry| entry.track)
+            .collect())
+    }
+
+    pub fn get_playlist_entries(&self, playlist_id: &str) -> SqlResult<Vec<PlaylistEntry>> {
         let sql = format!(
-            "SELECT {}
+            "SELECT {}, pt.id AS entry_id, pt.position AS entry_position
              FROM tracks t
              INNER JOIN playlist_tracks pt ON t.id = pt.track_id
              WHERE pt.playlist_id=?1
-             ORDER BY pt.position",
+             ORDER BY pt.position, pt.id",
             prefixed_track_columns("t")
         );
         let conn = self.reader();
         let mut stmt = conn.prepare(&sql)?;
         Ok(stmt
-            .query_map(params![playlist_id], Self::row_to_track)?
+            .query_map(params![playlist_id], |row| {
+                Ok(PlaylistEntry {
+                    id: row.get("entry_id")?,
+                    track: Self::row_to_track(row)?,
+                    position: row.get::<_, u32>("entry_position")?,
+                })
+            })?
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
@@ -680,52 +695,55 @@ impl Database {
         tx.commit()
     }
 
-    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> SqlResult<()> {
-        let conn = self.writer();
-        conn.execute(
-            "DELETE FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2",
-            params![playlist_id, track_id],
-        )?;
-        let now = crate::utils::current_timestamp();
-        conn.execute(
-            "UPDATE playlists SET updated_at=?1 WHERE id=?2",
-            params![now, playlist_id],
-        )?;
-        Ok(())
-    }
-
-    pub fn reorder_playlist(&self, playlist_id: &str, track_ids: &[String]) -> SqlResult<()> {
-        use std::collections::HashSet;
-
+    pub fn remove_playlist_entry(&self, playlist_id: &str, entry_id: &str) -> SqlResult<()> {
         let conn = self.writer();
         let tx = conn.unchecked_transaction()?;
-        let current = {
-            let mut stmt =
-                tx.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?1")?;
-            stmt.query_map(params![playlist_id], |row| row.get::<_, String>(0))?
-                .collect::<SqlResult<HashSet<_>>>()?
-        };
-        let requested: HashSet<&String> = track_ids.iter().collect();
-        if requested.len() != track_ids.len()
-            || requested.len() != current.len()
-            || !track_ids.iter().all(|id| current.contains(id))
+        if tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id=?1 AND id=?2",
+            params![playlist_id, entry_id],
+        )? != 1
         {
             return Err(rusqlite::Error::InvalidQuery);
-        }
-
-        {
-            let mut stmt = tx.prepare(
-                "UPDATE playlist_tracks SET position=?1 WHERE playlist_id=?2 AND track_id=?3",
-            )?;
-            for (position, track_id) in track_ids.iter().enumerate() {
-                stmt.execute(params![position as i64, playlist_id, track_id])?;
-            }
         }
         let now = crate::utils::current_timestamp();
         tx.execute(
             "UPDATE playlists SET updated_at=?1 WHERE id=?2",
             params![now, playlist_id],
         )?;
+        tx.commit()
+    }
+
+    pub fn reorder_playlist(&self, playlist_id: &str, entry_ids: &[String]) -> SqlResult<()> {
+        let conn = self.writer();
+        let tx = conn.unchecked_transaction()?;
+        let current = {
+            let mut stmt = tx.prepare("SELECT id FROM playlist_tracks WHERE playlist_id=?1")?;
+            stmt.query_map(params![playlist_id], |row| row.get::<_, String>(0))?
+                .collect::<SqlResult<HashSet<_>>>()?
+        };
+        let requested: HashSet<&String> = entry_ids.iter().collect();
+        if requested.len() != entry_ids.len()
+            || requested.len() != current.len()
+            || !entry_ids.iter().all(|id| current.contains(id))
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+
+        {
+            let mut stmt = tx
+                .prepare("UPDATE playlist_tracks SET position=?1 WHERE playlist_id=?2 AND id=?3")?;
+            for (position, entry_id) in entry_ids.iter().enumerate() {
+                stmt.execute(params![position as i64, playlist_id, entry_id])?;
+            }
+        }
+        let now = crate::utils::current_timestamp();
+        if tx.execute(
+            "UPDATE playlists SET updated_at=?1 WHERE id=?2",
+            params![now, playlist_id],
+        )? != 1
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         tx.commit()
     }
 
@@ -2184,38 +2202,74 @@ mod tests {
     }
 
     #[test]
-    fn reorder_playlist_rejects_incomplete_or_duplicate_ids() {
-        use crate::models::Playlist;
-
+    fn playlist_entries_support_duplicate_tracks_and_reject_invalid_ids() {
         let db = open_in_memory();
         db.upsert_track(&sample_track("one", "/music/one.mp3"))
             .unwrap();
         db.upsert_track(&sample_track("two", "/music/two.mp3"))
             .unwrap();
-        db.create_playlist(&Playlist {
-            id: "playlist".to_string(),
-            name: "Test".to_string(),
-            track_count: 0,
-            created_at: "2024-01-01T00:00:00Z".to_string(),
-            updated_at: "2024-01-01T00:00:00Z".to_string(),
-        })
-        .unwrap();
-        db.add_tracks_to_playlist("playlist", &["one".to_string(), "two".to_string()])
+        for id in ["playlist", "other"] {
+            db.create_playlist(&Playlist {
+                id: id.to_string(),
+                name: "Test".to_string(),
+                track_count: 0,
+                created_at: "2024-01-01T00:00:00Z".to_string(),
+                updated_at: "2024-01-01T00:00:00Z".to_string(),
+            })
             .unwrap();
+        }
+        db.add_tracks_to_playlist("playlist", &["one".into(), "two".into(), "one".into()])
+            .unwrap();
+        db.add_tracks_to_playlist("other", &["one".into()]).unwrap();
 
-        assert!(
-            db.reorder_playlist("playlist", &["one".to_string()])
-                .is_err()
+        let entries = |playlist_id| {
+            db.get_playlist_entries(playlist_id)
+                .unwrap()
+                .into_iter()
+                .map(|entry| (entry.id, entry.track.id, entry.position))
+                .collect::<Vec<_>>()
+        };
+        let original = entries("playlist");
+        let other = entries("other");
+        let first = &original[0].0;
+        let middle = &original[1].0;
+        let last = &original[2].0;
+        let foreign = &other[0].0;
+        assert_ne!(first, last);
+
+        for invalid in [
+            vec![first.clone()],
+            vec![first.clone(), middle.clone(), first.clone()],
+            vec![first.clone(), middle.clone(), foreign.clone()],
+            vec![first.clone(), middle.clone(), "missing".into()],
+        ] {
+            assert!(db.reorder_playlist("playlist", &invalid).is_err());
+            assert_eq!(entries("playlist"), original);
+        }
+        assert!(db.remove_playlist_entry("playlist", foreign).is_err());
+        assert!(db.remove_playlist_entry("playlist", "missing").is_err());
+        assert_eq!(entries("playlist"), original);
+        assert_eq!(entries("other"), other);
+
+        db.reorder_playlist("playlist", &[last.clone(), middle.clone(), first.clone()])
+            .unwrap();
+        assert_eq!(
+            entries("playlist"),
+            vec![
+                (last.clone(), "one".into(), 0),
+                (middle.clone(), "two".into(), 1),
+                (first.clone(), "one".into(), 2),
+            ]
         );
-        assert!(
-            db.reorder_playlist("playlist", &["one".to_string(), "one".to_string()])
-                .is_err()
+        db.remove_playlist_entry("playlist", last).unwrap();
+        assert_eq!(
+            entries("playlist"),
+            vec![
+                (middle.clone(), "two".into(), 1),
+                (first.clone(), "one".into(), 2),
+            ]
         );
-        assert!(
-            db.reorder_playlist("playlist", &["two".to_string(), "one".to_string()])
-                .is_ok()
-        );
-        assert_eq!(db.get_playlist_tracks("playlist").unwrap()[0].id, "two");
+        assert_eq!(entries("other"), other);
     }
 
     #[test]

@@ -160,6 +160,15 @@ pub struct Playlist {
     pub updated_at: String,
 }
 
+/// One occurrence of a track in a playlist.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct PlaylistEntry {
+    /// Stable ID of the playlist row, distinct from the track ID.
+    pub id: String,
+    pub track: Track,
+    pub position: u32,
+}
+
 // -----------------------------------------------------------------------------
 // PlaybackState — snapshot of what's currently playing and how
 // -----------------------------------------------------------------------------

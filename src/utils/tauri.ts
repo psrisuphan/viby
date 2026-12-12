@@ -6,6 +6,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { commands, events } from "../bindings";
+import type { PlaylistEntry } from "../bindings";
+export type { PlaylistEntry } from "../bindings";
 import type {
 	Track,
 	Album,
@@ -484,10 +486,16 @@ export const getPlaylists = async (): Promise<Playlist[]> => {
 	return commands.getPlaylists();
 };
 
+export const getPlaylistEntries = async (
+	playlistId: string,
+): Promise<PlaylistEntry[]> => {
+	return commands.getPlaylistTracks(playlistId);
+};
+
 export const getPlaylistTracks = async (
 	playlistId: string,
 ): Promise<Track[]> => {
-	return commands.getPlaylistTracks(playlistId);
+	return (await getPlaylistEntries(playlistId)).map(({ track }) => track);
 };
 
 export const addToPlaylist = async (
@@ -499,16 +507,16 @@ export const addToPlaylist = async (
 
 export const removeFromPlaylist = async (
 	playlistId: string,
-	trackId: string,
+	entryId: string,
 ): Promise<void> => {
-	await commands.removeFromPlaylist(playlistId, trackId);
+	await commands.removeFromPlaylist(playlistId, entryId);
 };
 
 export const reorderPlaylist = async (
 	playlistId: string,
-	trackIds: string[],
+	entryIds: string[],
 ): Promise<void> => {
-	await commands.reorderPlaylist(playlistId, trackIds);
+	await commands.reorderPlaylist(playlistId, entryIds);
 };
 
 // ── Library Commands ──

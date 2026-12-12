@@ -367,13 +367,13 @@ export const commands = {
     __TAURI_INVOKE<null>("rename_playlist", { id, name }),
   getPlaylists: () => __TAURI_INVOKE<Playlist[]>("get_playlists"),
   getPlaylistTracks: (playlistId: string) =>
-    __TAURI_INVOKE<Track[]>("get_playlist_tracks", { playlistId }),
+    __TAURI_INVOKE<PlaylistEntry[]>("get_playlist_tracks", { playlistId }),
   addToPlaylist: (playlistId: string, trackIds: string[]) =>
     __TAURI_INVOKE<null>("add_to_playlist", { playlistId, trackIds }),
-  removeFromPlaylist: (playlistId: string, trackId: string) =>
-    __TAURI_INVOKE<null>("remove_from_playlist", { playlistId, trackId }),
-  reorderPlaylist: (playlistId: string, trackIds: string[]) =>
-    __TAURI_INVOKE<null>("reorder_playlist", { playlistId, trackIds }),
+  removeFromPlaylist: (playlistId: string, entryId: string) =>
+    __TAURI_INVOKE<null>("remove_from_playlist", { playlistId, entryId }),
+  reorderPlaylist: (playlistId: string, entryIds: string[]) =>
+    __TAURI_INVOKE<null>("reorder_playlist", { playlistId, entryIds }),
   setGpuAcceleration: (enabled: boolean) =>
     __TAURI_INVOKE<null>("set_gpu_acceleration", { enabled }),
   getGpuAcceleration: () => __TAURI_INVOKE<boolean>("get_gpu_acceleration"),
@@ -656,6 +656,14 @@ export type Playlist = {
   created_at: string;
   /**  ISO 8601 timestamp of last modification */
   updated_at: string;
+};
+
+/**  One occurrence of a track in a playlist. */
+export type PlaylistEntry = {
+  /**  Stable ID of the playlist row, distinct from the track ID. */
+  id: string;
+  track: Track;
+  position: number;
 };
 
 export type QueueChanged = QueuePayload;
