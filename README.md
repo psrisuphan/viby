@@ -87,7 +87,7 @@ Viby is a lightweight local audio player that combines a responsive React fronte
 
 ### Key Architectural Pillars
 
-* **Local-First & Private:** Viby operates entirely on your machine. There are no tracking scripts, telemetry, or remote dependencies—except for optional Google Font loading.
+* **Local-first playback:** You can index, search, and play your music offline. See [optional network requests](#optional-network-requests) for what leaves your device when you use online features.
 * **Low Memory Footprint:** By leveraging Tauri 2 instead of Electron, the application frontend runs on the native webview, keeping memory usage minimal.
 * **Performance-Driven Audio Pipeline:** Decodes and mixes audio natively in Rust using Symphonia and Rodio, ensuring smooth playback and low latency.
 * **Frictionless Search:** Uses an embedded SQLite database with FTS5 (Full-Text Search) to index large libraries (20,000+ tracks) and provide instant search results.
@@ -315,6 +315,12 @@ Inside these directories, you will find:
 * `gpu_settings.json` — Hardware rendering configuration file.
 * `discord_artwork_cache.json` — Cached lookup file for Discord RPC rich presence artwork.
 * `logs/` — Directory containing runtime debug logs.
+
+### Optional network requests
+
+* **Discord Rich Presence** is off by default. If enabled, Viby shares the track title, artist, album, playback status and timing with Discord. You can optionally include audio quality. Discord may display this information on your profile.
+* **Discord artwork and links:** When Rich Presence needs an uncached lookup, Viby sends the artist and album names to Apple's iTunes Search API. Viby caches the results locally and can include artwork and music links in your presence. It does not upload your audio files or embedded artwork.
+* **Online EQ measurements:** When you choose to download the database, Viby fetches the PEQHUB Squig-Rank measurements and manifest from GitHub. Searches and EQ calculations run locally; the download does not send your library or headphone search terms.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

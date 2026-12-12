@@ -82,6 +82,7 @@ interface SettingsSwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   label: string;
+  describedBy?: string;
   disabled?: boolean;
 }
 
@@ -89,6 +90,7 @@ function SettingsSwitch({
   checked,
   onChange,
   label,
+  describedBy,
   disabled = false,
 }: SettingsSwitchProps) {
   return (
@@ -99,6 +101,7 @@ function SettingsSwitch({
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
         aria-label={label}
+        aria-describedby={describedBy}
       />
       <span className="settings-switch-track">
         <span className="settings-switch-thumb" />
@@ -390,14 +393,22 @@ function GeneralTab({ onOpenEqualizer }: GeneralTabProps) {
             </div>
           </div>
           <div className="settings-select-row">
-            <label className="settings-select-label settings-select-label--icon">
-              <MessageSquare size={14} />
-              Discord Rich Presence
-            </label>
+            <div>
+              <label className="settings-select-label settings-select-label--icon">
+                <MessageSquare size={14} />
+                Discord Rich Presence
+              </label>
+              <div className="settings-control-desc" id="discord-privacy">
+                Shares your track, artist, album and playback status with
+                Discord. For artwork and links, Viby sends artist and album
+                names to Apple’s iTunes Search API when needed.
+              </div>
+            </div>
             <SettingsSwitch
               checked={discordRpcEnabled}
               onChange={setDiscordRpcEnabled}
               label="Discord Rich Presence"
+              describedBy="discord-privacy"
             />
           </div>
           {discordRpcEnabled && (
@@ -653,9 +664,11 @@ function AboutTab() {
           <div className="settings-info-row">
             <Info size={14} className="text-tertiary" />
             <span>
-              Your library and settings stay on this device. Optional features
-              such as Discord Rich Presence may communicate with external
-              services.
+              Playback and library searches work offline. Enabling Discord Rich
+              Presence shares listening activity with Discord and uses Apple’s
+              iTunes Search API for artwork and links. If you download EQ
+              measurements, Viby gets the PEQHUB database from GitHub and stores
+              it on this device for offline use.
             </span>
           </div>
           <h4 className="settings-panel-content-title settings-panel-content-title--subtle">
