@@ -9,23 +9,17 @@
 /// Core audio playback engine — manages rodio Sink in a dedicated thread
 pub mod player;
 
-/// Backend-owned playback controls persisted across application restarts.
-pub mod preferences;
-
 /// Audio-session open, seek, preload, and shutdown helpers used by the player.
 pub(crate) mod session;
 
 /// Dedicated audio-thread command loop.
 pub(crate) mod runtime;
 
-/// Artwork and file-URI helpers for system media-control metadata
-pub(crate) mod media;
-
 /// 10-band graphic equalizer (biquad IIR filter cascade)
 pub mod eq;
 
-/// Playback queue — manages track ordering, shuffle, and repeat
-pub mod queue;
+/// Parametric EQ configuration export.
+pub(crate) mod eq_export;
 
 /// Audiophile-grade DSP engine (TDF2 biquads, SVF, oversampling)
 pub mod dsp;
@@ -38,3 +32,7 @@ pub mod output;
 
 /// ReplayGain/Sound Check source wrapper and analyzer
 pub mod normalization;
+
+/// AutoEQ optimizer and target curves.
+pub mod autoeq;
+pub(crate) mod embedded_curves;

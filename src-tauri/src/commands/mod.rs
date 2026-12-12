@@ -11,8 +11,7 @@ pub mod playback;
 /// Target-curve and headphone-measurement commands.
 pub mod curves;
 
-/// Queue event payloads shared by playback commands and the audio thread.
-pub(crate) mod queue_events;
+pub(crate) mod registry;
 
 /// Library commands — scan folders, search tracks, get albums/artists
 pub mod library;

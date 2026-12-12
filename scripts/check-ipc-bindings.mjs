@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const target = path.join(root, "src", "bindings.ts");
+const target = path.join(root, "src", "generated", "bindings.ts");
 const tempDir = mkdtempSync(path.join(os.tmpdir(), "viby-ipc-bindings-"));
 const generated = path.join(tempDir, "bindings.ts");
 const write = process.argv.includes("--write");
@@ -39,7 +39,7 @@ try {
   } else {
     const format = spawnSync(
       "node_modules/.bin/biome",
-      ["format", "--stdin-file-path", "src/bindings.ts"],
+      ["format", "--stdin-file-path", "src/generated/bindings.ts"],
       {
         cwd: root,
         encoding: "utf8",
@@ -58,14 +58,16 @@ try {
       );
       if (write) {
         writeFileSync(target, generatedContents);
-        console.log("Updated src/bindings.ts from the Rust IPC contract.");
+        console.log(
+          "Updated src/generated/bindings.ts from the Rust IPC contract.",
+        );
       } else if (generatedContents !== readFileSync(target, "utf8")) {
         console.error(
-          "src/bindings.ts is stale. Run npm run generate:ipc-bindings.",
+          "src/generated/bindings.ts is stale. Run npm run generate:ipc-bindings.",
         );
         process.exitCode = 1;
       } else {
-        console.log("src/bindings.ts matches the Rust IPC contract.");
+        console.log("src/generated/bindings.ts matches the Rust IPC contract.");
       }
     }
   }

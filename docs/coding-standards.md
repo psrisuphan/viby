@@ -14,7 +14,7 @@ existing code.
    one coherent use case, validate its inputs, and delegate domain or
    persistence logic when it can be tested independently.
 3. **Use the generated IPC contract for Viby-owned commands.** Call the typed
-   bindings from `src/bindings.ts` rather than writing raw command strings or duplicating Rust
+   bindings from `src/generated/bindings.ts` rather than writing raw command strings or duplicating Rust
    payload types in TypeScript. When an IPC signature or type changes, regenerate
    the bindings with `npm run generate:ipc-bindings` and verify them with
    `npm run check:ipc-bindings`. Do not edit generated bindings by hand. For

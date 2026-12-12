@@ -1,9 +1,10 @@
 use tauri::{AppHandle, State};
 
 use crate::NativeWindowTheme;
+use crate::app::state::RendererLifecycleState;
 use crate::audio::player::AudioPlayer;
-use crate::discord::DiscordRpcState;
-use crate::{DiscordRpcEnabled, DiscordRpcQualityEnabled, RendererLifecycleState};
+use crate::integrations::discord::DiscordRpcState;
+use crate::{DiscordRpcEnabled, DiscordRpcQualityEnabled};
 
 #[tauri::command]
 #[specta::specta]
@@ -20,7 +21,7 @@ pub fn set_discord_rpc_enabled(
     rpc: State<'_, DiscordRpcState>,
     player: State<'_, AudioPlayer>,
 ) {
-    crate::set_discord_rpc_enabled(app, enabled, rpc_enabled, rpc, player);
+    crate::app::set_discord_rpc_enabled(app, enabled, rpc_enabled, rpc, player);
 }
 
 #[tauri::command]
@@ -31,65 +32,65 @@ pub fn set_discord_rpc_quality_enabled(
     quality_enabled: State<'_, DiscordRpcQualityEnabled>,
     player: State<'_, AudioPlayer>,
 ) {
-    crate::set_discord_rpc_quality_enabled(app, enabled, quality_enabled, player);
+    crate::app::set_discord_rpc_quality_enabled(app, enabled, quality_enabled, player);
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_frontend_visible(app: AppHandle, visible: bool) {
-    crate::set_frontend_visibility(&app, visible);
+    crate::app::set_frontend_visibility(&app, visible);
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_renderer_suspension_enabled(enabled: bool, state: State<'_, RendererLifecycleState>) {
-    crate::set_renderer_suspension_enabled(enabled, state);
+    crate::platform::window_modes::set_renderer_suspension_enabled(enabled, state);
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn frontend_ready(app: AppHandle) {
-    crate::frontend_ready(app);
+    crate::platform::window_modes::frontend_ready(app);
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn show_mini_player(app: AppHandle) -> Result<(), String> {
-    crate::show_mini_player(app)
+    crate::platform::window_modes::show_mini_player(app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn leave_mini_player(app: AppHandle) -> Result<(), String> {
-    crate::leave_mini_player(app)
+    crate::platform::window_modes::leave_mini_player(app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn show_theater_mode(app: AppHandle) -> Result<(), String> {
-    crate::show_theater_mode(app)
+    crate::platform::window_modes::show_theater_mode(app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn leave_theater_mode(app: AppHandle) -> Result<(), String> {
-    crate::leave_theater_mode(app)
+    crate::platform::window_modes::leave_theater_mode(app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn is_kde_desktop() -> bool {
-    crate::is_kde_desktop()
+    crate::platform::desktop::is_kde_desktop()
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn is_gnome_desktop() -> bool {
-    crate::is_gnome_desktop()
+    crate::platform::desktop::is_gnome_desktop()
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_native_window_theme(app: AppHandle, theme: NativeWindowTheme) -> Result<(), String> {
-    crate::set_native_window_theme(app, theme)
+    crate::platform::desktop::set_native_window_theme(app, theme)
 }

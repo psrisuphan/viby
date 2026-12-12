@@ -42,7 +42,7 @@ export function plan(eventName, event, paths) {
   for (const path of paths) {
     if (path === "README.md" || /^docs\/.+\.md$/s.test(path)) continue;
     if (
-      path === "src/bindings.ts" ||
+      path === "src/generated/bindings.ts" ||
       path.startsWith("scripts/") ||
       /^src-tauri\/src\/.+\.rs$/s.test(path)
     ) {

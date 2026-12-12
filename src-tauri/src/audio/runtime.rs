@@ -8,16 +8,16 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::FrontendVisible;
 use crate::audio::eq::{BAND_COUNT, EqParams, EqSource};
-use crate::audio::media::mpris_cover_url;
+use crate::integrations::media::mpris_cover_url;
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::AudioOutput;
-use crate::audio::preferences::PlaybackPreferencesStore;
-use crate::audio::queue::QueueState;
+use crate::playback::preferences::PlaybackPreferencesStore;
+use crate::playback::queue::QueueState;
 use crate::audio::session::{
     AudioSession, DecodedTrackSpec, PreloadOutcome, TRACK_START_FADE, append_decoded_track,
     normalized_seek_position, open_session_at, reopen_sink_at, stop_audio_session,
 };
-use crate::commands::queue_events::{emit_queue_position_changed, queue_position_payload};
+use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::library::database::Database;
 use crate::models::{PlaybackProgressPayload, TrackEqOverride};
 
@@ -1202,13 +1202,13 @@ pub(crate) fn run_audio_thread(
                         app_handle.try_state::<AudioPlayer>(),
                         app_handle.try_state::<QueueState>(),
                         app_handle.try_state::<Database>(),
-                    ) && let Err(_err) = crate::commands::playback::advance_to_next(
+                    ) && let Err(_err) = crate::playback::advance::advance_to_next(
                         &app_handle,
                         false,
                         &player,
                         &queue,
                         &db,
-                        crate::commands::playback::current_playback_transition(),
+                        crate::playback::transition::current_playback_transition(),
                     ) {
                         eprintln!("[AudioPlayer][ERROR] Automatic track advance failed.");
                     }
