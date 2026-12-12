@@ -367,8 +367,7 @@ export default function MiniPlayer({ onExpand }: Props) {
   const prefersReducedMotion = usePrefersReducedMotion();
   const windowActive = useWindowActive();
   const setMiniPlayerAlwaysOnTop = useSettingsStore(s => s.setMiniPlayerAlwaysOnTop);
-  const albumKey = currentTrack ? `${currentTrack.album}||${currentTrack.album_artist}` : undefined;
-  const { artworkUrl } = useArtwork(currentTrack?.id ?? null, albumKey, { size: 768 });
+  const { artworkUrl } = useArtwork(currentTrack?.id ?? null, { size: 768 });
 
   const [volVisible, setVolVisible] = useState(false);
   const [volDragging, setVolDragging] = useState(false);

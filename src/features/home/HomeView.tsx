@@ -121,7 +121,6 @@ function TrackCard({
 }) {
 	const { artworkUrl } = useArtwork(
 		track.id,
-		`${track.album}||${track.album_artist}`,
 	);
 	const handlePlay = () =>
 		runActionWithFeedback(() => playTrack(track.id), {
@@ -182,11 +181,7 @@ function TrackCard({
 }
 
 function ArtistCard({ artist }: { artist: TopArtist }) {
-	const albumKey =
-		artist.artwork_album && artist.artwork_album_artist
-			? `${artist.artwork_album}||${artist.artwork_album_artist}`
-			: undefined;
-	const { artworkUrl } = useArtwork(artist.artwork_track_id ?? "", albumKey, {
+	const { artworkUrl } = useArtwork(artist.artwork_track_id ?? "", {
 		size: 128,
 	});
 	const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
@@ -813,7 +808,6 @@ function SpotlightCard({
 }) {
 	const { artworkUrl } = useArtwork(
 		album.artwork_track_id ?? "",
-		`${album.name}||${album.artist}`,
 		{ size: 768 },
 	);
 	return (

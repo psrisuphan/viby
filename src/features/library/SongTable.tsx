@@ -141,7 +141,6 @@ const SongRow = memo(
   }: SongRowProps) => {
     const { artworkUrl } = useArtwork(
       !hideArtwork ? track.id : null,
-      !hideArtwork ? `${track.album}||${track.album_artist}` : undefined,
       { paused: loadArtworkPaused, size: 128 },
     );
 

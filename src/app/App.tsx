@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { useLibraryStore } from "../features/library/libraryStore";
+import { refreshLibrary } from "../features/library/refreshLibrary";
 import { isAutoScanDue } from "../features/library/scanCadence";
 import { presentScanProgress } from "../features/library/scanOutcome";
 import { usePlaybackProgressStore } from "../features/playback/playbackProgressStore";
@@ -23,13 +24,8 @@ import {
 } from "../features/settings/themeStore";
 import {
   frontendReady,
-  getAlbums,
-  getAllTracks,
-  getArtists,
-  getPlaylists,
   isGnomeDesktop,
   onScanProgress,
-  refreshPlaybackMetadata,
   scanLibrary,
   setFrontendVisible as setFrontendVisibleBackend,
   setMainWebviewFocus,
@@ -49,11 +45,11 @@ import {
   isPlaybackDebugEnabled,
   logPlaybackDebug,
 } from "../shared/utils/debug";
-import { formatInvokeError } from "../shared/utils/errorMessage";
 import { getPlatform } from "../shared/utils/platform";
 import { restoreBackendState } from "./initialization/initializeBackend";
 import { applyThemeRuntimeIcon } from "./lifecycle/runtimeIcon";
 import { useFrontendVisibility } from "./lifecycle/useFrontendVisibility";
+import { invalidateArtwork } from "../shared/hooks/useArtwork";
 import { useGlobalShortcuts } from "./lifecycle/useGlobalShortcuts";
 import { useUnhandledActionRejection } from "./lifecycle/useUnhandledActionRejection";
 import { useUiStore } from "./state/uiStore";
@@ -369,31 +365,8 @@ function App() {
     );
   }, [reduceVisualEffects]);
 
-  const setLibraryData = useLibraryStore((s) => s.setLibraryData);
-  const setLibraryLoading = useLibraryStore((s) => s.setLibraryLoading);
-  const setLibraryLoadError = useLibraryStore((s) => s.setLibraryLoadError);
   const setScanState = useLibraryStore((s) => s.setScanState);
   const unlistenFnsRef = useRef<Array<() => void>>([]);
-  const loadLibraryData = useCallback(async () => {
-    setLibraryLoading();
-    try {
-      const [tracks, albums, artists, playlists] = await Promise.all([
-        getAllTracks(),
-        getAlbums(),
-        getArtists(),
-        getPlaylists(),
-      ]);
-      setLibraryData({ tracks, albums, artists, playlists });
-      void refreshPlaybackMetadata().catch((error) =>
-        console.error("Failed to refresh playback metadata:", error),
-      );
-    } catch (error) {
-      setLibraryLoadError(
-        formatInvokeError(error, "Couldn't load your library."),
-      );
-      console.error("Failed to load library data:", error);
-    }
-  }, [setLibraryData, setLibraryLoadError, setLibraryLoading]);
 
   useEffect(() => {
     if (!isPlaybackDebugEnabled()) return;
@@ -436,8 +409,12 @@ function App() {
           presentation.error,
           presentation.completionNotice,
         );
+        // Folder covers can change even when the audio fingerprints don't.
+        if (progress.status === "complete" || progress.status === "error") {
+          invalidateArtwork();
+        }
         if (presentation.shouldRefreshLibrary) {
-          void loadLibraryData();
+          void refreshLibrary();
         }
       }).catch((error) => {
         console.error("Failed to register scan listener:", error);
@@ -467,7 +444,7 @@ function App() {
           .catch((err) => console.error("Main window focus failed:", err));
       });
 
-      await Promise.all([loadLibraryData(), restoreBackendState()]);
+      await Promise.all([refreshLibrary(), restoreBackendState()]);
 
       const savedAutoScan = readAutoScanTimestamp();
       if (savedAutoScan === null) {
@@ -492,7 +469,7 @@ function App() {
       unlistenFnsRef.current.forEach((fn) => fn());
       unlistenFnsRef.current = [];
     };
-  }, [loadLibraryData, markFrontendVisible, setScanState]);
+  }, [markFrontendVisible, setScanState]);
 
   if (!frontendVisible) return null;
 
@@ -578,7 +555,7 @@ function App() {
                     type="button"
                     className="app-status-dismiss"
                     disabled={isLibraryLoading}
-                    onClick={() => void loadLibraryData()}
+                    onClick={() => void refreshLibrary()}
                   >
                     Retry
                   </button>

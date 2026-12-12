@@ -313,7 +313,6 @@ function FullscreenQueueItem({
 }) {
 	const { artworkUrl } = useArtwork(
 		track.id,
-		`${track.album}||${track.album_artist}`,
 		{ size: 128 },
 	);
 
@@ -456,9 +455,6 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 
 	const { artworkUrl } = useArtwork(
 		currentTrack?.id || null,
-		currentTrack
-			? `${currentTrack.album}||${currentTrack.album_artist}`
-			: undefined,
 		{ size: 768 },
 	);
 	const qualityInfo = getPlaybackQualityInfo(sampleRate, bitsPerSample, audioPath);

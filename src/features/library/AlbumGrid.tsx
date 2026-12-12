@@ -43,7 +43,6 @@ function AlbumCard({
 }) {
 	const { artworkUrl, isLoading } = useArtwork(
 		album.artwork_track_id,
-		`${album.name}||${album.artist}`,
 		{ paused: loadArtworkPaused },
 	);
 	const [contextMenu, setContextMenu] = useState<{

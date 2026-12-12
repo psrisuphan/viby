@@ -207,13 +207,7 @@ export default function PlayerBar({
   const volumeRafRef = useRef<number | null>(null);
 
   const currentTrackRef = useRef<string | undefined>(currentTrack?.id);
-  const { artworkUrl } = useArtwork(
-    currentTrack?.id || null,
-    currentTrack
-      ? `${currentTrack.album}||${currentTrack.album_artist}`
-      : undefined,
-    { size: 128 },
-  );
+  const { artworkUrl } = useArtwork(currentTrack?.id || null, { size: 128 });
 
   useEffect(() => {
     if (currentTrack && currentTrack.id !== currentTrackRef.current) {

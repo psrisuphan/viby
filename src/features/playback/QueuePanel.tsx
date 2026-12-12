@@ -85,7 +85,6 @@ function QueueItemRow({
 }: QueueItemRowProps) {
 	const { artworkUrl } = useArtwork(
 		track.id,
-		`${track.album}||${track.album_artist}`,
 		{ paused: loadArtworkPaused, size: 128 },
 	);
 
