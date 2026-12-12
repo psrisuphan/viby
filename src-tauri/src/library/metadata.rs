@@ -136,16 +136,22 @@ fn extract_metadata_impl(file_path: &str, include_artwork: bool) -> Result<Track
 
         // Extract album artwork (embedded cover image).
         // We look for the "Front Cover" picture type first.
-        let artwork = include_artwork
-            .then(|| {
-                tag.pictures()
-                    .iter()
-                    .find(|picture| picture.pic_type() == PictureType::CoverFront)
-                    .or_else(|| tag.pictures().first())
-                    .filter(|picture| picture.data().len() <= MAX_ARTWORK_BYTES)
-                    .map(|picture| picture.data().to_vec())
-            })
-            .flatten();
+        let artwork = if include_artwork {
+            match tag
+                .pictures()
+                .iter()
+                .find(|picture| picture.pic_type() == PictureType::CoverFront)
+                .or_else(|| tag.pictures().first())
+            {
+                Some(picture) if picture.data().len() > MAX_ARTWORK_BYTES => {
+                    return Err("Artwork exceeds size limit".into());
+                }
+                Some(picture) => Some(picture.data().to_vec()),
+                None => None,
+            }
+        } else {
+            None
+        };
 
         Ok(TrackMetadata {
             title,

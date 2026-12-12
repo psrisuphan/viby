@@ -1113,32 +1113,14 @@ fn artwork_source_key(track: &Track) -> String {
     )
 }
 
-fn read_artwork_source(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
-    use lofty::file::TaggedFileExt;
-    use lofty::picture::PictureType;
-
-    // Read the picture directly: the general metadata extractor drops oversized
-    // pictures, but a rejected picture is not evidence of missing artwork.
-    let tagged = lofty::read_from_path(path)
-        .map_err(|err| AppError::Other(format!("Could not read artwork metadata: {err}")))?;
-    if let Some(picture) = tagged
-        .primary_tag()
-        .or_else(|| tagged.first_tag())
-        .and_then(|tag| {
-            tag.pictures()
-                .iter()
-                .find(|picture| picture.pic_type() == PictureType::CoverFront)
-                .or_else(|| tag.pictures().first())
-        })
-    {
-        if picture.data().len() > metadata::MAX_ARTWORK_BYTES {
-            return Err(AppError::Other("Artwork exceeds size limit".into()));
-        }
-        return Ok(Some(picture.data().to_vec()));
+fn read_artwork_source(file_path: &str) -> Result<Option<Vec<u8>>, AppError> {
+    let tags = metadata::extract_metadata(file_path)
+        .map_err(|_| AppError::Other("Could not read artwork metadata".into()))?;
+    if tags.artwork.is_some() {
+        return Ok(tags.artwork);
     }
-    drop(tagged);
 
-    let Some(parent) = path.parent() else {
+    let Some(parent) = Path::new(file_path).parent() else {
         return Ok(None);
     };
     let common_names = [
@@ -1291,7 +1273,7 @@ fn fetch_artwork(
     let (bytes, cache_raw) = match cached_raw {
         Some((bytes, _)) => (bytes, false),
         None => {
-            let Some(bytes) = read_artwork_source(Path::new(&track.file_path))? else {
+            let Some(bytes) = read_artwork_source(&track.file_path)? else {
                 // A sibling track can still have embedded artwork.
                 return Ok(None);
             };
