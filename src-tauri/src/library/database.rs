@@ -2777,7 +2777,9 @@ mod tests {
             #[cfg(target_os = "linux")]
             {
                 let status = std::fs::read_to_string("/proc/self/status").ok()?;
-                let rss = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+                let rss = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("VmRSS:"))?;
                 return Some(rss.split_whitespace().next()?.parse::<u64>().ok()? * 1024);
             }
             #[cfg(target_os = "macos")]
