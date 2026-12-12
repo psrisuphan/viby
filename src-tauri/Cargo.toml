@@ -1,5 +1,6 @@
 [package]
 name = "viby"
+default-run = "viby"
 version = "0.1.0"
 description = "A modern, minimal, aesthetic local music player"
 authors = ["Phuditsaphat Srisuphan"]
