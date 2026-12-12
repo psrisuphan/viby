@@ -24,6 +24,9 @@ pub(crate) mod media;
 /// 10-band graphic equalizer (biquad IIR filter cascade)
 pub mod eq;
 
+/// Parametric EQ configuration export.
+pub(crate) mod eq_export;
+
 /// Playback queue — manages track ordering, shuffle, and repeat
 pub mod queue;
 
