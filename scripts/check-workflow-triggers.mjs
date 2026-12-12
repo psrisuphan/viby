@@ -32,6 +32,21 @@ function condition(source) {
   return field(source, "if", 4)?.replace(/^\$\{\{\s*(.*?)\s*\}\}$/, "$1");
 }
 
+const labeler = readFileSync(".github/workflows/labeler.yml", "utf8");
+const labelEvents = block(labeler, "on", 0);
+assert.doesNotMatch(labelEvents, /pull_request_target/);
+assert.deepEqual(
+  list(field(block(labelEvents, "pull_request", 2), "types", 4)).sort(),
+  ["opened", "reopened", "synchronize"],
+);
+const labelJob = block(block(labeler, "jobs", 0), "labeler", 2);
+assert.equal(
+  condition(labelJob),
+  "github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]'",
+  "only same-repository PRs without a Dependabot author or actor may run the labeler",
+);
+assert.doesNotMatch(labelJob, /actions\/checkout@/);
+
 const triggers = block(workflow, "on", 0);
 const pullRequest = block(triggers, "pull_request", 2);
 const push = block(triggers, "push", 2);
