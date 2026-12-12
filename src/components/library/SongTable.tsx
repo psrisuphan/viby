@@ -10,7 +10,14 @@ import {
   Play,
   X,
 } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLibraryStore } from "../../stores/libraryStore";
 import { usePlayerStore } from "../../stores/playerStore";
 import { useToastStore } from "../../stores/toastStore";
@@ -38,8 +45,8 @@ import {
   updateSongSelection,
 } from "./songSelection";
 import {
+  createTrackComparator,
   cycleSort,
-  orderTracks,
   type SortDirection,
   type TrackSortField,
 } from "./sortTracks";
@@ -56,6 +63,8 @@ function isInteractiveSongRowTarget(target: EventTarget): boolean {
 
 interface SongTableProps {
   tracks: Track[];
+  /** Unique playlist entry IDs, in the same order as tracks. */
+  entryIds?: string[];
   defaultSort?: { field: TrackSortField; direction: SortDirection } | null;
   isLibraryEmpty?: boolean;
   hideAlbumColumn?: boolean;
@@ -81,7 +90,6 @@ interface SongRowProps {
     returnFocusTo?: HTMLElement,
   ) => void;
   onSelect: (
-    track: Track,
     index: number,
     checked: boolean,
     modifiers: SelectionModifiers,
@@ -182,7 +190,7 @@ const SongRow = memo(
           if (action.type === "move-focus") onMoveFocus(action.index);
           if (action.type === "play") onPlay(track);
           if (action.type === "select") {
-            onSelect(track, virtualRow.index, action.checked, action.modifiers);
+            onSelect(virtualRow.index, action.checked, action.modifiers);
           }
         }}
         onDoubleClick={(event) => {
@@ -218,7 +226,7 @@ const SongRow = memo(
             aria-label={`Select ${track.title}`}
             onChange={(event) => {
               const nativeEvent = event.nativeEvent as MouseEvent;
-              onSelect(track, virtualRow.index, event.currentTarget.checked, {
+              onSelect(virtualRow.index, event.currentTarget.checked, {
                 shiftKey: nativeEvent.shiftKey,
                 ctrlKey: nativeEvent.ctrlKey,
                 metaKey: nativeEvent.metaKey,
@@ -228,7 +236,7 @@ const SongRow = memo(
             onKeyDown={(event) => {
               if (event.key === " " && event.shiftKey) {
                 event.preventDefault();
-                onSelect(track, virtualRow.index, true, {
+                onSelect(virtualRow.index, true, {
                   shiftKey: true,
                   ctrlKey: event.ctrlKey,
                   metaKey: event.metaKey,
@@ -291,6 +299,7 @@ const SongRow = memo(
 
 export default function SongTable({
   tracks,
+  entryIds,
   defaultSort = null,
   isLibraryEmpty = false,
   hideAlbumColumn,
@@ -319,7 +328,7 @@ export default function SongTable({
     track: Track;
     returnFocusTo?: HTMLElement;
   } | null>(null);
-  const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(
     () => new Set(),
   );
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(
@@ -332,7 +341,9 @@ export default function SongTable({
     rowTop: number;
     viewport: HTMLElement;
   } | null>(null);
-  const focusedTrackIdRef = useRef<string | null>(tracks[0]?.id ?? null);
+  const focusedRowIdRef = useRef<string | null>(
+    entryIds?.[0] ?? tracks[0]?.id ?? null,
+  );
   const songRowHadFocusRef = useRef(false);
   const [tracksForPlaylist, setTracksForPlaylist] = useState<Track[] | null>(
     null,
@@ -342,9 +353,23 @@ export default function SongTable({
     field: TrackSortField;
     direction: SortDirection;
   } | null>(defaultSort);
-  const visibleTracks = useMemo(
-    () => orderTracks(tracks, sortConfig),
-    [tracks, sortConfig],
+  const visibleRows = useMemo(() => {
+    const rows = tracks.map((track, index) => ({
+      id: entryIds?.[index] ?? track.id,
+      track,
+    }));
+    if (sortConfig) {
+      const compare = createTrackComparator(
+        sortConfig.field,
+        sortConfig.direction,
+      );
+      rows.sort((left, right) => compare(left.track, right.track));
+    }
+    return rows;
+  }, [tracks, entryIds, sortConfig]);
+  const getItemKey = useCallback(
+    (index: number) => visibleRows[index].id,
+    [visibleRows],
   );
 
   // Virtualizer for handling large lists (e.g. 20,000+ songs) smoothly
@@ -363,7 +388,8 @@ export default function SongTable({
   }, [scrollRef]);
 
   const rowVirtualizer = useVirtualizer({
-    count: visibleTracks.length,
+    count: visibleRows.length,
+    getItemKey,
     getScrollElement: () => (scrollRef ? scrollRef.current : parentRef.current),
     estimateSize: () => (compact ? 36 : 48),
     overscan: 6,
@@ -371,6 +397,34 @@ export default function SongTable({
   });
   const virtualItems = rowVirtualizer.getVirtualItems();
   const loadArtworkPaused = !!rowVirtualizer.isScrolling;
+
+  useLayoutEffect(() => {
+    const visibleIds = new Set(visibleRows.map((row) => row.id));
+    setSelectedRowIds((current) => {
+      const next = new Set([...current].filter((id) => visibleIds.has(id)));
+      return next.size === current.size ? current : next;
+    });
+    setSelectionAnchorId((current) =>
+      current && visibleIds.has(current) ? current : null,
+    );
+    if (visibleRows.length === 0) {
+      focusedRowIdRef.current = null;
+      pendingFocusIndexRef.current = null;
+      setFocusedRowIndex(0);
+      songRowHadFocusRef.current = false;
+      return;
+    }
+    const preservedIndex = visibleRows.findIndex(
+      (row) => row.id === focusedRowIdRef.current,
+    );
+    const nextIndex = preservedIndex >= 0 ? preservedIndex : 0;
+    focusedRowIdRef.current = visibleRows[nextIndex].id;
+    setFocusedRowIndex(nextIndex);
+    pendingFocusIndexRef.current = songRowHadFocusRef.current
+      ? nextIndex
+      : null;
+    rowVirtualizer.scrollToIndex(nextIndex, { align: "center" });
+  }, [visibleRows, rowVirtualizer.scrollToIndex]);
 
   useLayoutEffect(() => {
     const pendingIndex = pendingFocusIndexRef.current;
@@ -386,7 +440,7 @@ export default function SongTable({
       return;
     }
 
-    if (!parentRef.current || !visibleTracks.length) return;
+    if (!parentRef.current || !visibleRows.length) return;
     const activeElement = document.activeElement;
     const activeRow =
       activeElement instanceof Element
@@ -395,7 +449,7 @@ export default function SongTable({
 
     const viewport = scrollRef?.current ?? parentRef.current;
     const viewportRect = viewport.getBoundingClientRect();
-    const visibleRows: { row: HTMLElement; index: number }[] = [];
+    const rowsInViewport: { row: HTMLElement; index: number }[] = [];
     for (const item of virtualItems) {
       const row = parentRef.current?.querySelector<HTMLElement>(
         `[data-song-index="${item.index}"]`,
@@ -403,21 +457,19 @@ export default function SongTable({
       if (!row) continue;
       const rect = row.getBoundingClientRect();
       if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
-        visibleRows.push({ row, index: item.index });
+        rowsInViewport.push({ row, index: item.index });
       }
     }
     const fallback =
-      visibleRows.find(({ index }) => index === focusedRowIndex) ??
-      visibleRows[0];
+      rowsInViewport.find(
+        ({ index }) => visibleRows[index].id === focusedRowIdRef.current,
+      ) ?? rowsInViewport[0];
     if (fallback) {
-      const tabStopIsVisible = visibleRows.some(
-        ({ index }) => index === focusedRowIndex,
-      );
-      if (!tabStopIsVisible) {
-        focusedTrackIdRef.current = visibleTracks[fallback.index]?.id ?? null;
+      if (visibleRows[fallback.index].id !== focusedRowIdRef.current) {
+        focusedRowIdRef.current = visibleRows[fallback.index].id;
         setFocusedRowIndex(fallback.index);
       }
-      const activeRowIsVisible = visibleRows.some(
+      const activeRowIsVisible = rowsInViewport.some(
         ({ row }) => row === activeRow,
       );
       const focusWasInSongList =
@@ -430,13 +482,16 @@ export default function SongTable({
   }, [
     focusedRowIndex,
     virtualItems,
-    visibleTracks,
+    visibleRows,
     scrollRef,
     rowVirtualizer.scrollToIndex,
   ]);
   const selectedTracks = useMemo(
-    () => getSelectedTracksInVisibleOrder(visibleTracks, selectedTrackIds),
-    [visibleTracks, selectedTrackIds],
+    () =>
+      getSelectedTracksInVisibleOrder(visibleRows, selectedRowIds).map(
+        ({ track }) => track,
+      ),
+    [visibleRows, selectedRowIds],
   );
 
   const captureSelectionLayout = (rowIndex: number) => {
@@ -463,35 +518,7 @@ export default function SongTable({
     if (!row || !pending.viewport.isConnected) return;
     const shift = row.getBoundingClientRect().top - pending.rowTop;
     if (shift !== 0) pending.viewport.scrollTop += shift;
-  }, [selectedTrackIds]);
-
-  useLayoutEffect(() => {
-    const visibleIds = new Set(visibleTracks.map((track) => track.id));
-    setSelectedTrackIds((current) => {
-      const next = new Set([...current].filter((id) => visibleIds.has(id)));
-      return next.size === current.size ? current : next;
-    });
-    setSelectionAnchorId((current) =>
-      current && visibleIds.has(current) ? current : null,
-    );
-    if (visibleTracks.length === 0) {
-      focusedTrackIdRef.current = null;
-      pendingFocusIndexRef.current = null;
-      setFocusedRowIndex(0);
-      songRowHadFocusRef.current = false;
-      return;
-    }
-    const preservedIndex = visibleTracks.findIndex(
-      (track) => track.id === focusedTrackIdRef.current,
-    );
-    const nextIndex = preservedIndex >= 0 ? preservedIndex : 0;
-    focusedTrackIdRef.current = visibleTracks[nextIndex].id;
-    setFocusedRowIndex(nextIndex);
-    pendingFocusIndexRef.current = songRowHadFocusRef.current
-      ? nextIndex
-      : null;
-    rowVirtualizer.scrollToIndex(nextIndex, { align: "center" });
-  }, [visibleTracks, rowVirtualizer.scrollToIndex]);
+  }, [selectedRowIds]);
 
   const handlePlay = (track: Track) =>
     runActionWithFeedback(() => playTrack(track.id), {
@@ -499,39 +526,39 @@ export default function SongTable({
     });
 
   const handleSelect = (
-    track: Track,
     index: number,
     checked: boolean,
     modifiers: SelectionModifiers,
   ) => {
+    const rowId = visibleRows[index].id;
     const selection = updateSongSelection(
-      selectedTrackIds,
-      visibleTracks,
-      track.id,
+      selectedRowIds,
+      visibleRows,
+      rowId,
       checked,
       selectionAnchorId,
       modifiers,
     );
-    if ((selectedTrackIds.size === 0) !== (selection.selectedIds.size === 0)) {
+    if ((selectedRowIds.size === 0) !== (selection.selectedIds.size === 0)) {
       captureSelectionLayout(index);
     }
-    setSelectedTrackIds(selection.selectedIds);
+    setSelectedRowIds(selection.selectedIds);
     setSelectionAnchorId(selection.anchorTrackId);
     setFocusedRowIndex(index);
-    focusedTrackIdRef.current = track.id;
+    focusedRowIdRef.current = rowId;
   };
 
   const handleMoveFocus = (index: number) => {
-    if (index < 0 || index >= visibleTracks.length) return;
+    if (index < 0 || index >= visibleRows.length) return;
     pendingFocusIndexRef.current = index;
     setFocusedRowIndex(index);
-    focusedTrackIdRef.current = visibleTracks[index]?.id ?? null;
+    focusedRowIdRef.current = visibleRows[index].id;
     rowVirtualizer.scrollToIndex(index, { align: "auto" });
   };
 
   const handleFocusRow = (index: number) => {
     setFocusedRowIndex(index);
-    focusedTrackIdRef.current = visibleTracks[index]?.id ?? null;
+    focusedRowIdRef.current = visibleRows[index]?.id ?? null;
     songRowHadFocusRef.current = true;
   };
 
@@ -765,7 +792,7 @@ export default function SongTable({
             onClick={() => {
               pendingFocusIndexRef.current = focusedRowIndex;
               captureSelectionLayout(focusedRowIndex);
-              setSelectedTrackIds(new Set());
+              setSelectedRowIds(new Set());
               setSelectionAnchorId(null);
             }}
             aria-label="Clear selected songs"
@@ -783,17 +810,17 @@ export default function SongTable({
         style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
       >
         {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-          const track = visibleTracks[virtualRow.index];
+          const { id, track } = visibleRows[virtualRow.index];
           const isCurrent = currentTrack?.id === track.id;
 
           return (
             <SongRow
-              key={track.id}
+              key={id}
               track={track}
               isCurrent={isCurrent}
               isPlaying={isPlaying}
               virtualRow={virtualRow}
-              totalTracks={visibleTracks.length}
+              totalTracks={visibleRows.length}
               scrollMargin={scrollMargin}
               hideAlbumColumn={hideAlbumColumn}
               hideArtwork={hideArtwork}
@@ -804,7 +831,7 @@ export default function SongTable({
               onMoveFocus={handleMoveFocus}
               onFocusRow={handleFocusRow}
               onBlurRow={handleBlurRow}
-              selected={selectedTrackIds.has(track.id)}
+              selected={selectedRowIds.has(id)}
               focused={focusedRowIndex === virtualRow.index}
               onAlbumClick={handleAlbumClick}
               onArtistClick={handleArtistClick}
