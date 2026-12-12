@@ -263,6 +263,8 @@ cd src-tauri && cargo test
 <!-- PROJECT STRUCTURE -->
 ## Project Structure
 
+Before submitting changes, read the [Coding Standards](docs/coding-standards.md).
+
 ```text
 viby/
 ├── assets/                  # Public asset resources (branding/logos)
