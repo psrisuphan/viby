@@ -837,6 +837,27 @@ mod tests {
     }
 
     #[test]
+    fn recommended_preamp_offsets_a_peaking_boost() {
+        let band = BandConfig {
+            enabled: true,
+            filter_type: 0,
+            freq: 1000.0,
+            gain_db: 6.0,
+            q: 1.0,
+        };
+
+        for sample_rate in [44_100.0, 48_000.0, 96_000.0] {
+            let bands = std::slice::from_ref(&band);
+            let preamp = recommended_preamp_gain(bands, sample_rate);
+            let peak = response_db_at(bands, band.freq, preamp, sample_rate);
+            assert!(
+                peak.abs() < 0.1,
+                "expected near-zero peak at {sample_rate} Hz, got {peak} dB"
+            );
+        }
+    }
+
+    #[test]
     fn response_db_matches_peaking_center_gain() {
         let bands = vec![BandConfig {
             enabled: true,
