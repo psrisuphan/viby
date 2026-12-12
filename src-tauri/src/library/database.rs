@@ -2763,4 +2763,125 @@ mod tests {
         // Only one token present → no match (artist matches but title doesn't have "xyz")
         assert_eq!(db.search_tracks("love xyz").unwrap().len(), 0);
     }
+    // Opt-in, intentionally ignored: run with
+    // `VIBY_RUN_LIBRARY_BENCHMARKS=1 cargo test --release library_scale_benchmark -- --ignored --nocapture`.
+    // This measures the SQLite library snapshot/search APIs only, not native app startup.
+    #[ignore = "opt-in large-library benchmark; see module documentation"]
+    #[test]
+    fn library_scale_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        if std::env::var("VIBY_RUN_LIBRARY_BENCHMARKS").as_deref() != Ok("1") {
+            eprintln!("Set VIBY_RUN_LIBRARY_BENCHMARKS=1 to run this benchmark");
+            return;
+        }
+
+        fn current_rss_bytes() -> Option<u64> {
+            #[cfg(target_os = "linux")]
+            {
+                let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+                let resident_pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+                return Some(resident_pages * 4096);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let output = std::process::Command::new("ps")
+                    .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                    .output()
+                    .ok()?;
+                let kib = String::from_utf8(output.stdout)
+                    .ok()?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()?;
+                return Some(kib * 1024);
+            }
+            #[allow(unreachable_code)]
+            None
+        }
+
+        let sizes = [1_000, 10_000, 20_000, 50_000];
+        let root =
+            std::env::temp_dir().join(format!("viby-library-benchmark-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create benchmark directory");
+
+        for size in sizes {
+            let path = root.join(format!("library-{size}.sqlite"));
+            let database = Database::open(&path).expect("open benchmark database");
+            {
+                let mut writer = database.writer();
+                let transaction = writer.transaction().expect("start fixture transaction");
+                for index in 0..size {
+                    let id = format!("bench-{index:05}");
+                    let track = sample_track(&id, &format!("/benchmark/{id}.flac"));
+                    transaction
+                        .execute(
+                            UPSERT_TRACK,
+                            params![
+                                track.id,
+                                track.title,
+                                track.artist,
+                                track.album,
+                                track.album_artist,
+                                track.genre,
+                                track.year,
+                                track.track_number,
+                                track.disc_number,
+                                track.duration_secs,
+                                track.file_path,
+                                track.file_size,
+                                track.replaygain_track_gain,
+                                track.replaygain_track_peak,
+                                track.normalization_source,
+                                track.file_modified_unix,
+                                track.date_added
+                            ],
+                        )
+                        .expect("insert benchmark track");
+                }
+                transaction.commit().expect("commit benchmark fixture");
+            }
+            drop(database);
+
+            let before_rss = current_rss_bytes();
+            let open_started = Instant::now();
+            let database = Database::open(&path).expect("reopen benchmark database");
+            let open_elapsed = open_started.elapsed();
+
+            let snapshot_started = Instant::now();
+            let snapshot = database.get_all_tracks().expect("load library snapshot");
+            let snapshot_elapsed = snapshot_started.elapsed();
+            assert_eq!(snapshot.len(), size);
+            black_box(&snapshot);
+            let after_rss = current_rss_bytes();
+
+            let mut search_elapsed = Duration::ZERO;
+            let iterations = 30;
+            for _ in 0..iterations {
+                let started = Instant::now();
+                let found = database.search_tracks("Track bench").expect("FTS search");
+                search_elapsed += started.elapsed();
+                assert!(!found.is_empty());
+                black_box(found);
+            }
+
+            let rss_delta = after_rss
+                .zip(before_rss)
+                .map(|(after, before)| after.saturating_sub(before));
+            eprintln!(
+                "tracks={size} open_ms={:.2} snapshot_ms={:.2} search_mean_ms={:.3} searches={iterations} rss_delta_mib={}",
+                open_elapsed.as_secs_f64() * 1_000.0,
+                snapshot_elapsed.as_secs_f64() * 1_000.0,
+                search_elapsed.as_secs_f64() * 1_000.0 / iterations as f64,
+                rss_delta
+                    .map(|bytes| format!("{:.2}", bytes as f64 / (1024.0 * 1024.0)))
+                    .unwrap_or_else(|| "unavailable".to_string()),
+            );
+            drop(snapshot);
+            drop(database);
+        }
+
+        std::fs::remove_dir_all(root).expect("remove benchmark directory");
+    }
 }
