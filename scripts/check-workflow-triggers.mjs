@@ -296,9 +296,15 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
 
-execFileSync(process.execPath, ["--test", "scripts/ci-plan.test.mjs"], {
-  stdio: "inherit",
-});
+execFileSync(
+  process.execPath,
+  [
+    "--test",
+    "scripts/ci-plan.test.mjs",
+    "scripts/check-clippy-baseline.test.mjs",
+  ],
+  { stdio: "inherit" },
+);
 
 console.info(
   "CI workflow wiring, gates, check names, concurrency, install ordering, and caches passed.",
