@@ -23,7 +23,7 @@ function ArtistRow({
   onClick: () => void;
   loadArtworkPaused?: boolean;
 }) {
-  const { artworkUrl } = useArtwork(artworkTrackId, undefined, {
+  const { artworkUrl } = useArtwork(artworkTrackId, {
     paused: loadArtworkPaused,
     size: 128,
   });

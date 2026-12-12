@@ -44,7 +44,6 @@ export default function TrackMetadataModal({
 	const isPanel = presentation === "panel";
 	const { artworkUrl } = useArtwork(
 		track.id,
-		`${track.album}||${track.album_artist}`,
 	);
 	const modalRef = useRef<HTMLDivElement>(null);
 

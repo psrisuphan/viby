@@ -57,7 +57,6 @@ function SearchTrackItem({
 }) {
   const { artworkUrl } = useArtwork(
     track.id,
-    `${track.album}||${track.album_artist}`,
     { size: 128 },
   );
 
@@ -110,7 +109,6 @@ function SearchAlbumItem({
 }) {
   const { artworkUrl } = useArtwork(
     album.artwork_track_id,
-    `${album.name}||${album.artist}`,
     { size: 128 },
   );
 
@@ -151,7 +149,7 @@ function SearchArtistItem({
   artworkTrackId: string | null;
   onClick: () => void;
 }) {
-  const { artworkUrl } = useArtwork(artworkTrackId, undefined, { size: 128 });
+  const { artworkUrl } = useArtwork(artworkTrackId, { size: 128 });
 
   return (
     <button

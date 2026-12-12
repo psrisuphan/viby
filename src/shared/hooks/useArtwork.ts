@@ -132,8 +132,7 @@ function requestArtwork(trackId: string, cacheKey: string, size: ArtworkSize) {
   return request;
 }
 
-// albumKey deduplicates the cache across tracks on the same album.
-// Pass "${album}||${album_artist}" when available; omit to fall back to track_id keying.
+// The protocol loads by track ID. Only the backend can safely share album hits.
 interface UseArtworkOptions {
   paused?: boolean;
   delayMs?: number;
@@ -142,12 +141,10 @@ interface UseArtworkOptions {
 
 export function useArtwork(
   trackId: string | null,
-  albumKey?: string,
   options: UseArtworkOptions = {},
 ) {
   const size = options.size ?? 384;
-  const artworkKey = (trackId && albumKey) ? albumKey : (trackId ?? null);
-  const cacheKey = artworkKey ? artworkCacheKey(artworkKey, size) : null;
+  const cacheKey = trackId ? artworkCacheKey(trackId, size) : null;
   const paused = options.paused ?? false;
   const delayMs = options.delayMs ?? 80;
 

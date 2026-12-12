@@ -22,7 +22,7 @@ type PlaylistLoad = { playlistId: string; status: 'loading' | 'ready' | 'error';
 const EMPTY_ENTRIES: PlaylistEntry[] = [];
 
 function ArtworkLayer({ track, role }: { track: Track, role: ArtworkLayerRole }) {
-  const { artworkUrl } = useArtwork(track.id, `${track.album}||${track.album_artist}`);
+  const { artworkUrl } = useArtwork(track.id);
   if (!artworkUrl) return null;
   return (
     <img 
