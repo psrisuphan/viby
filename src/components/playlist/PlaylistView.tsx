@@ -4,7 +4,7 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useToastStore } from '../../stores/toastStore';
 import { notifyActionFailure, runActionWithFeedback } from '../../utils/actionFeedback';
-import { getPlaylistEntries, deletePlaylist, getPlaylists, addTracksToQueue, playTracks as playTracksAtomic } from '../../utils/tauri';
+import { getPlaylistEntries, deletePlaylist, addTracksToQueue, playTracks as playTracksAtomic } from '../../utils/tauri';
 import type { PlaylistEntry } from '../../utils/tauri';
 import { formatTime } from '../../utils/formatTime';
 import type { Track } from '../../types';
@@ -126,7 +126,6 @@ export default function PlaylistView() {
   const playlistId = activePlaylist?.id;
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setActivePlaylist = useUiStore((s) => s.setActivePlaylist);
-  const setPlaylists = useLibraryStore((s) => s.setPlaylists);
   const addToast = useToastStore((s) => s.addToast);
   const [load, setLoad] = useState<PlaylistLoad | null>(null);
   const [menuPos, setMenuPos] = useState<{ x: number, y: number, playlistId: string } | null>(null);
@@ -173,8 +172,9 @@ export default function PlaylistView() {
 
     try {
       await deletePlaylist(activePlaylist.id);
-      const updatedPlaylists = await getPlaylists();
-      setPlaylists(updatedPlaylists);
+      useLibraryStore.setState(({ playlists }) => ({
+        playlists: playlists.filter(({ id }) => id !== activePlaylist.id),
+      }));
       addToast(`Deleted playlist "${activePlaylist.name}"`, 'success');
       
       // Navigate away
@@ -182,7 +182,7 @@ export default function PlaylistView() {
         setActivePlaylist(null);
         setActiveSection('home');
       }
-      setDeletePlaylistId(null);
+      setDeletePlaylistId(id => id === activePlaylist.id ? null : id);
     } catch (err) {
       console.error("Failed to delete playlist:", err);
       notifyActionFailure(err, "Couldn't delete the playlist.");

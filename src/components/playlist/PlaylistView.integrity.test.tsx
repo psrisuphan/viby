@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   getEntries: vi.fn(),
   play: vi.fn(),
   queue: vi.fn(),
+  deletePlaylist: vi.fn(),
   failure: vi.fn(),
   table: vi.fn(),
 }));
@@ -32,8 +33,8 @@ vi.mock("../../utils/tauri", () => ({
   getPlaylistEntries: mocks.getEntries,
   playTracks: mocks.play,
   addTracksToQueue: mocks.queue,
-  deletePlaylist: vi.fn(),
-  getPlaylists: vi.fn(),
+  deletePlaylist: mocks.deletePlaylist,
+  getPlaylists: vi.fn().mockResolvedValue([]),
 }));
 vi.mock("../../utils/actionFeedback", () => ({
   notifyActionFailure: mocks.failure,
@@ -50,6 +51,7 @@ vi.mock("../library/SongTable", () => ({
   },
 }));
 
+import { useLibraryStore } from "../../stores/libraryStore";
 import { useUiStore } from "../../stores/uiStore";
 import PlaylistView from "./PlaylistView";
 
@@ -187,5 +189,45 @@ describe("PlaylistView loading integrity", () => {
     );
     expect(screen.getByText("No Playlist Selected")).toBeTruthy();
     expect(screen.queryByTestId("song-table")).toBeNull();
+  });
+
+  it("preserves the current selection and dialog when overlapping deletes finish", async () => {
+    const a = deferred<void>();
+    const b = deferred<void>();
+    mocks.getEntries.mockResolvedValue([]);
+    mocks.deletePlaylist
+      .mockReturnValueOnce(a.promise)
+      .mockReturnValueOnce(b.promise);
+    useLibraryStore.getState().setPlaylists(["A", "B", "C"].map(playlist));
+    const openDeleteDialog = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Playlist Options" }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Delete Playlist" }),
+      );
+    };
+
+    select("A");
+    render(<PlaylistView />);
+    openDeleteDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    select("B");
+    openDeleteDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    select("C");
+    openDeleteDialog();
+
+    await act(async () => b.resolve());
+    expect(useLibraryStore.getState().playlists.map(({ id }) => id)).toEqual([
+      "A",
+      "C",
+    ]);
+    await act(async () => a.resolve());
+    expect(useLibraryStore.getState().playlists.map(({ id }) => id)).toEqual([
+      "C",
+    ]);
+    expect(useUiStore.getState().activePlaylist?.id).toBe("C");
+    expect(
+      screen.getByRole("dialog", { name: "Delete Playlist?" }).textContent,
+    ).toContain("“C”");
   });
 });
