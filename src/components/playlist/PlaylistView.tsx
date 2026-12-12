@@ -4,7 +4,8 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useToastStore } from '../../stores/toastStore';
 import { notifyActionFailure, runActionWithFeedback } from '../../utils/actionFeedback';
-import { getPlaylistTracks, deletePlaylist, getPlaylists, addTracksToQueue, playTracks as playTracksAtomic } from '../../utils/tauri';
+import { getPlaylistEntries, deletePlaylist, getPlaylists, addTracksToQueue, playTracks as playTracksAtomic } from '../../utils/tauri';
+import type { PlaylistEntry } from '../../utils/tauri';
 import { formatTime } from '../../utils/formatTime';
 import type { Track } from '../../types';
 import SongTable from '../library/SongTable';
@@ -17,6 +18,8 @@ import CustomScrollbar from '../ui/CustomScrollbar';
 import './PlaylistView.css';
 
 type ArtworkLayerRole = 'current' | 'previous' | 'next';
+type PlaylistLoad = { playlistId: string; status: 'loading' | 'ready' | 'error'; entries: PlaylistEntry[] };
+const EMPTY_ENTRIES: PlaylistEntry[] = [];
 
 function ArtworkLayer({ track, role }: { track: Track, role: ArtworkLayerRole }) {
   const { artworkUrl } = useArtwork(track.id, `${track.album}||${track.album_artist}`);
@@ -120,42 +123,50 @@ function PlaylistArtwork({ tracks }: { tracks: Track[] }) {
 
 export default function PlaylistView() {
   const activePlaylist = useUiStore((s) => s.activePlaylist);
+  const playlistId = activePlaylist?.id;
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setActivePlaylist = useUiStore((s) => s.setActivePlaylist);
   const setPlaylists = useLibraryStore((s) => s.setPlaylists);
   const addToast = useToastStore((s) => s.addToast);
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ x: number, y: number } | null>(null);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [load, setLoad] = useState<PlaylistLoad | null>(null);
+  const [menuPos, setMenuPos] = useState<{ x: number, y: number, playlistId: string } | null>(null);
+  const [deletePlaylistId, setDeletePlaylistId] = useState<string | null>(null);
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
   const viewContentRef = useMemo(() => ({ current: scrollElement }), [scrollElement]);
 
   useEffect(() => {
-    let isMounted = true;
+    setMenuPos(null);
+    setDeletePlaylistId(null);
+    let isCurrent = true;
     
-    if (activePlaylist) {
-      setIsLoading(true);
-      getPlaylistTracks(activePlaylist.id)
-        .then(fetchedTracks => {
-          if (isMounted) {
-            setTracks(fetchedTracks);
-            setIsLoading(false);
+    if (playlistId) {
+      setLoad({ playlistId, status: 'loading', entries: [] });
+      getPlaylistEntries(playlistId)
+        .then(entries => {
+          if (isCurrent) {
+            setLoad({ playlistId, status: 'ready', entries });
           }
         })
         .catch(err => {
-          console.error("Failed to fetch playlist tracks:", err);
-          notifyActionFailure(err, "Couldn't load songs in this playlist.");
-          if (isMounted) {
-            setIsLoading(false);
+          if (isCurrent) {
+            console.error("Failed to fetch playlist tracks:", err);
+            notifyActionFailure(err, "Couldn't load songs in this playlist.");
+            setLoad({ playlistId, status: 'error', entries: [] });
           }
         });
     }
 
     return () => {
-      isMounted = false;
+      isCurrent = false;
     };
-  }, [activePlaylist]);
+  }, [playlistId]);
+
+  const currentLoad = activePlaylist && load?.playlistId === activePlaylist.id ? load : null;
+  const isLoading = !!activePlaylist && (!currentLoad || currentLoad.status === 'loading');
+  const entries = currentLoad?.status === 'ready' ? currentLoad.entries : EMPTY_ENTRIES;
+  const tracks = useMemo(() => entries.map(entry => entry.track), [entries]);
+  const entryIds = useMemo(() => entries.map(entry => entry.id), [entries]);
+  const canPlay = currentLoad?.status === 'ready' && tracks.length > 0;
 
   const handleDeletePlaylist = async () => {
     if (!activePlaylist) return;
@@ -167,9 +178,11 @@ export default function PlaylistView() {
       addToast(`Deleted playlist "${activePlaylist.name}"`, 'success');
       
       // Navigate away
-      setActivePlaylist(null);
-      setActiveSection('home');
-      setIsDeleteModalOpen(false);
+      if (useUiStore.getState().activePlaylist?.id === activePlaylist.id) {
+        setActivePlaylist(null);
+        setActiveSection('home');
+      }
+      setDeletePlaylistId(null);
     } catch (err) {
       console.error("Failed to delete playlist:", err);
       notifyActionFailure(err, "Couldn't delete the playlist.");
@@ -178,11 +191,11 @@ export default function PlaylistView() {
 
   const handleMenuClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setMenuPos({ x: e.clientX, y: e.clientY });
+    if (activePlaylist) setMenuPos({ x: e.clientX, y: e.clientY, playlistId: activePlaylist.id });
   };
 
   const handleAddToQueue = async () => {
-    if (tracks.length === 0) return;
+    if (!canPlay) return;
 
     try {
       await addTracksToQueue(tracks.map(({ id }) => id));
@@ -195,7 +208,7 @@ export default function PlaylistView() {
   };
 
   const playTracks = (shuffle = false) => runActionWithFeedback(async () => {
-    if (tracks.length === 0) return;
+    if (!canPlay) return;
     const startIndex = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
     await playTracksAtomic(
       tracks.map(({ id }) => id),
@@ -205,17 +218,17 @@ export default function PlaylistView() {
   }, { failureMessage: shuffle ? "Couldn't shuffle this playlist." : "Couldn't play this playlist." });
 
   const menuItems: ContextMenuItem[] = [
-    {
+    ...(canPlay ? [{
       label: 'Add to Queue',
       icon: <ListPlus size={14} />,
-      onClick: handleAddToQueue
-    },
+      onClick: handleAddToQueue,
+    }] : []),
     {
       label: 'Delete Playlist',
       icon: <Trash2 size={14} />,
       isDanger: true,
       onClick: () => {
-        setIsDeleteModalOpen(true);
+        setDeletePlaylistId(activePlaylist?.id ?? null);
         setMenuPos(null);
       }
     }
@@ -261,11 +274,11 @@ export default function PlaylistView() {
             </span>
           </div>
           <div className="playlist-actions">
-            <button className="btn btn-primary" onClick={() => playTracks()}>
+            <button className="btn btn-primary" disabled={!canPlay} onClick={() => playTracks()}>
               <Play size={20} fill="currentColor" className="play-icon-offset" />
               Play
             </button>
-            <button className="btn btn-ghost" onClick={() => playTracks(true)}>
+            <button className="btn btn-ghost" disabled={!canPlay} onClick={() => playTracks(true)}>
               <Shuffle size={20} />
               Shuffle
             </button>
@@ -279,8 +292,10 @@ export default function PlaylistView() {
             <div className="spinner animate-spin"></div>
             <p>Loading tracks...</p>
           </div>
+        ) : currentLoad?.status === 'error' ? (
+          <div className="empty-state"><p>Couldn't load songs in this playlist.</p></div>
         ) : tracks.length > 0 ? (
-          <SongTable tracks={tracks} scrollRef={viewContentRef} />
+          <SongTable tracks={tracks} entryIds={entryIds} scrollRef={viewContentRef} />
         ) : (
           <div className="empty-state">
             <Music size={48} opacity={0.2} style={{ margin: '0 auto var(--space-md)' }} />
@@ -291,7 +306,7 @@ export default function PlaylistView() {
         <CustomScrollbar scrollRef={viewContentRef} />
       </div>
 
-      {menuPos && (
+      {menuPos?.playlistId === activePlaylist.id && (
         <ContextMenu
           x={menuPos.x}
           y={menuPos.y}
@@ -300,13 +315,13 @@ export default function PlaylistView() {
         />
       )}
 
-      {isDeleteModalOpen && (
+      {deletePlaylistId === activePlaylist.id && (
         <ConfirmDialog
           title="Delete Playlist?"
           description={`Are you sure you want to delete “${activePlaylist.name}”? This action cannot be undone.`}
           confirmLabel="Delete"
           onConfirm={handleDeletePlaylist}
-          onCancel={() => setIsDeleteModalOpen(false)}
+          onCancel={() => setDeletePlaylistId(null)}
         />
       )}
     </div>
