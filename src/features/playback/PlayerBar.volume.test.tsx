@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setVolume } from "../../infrastructure/ipc/tauri";
 import PlayerBar from "./PlayerBar";
 import { usePlayerStore } from "./playerStore";
+import { expectVolumeCommit } from "./volumeCommitAssertions";
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
   setVolume: vi.fn(() => Promise.resolve()),
@@ -49,6 +50,11 @@ describe("PlayerBar volume drag interrupted by unmount", () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("commits the release value and holds the preview for 300 ms", () => {
+    const { getByRole } = render(<PlayerBar />);
+    expectVolumeCommit(getByRole("slider", { name: "Volume" }), true);
   });
 
   it("reverts once to the starting volume and schedules no preview reset after unmount", () => {
