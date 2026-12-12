@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setVolume } from "../../infrastructure/ipc/tauri";
 import MiniPlayer from "./MiniPlayer";
 import { usePlayerStore } from "./playerStore";
+import { expectVolumeCommit } from "./volumeCommitAssertions";
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -79,6 +80,14 @@ describe("MiniPlayer volume drag interrupted by unmount", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("commits the release value and clears the preview immediately", () => {
+    const { getByRole } = render(<MiniPlayer onExpand={() => {}} />);
+    expectVolumeCommit(
+      getByRole("slider", { name: "Mini player volume" }),
+      false,
+    );
   });
 
   it("reverts once to the starting volume and schedules no preview reset after unmount", () => {

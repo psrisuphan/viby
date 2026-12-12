@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useLayoutEffect, type KeyboardEvent as Rea
 import { Check, ChevronDown } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useDialogPortalOwner } from './AccessibleDialog';
+import { handleMenuNavigation } from './menuKeyboard';
 import './Dropdown.css';
 
 export interface DropdownOption {
@@ -45,8 +46,7 @@ export default function Dropdown({
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>(OFFSCREEN);
 
   const focusOption = (index: number) => {
-    const wrappedIndex = (index + options.length) % options.length;
-    optionRefs.current[wrappedIndex]?.focus();
+    optionRefs.current[index]?.focus();
   };
 
   const openAndFocus = (index: number) => {
@@ -133,23 +133,13 @@ export default function Dropdown({
     event: ReactKeyboardEvent<HTMLButtonElement>,
     index: number,
   ) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      focusOption(index + 1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      focusOption(index - 1);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      focusOption(0);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      focusOption(options.length - 1);
-    } else if (event.key === 'Escape') {
+    if (event.key === 'Escape') {
       event.preventDefault();
       setOpen(false);
       triggerRef.current?.focus();
+      return;
     }
+    handleMenuNavigation(event, index, options.length, focusOption);
   };
 
   return (

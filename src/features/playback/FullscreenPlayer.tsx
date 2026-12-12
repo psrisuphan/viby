@@ -46,7 +46,6 @@ import {
 	reorderQueue,
 	resumePlayback,
 	seekTo,
-	setVolume as setRustVolume,
 	toggleMutePlayback,
 	toggleShufflePlayback,
 } from "../../infrastructure/ipc/tauri";
@@ -57,17 +56,14 @@ import { isModalDialogOpen } from "../../shared/components/dialogManager";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
 import type { Track } from "../../shared/types";
-import { notifyActionFailure, runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
-import {
-	clearRestartableTimeout,
-	scheduleRestartableTimeout,
-} from "../../shared/utils/restartableTimeout";
 import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
+import { useVolumeInteraction } from "./useVolumeInteraction";
 import "./FullscreenPlayer.css";
 
 const BAR_COUNT = 68;
@@ -459,80 +455,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 	);
 	const qualityInfo = getPlaybackQualityInfo(sampleRate, bitsPerSample, audioPath);
 
-	// ── Volume ──
-	const [dragVolume, setDragVolume] = useState<number | null>(null);
-	const dragVolumeRef = useRef<number | null>(null);
-	const volumeRafRef = useRef<number | null>(null);
-	const volumePreviewTimerRef = useRef<ReturnType<typeof window.setTimeout> | null>(null);
-	const volumeUnmountingRef = useRef(false);
-	const volumeFailureShownRef = useRef(false);
-
-	const setVisualDragVolume = (vol: number) => {
-		dragVolumeRef.current = vol;
-		if (volumeRafRef.current !== null) return;
-		volumeRafRef.current = requestAnimationFrame(() => {
-			volumeRafRef.current = null;
-			setDragVolume(dragVolumeRef.current);
-		});
-	};
-
-	const persistVolume = (value: number, options?: { immediate?: boolean }) => {
-		void setRustVolume(value, options).catch((error) => {
-			if (volumeFailureShownRef.current) return;
-			volumeFailureShownRef.current = true;
-			notifyActionFailure(error, "Could not change volume.");
-			setTimeout(() => { volumeFailureShownRef.current = false; }, 1500);
-		});
-	};
-
-	const handleVolumeChange = (vol: number) => {
-		clearRestartableTimeout(volumePreviewTimerRef);
-		setVisualDragVolume(vol);
-		persistVolume(vol);
-	};
-
-	const handleVolumeCommit = (finalVolume: number) => {
-		clearRestartableTimeout(volumePreviewTimerRef);
-		setVisualDragVolume(finalVolume);
-		persistVolume(finalVolume, { immediate: true });
-		if (volumeRafRef.current !== null) {
-			cancelAnimationFrame(volumeRafRef.current);
-			volumeRafRef.current = null;
-		}
-		dragVolumeRef.current = null;
-		setDragVolume(null);
-	};
-
-	const handleVolumeCancel = (startingVolume: number) => {
-		clearRestartableTimeout(volumePreviewTimerRef);
-		if (volumeRafRef.current !== null) {
-			cancelAnimationFrame(volumeRafRef.current);
-			volumeRafRef.current = null;
-		}
-		dragVolumeRef.current = null;
-		setDragVolume(startingVolume);
-		persistVolume(startingVolume, { immediate: true });
-		// A drag interrupted by unmount still reverts above, but must not leave a preview timer behind.
-		if (volumeUnmountingRef.current) return;
-		scheduleRestartableTimeout(volumePreviewTimerRef, () => setDragVolume(null), 300);
-	};
-
-	// Layout cleanup runs before the slider's passive cancel, so the guard is set in time.
-	useLayoutEffect(() => {
-		volumeUnmountingRef.current = false;
-		return () => {
-			volumeUnmountingRef.current = true;
-		};
-	}, []);
-
-	useEffect(() => {
-		return () => {
-			if (volumeRafRef.current !== null) {
-				cancelAnimationFrame(volumeRafRef.current);
-			}
-			clearRestartableTimeout(volumePreviewTimerRef);
-		};
-	}, []);
+	const { displayVolume, sliderHandlers } = useVolumeInteraction(isMuted ? 0 : volume);
 
 	// ── Controls ──
 	const handlePlayPause = () => runActionWithFeedback(async () => {
@@ -644,7 +567,6 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 		.filter((id): id is string => id !== null);
 
 	// ── Derived display values ──
-	const displayVolume = dragVolume ?? (isMuted ? 0 : volume);
 	const volPct = displayVolume * 100;
 
 	return (
@@ -805,9 +727,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 							pageStep={0.1}
 							ariaLabel="Fullscreen volume"
 							ariaValueText={`${Math.round(displayVolume * 100)} percent`}
-							onValueChange={handleVolumeChange}
-							onValueCommit={handleVolumeCommit}
-							onValueCancel={handleVolumeCancel}
+							{...sliderHandlers}
 						>
 							<div className="fs-vol-bg">
 								<div className="fs-vol-fill" style={{ width: `${volPct}%` }} />

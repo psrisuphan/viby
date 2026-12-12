@@ -4,22 +4,19 @@ import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from
 import { getModifierLabel } from '../../app/lifecycle/shortcuts';
 import { useWindowActive } from '../../app/lifecycle/useWindowActive';
 import { useUiStore } from '../../app/state/uiStore';
-import { cycleRepeatPlayback, hideToBackground, nextTrack, pausePlayback, previousTrack, resumePlayback, seekTo, setVolume as setRustVolume, toggleMutePlayback, toggleShufflePlayback } from '../../infrastructure/ipc/tauri';
+import { cycleRepeatPlayback, hideToBackground, nextTrack, pausePlayback, previousTrack, resumePlayback, seekTo, toggleMutePlayback, toggleShufflePlayback } from '../../infrastructure/ipc/tauri';
 import AccessibleSlider from '../../shared/components/AccessibleSlider';
 import { useArtwork } from '../../shared/hooks/useArtwork';
 import { usePrefersReducedMotion } from '../../shared/hooks/usePrefersReducedMotion';
-import { notifyActionFailure, runActionWithFeedback } from '../../shared/utils/actionFeedback';
+import { runActionWithFeedback } from '../../shared/utils/actionFeedback';
 import { formatTime } from '../../shared/utils/formatTime';
 import { getPlatform } from '../../shared/utils/platform';
 import { getPlaybackQualityInfo } from '../../shared/utils/quality';
-import {
-  clearRestartableTimeout,
-  scheduleRestartableTimeout,
-} from '../../shared/utils/restartableTimeout';
 import { useSettingsStore } from '../settings/settingsStore';
 import { usePlaybackProgressStore } from './playbackProgressStore';
 import { usePlayerStore } from './playerStore';
 import QueuePanel from './QueuePanel';
+import { useVolumeInteraction } from './useVolumeInteraction';
 import './PlayerBar.css';
 import './MiniPlayer.css';
 
@@ -246,100 +243,71 @@ function MiniProgressRow({ isPlaying, windowActive, prefersReducedMotion, reduce
   );
 }
 
-function MiniVolumeBar({ volume, onChange, visible, onDragChange }: {
-  volume: number;
-  onChange: (v: number, commit?: boolean) => void;
-  visible: boolean;
-  onDragChange: (dragging: boolean) => void;
-}) {
-  const dragVolumeRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const volumePreviewTimerRef = useRef<ReturnType<typeof window.setTimeout> | null>(null);
-  const volumeUnmountingRef = useRef(false);
-  const [dragVolume, setDragVolume] = useState<number | null>(null);
-
-  const setVisualDragVolume = (nextVolume: number) => {
-    dragVolumeRef.current = nextVolume;
-    if (rafRef.current !== null) return;
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      setDragVolume(dragVolumeRef.current);
-    });
-  };
-
-  const handleVolumeChange = (nextVolume: number) => {
-    clearRestartableTimeout(volumePreviewTimerRef);
-    setVisualDragVolume(nextVolume);
-    onChange(nextVolume);
-  };
-
-  const handleVolumeCommit = (finalVolume: number) => {
-    clearRestartableTimeout(volumePreviewTimerRef);
-    onChange(finalVolume, true);
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    dragVolumeRef.current = null;
-    setDragVolume(null);
-  };
-
-  const handleVolumeCancel = (startingVolume: number) => {
-    clearRestartableTimeout(volumePreviewTimerRef);
-    onChange(startingVolume, true);
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    dragVolumeRef.current = null;
-    setDragVolume(startingVolume);
-    // A drag interrupted by unmount still reverts above, but must not leave a preview timer behind.
-    if (volumeUnmountingRef.current) return;
-    scheduleRestartableTimeout(volumePreviewTimerRef, () => setDragVolume(null), 300);
-  };
-
-  // Layout cleanup runs before the slider's passive cancel, so the guard is set in time.
-  useLayoutEffect(() => {
-    volumeUnmountingRef.current = false;
-    return () => {
-      volumeUnmountingRef.current = true;
-    };
+function MiniVolumeControl({ volume, isMuted }: { volume: number; isMuted: boolean }) {
+  const [volVisible, setVolVisible] = useState(false);
+  const [volDragging, setVolDragging] = useState(false);
+  const volHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (volHideTimer.current !== null) clearTimeout(volHideTimer.current);
   }, []);
+  const baseVolume = isMuted ? 0 : volume;
+  const { displayVolume, persistVolume, sliderHandlers, onInteractionChange } =
+    useVolumeInteraction(baseVolume);
 
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-      }
-      clearRestartableTimeout(volumePreviewTimerRef);
-    };
-  }, []);
-
-  const displayVolume = dragVolume ?? volume;
+  const showVol = () => {
+    if (volHideTimer.current) clearTimeout(volHideTimer.current);
+    setVolVisible(true);
+  };
+  const hideVol = () => {
+    if (volDragging) return;
+    if (volHideTimer.current !== null) clearTimeout(volHideTimer.current);
+    volHideTimer.current = setTimeout(() => setVolVisible(false), 300);
+  };
 
   return (
-    <AccessibleSlider
-      className={`mini-vol-bar${visible ? ' mini-vol-bar--visible' : ''}`}
-      value={displayVolume}
-      min={0}
-      max={1}
-      step={0.01}
-      pageStep={0.1}
-      ariaLabel="Mini player volume"
-      ariaValueText={`${Math.round(displayVolume * 100)} percent`}
-      onValueChange={handleVolumeChange}
-      onValueCommit={handleVolumeCommit}
-      onValueCancel={handleVolumeCancel}
-      onInteractionChange={onDragChange}
-    >
-      <div className="mini-vol-track">
-        <div className="mini-vol-fill" style={{ width: `${displayVolume * 100}%` }} />
-        <div className="mini-vol-thumb" style={{ left: `${displayVolume * 100}%` }} />
-      </div>
-      <div className={`volume-tooltip${visible ? ' visible' : ''}`}>
-        {Math.round(displayVolume * 100)}%
-      </div>
-    </AccessibleSlider>
+    <div className="mini-vol-area" onMouseEnter={showVol} onMouseLeave={hideVol}>
+      <button
+        className="mini-icon-btn"
+        onClick={() => {
+          void runActionWithFeedback(() => toggleMutePlayback(), {
+            failureMessage: 'Could not change volume.',
+          });
+        }}
+        onWheel={(e) => {
+          e.preventDefault();
+          const latestVolume = usePlayerStore.getState().volume;
+          const newVol = Math.max(0, Math.min(1, latestVolume + (e.deltaY < 0 ? 0.05 : -0.05)));
+          persistVolume(newVol, { immediate: true });
+        }}
+        title={`Volume: ${Math.round(baseVolume * 100)}%`}
+      >
+        {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+      </button>
+      <AccessibleSlider
+        className={`mini-vol-bar${volVisible ? ' mini-vol-bar--visible' : ''}`}
+        value={displayVolume}
+        min={0}
+        max={1}
+        step={0.01}
+        pageStep={0.1}
+        ariaLabel="Mini player volume"
+        ariaValueText={`${Math.round(displayVolume * 100)} percent`}
+        {...sliderHandlers}
+        onInteractionChange={(dragging) => {
+          onInteractionChange(dragging);
+          setVolDragging(dragging);
+          if (!dragging) hideVol();
+        }}
+      >
+        <div className="mini-vol-track">
+          <div className="mini-vol-fill" style={{ width: `${displayVolume * 100}%` }} />
+          <div className="mini-vol-thumb" style={{ left: `${displayVolume * 100}%` }} />
+        </div>
+        <div className={`volume-tooltip${volVisible ? ' visible' : ''}`}>
+          {Math.round(displayVolume * 100)}%
+        </div>
+      </AccessibleSlider>
+    </div>
   );
 }
 
@@ -369,11 +337,7 @@ export default function MiniPlayer({ onExpand }: Props) {
   const setMiniPlayerAlwaysOnTop = useSettingsStore(s => s.setMiniPlayerAlwaysOnTop);
   const { artworkUrl } = useArtwork(currentTrack?.id ?? null, { size: 768 });
 
-  const [volVisible, setVolVisible] = useState(false);
-  const [volDragging, setVolDragging] = useState(false);
-  const volumeFailureShownRef = useRef(false);
   const [artistScrollPx, setArtistScrollPx] = useState(0);
-  const volHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const artistLineRef = useRef<HTMLDivElement>(null);
 
   const artistLine = currentTrack
@@ -397,23 +361,6 @@ export default function MiniPlayer({ onExpand }: Props) {
     observer.observe(line);
     return () => observer.disconnect();
   }, [artistLine]);
-
-  const showVol = () => {
-    if (volHideTimer.current) clearTimeout(volHideTimer.current);
-    setVolVisible(true);
-  };
-  const hideVol = () => {
-    if (volDragging) return;
-    volHideTimer.current = setTimeout(() => setVolVisible(false), 300);
-  };
-  const persistVolume = (value: number, options?: { immediate?: boolean }) => {
-    void setRustVolume(value, options).catch((error) => {
-      if (volumeFailureShownRef.current) return;
-      volumeFailureShownRef.current = true;
-      notifyActionFailure(error, 'Could not change volume.');
-      setTimeout(() => { volumeFailureShownRef.current = false; }, 1500);
-    });
-  };
 
   const handleClose = () => runActionWithFeedback(async () => {
     if (closeToTray) await hideToBackground();
@@ -502,35 +449,7 @@ export default function MiniPlayer({ onExpand }: Props) {
       {/* ── Controls row ── */}
       <div className="mini-controls-row" data-tauri-no-drag>
         <div className="mini-controls-left">
-          <div className="mini-vol-area" onMouseEnter={showVol} onMouseLeave={hideVol}>
-            <button
-              className="mini-icon-btn"
-              onClick={() => {
-                void runActionWithFeedback(() => toggleMutePlayback(), {
-                  failureMessage: 'Could not change volume.',
-                });
-              }}
-              onWheel={(e) => {
-                e.preventDefault();
-                const latestVolume = usePlayerStore.getState().volume;
-                const newVol = Math.max(0, Math.min(1, latestVolume + (e.deltaY < 0 ? 0.05 : -0.05)));
-                persistVolume(newVol, { immediate: true });
-              }}
-              title={`Volume: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
-            >
-              {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-            </button>
-            <MiniVolumeBar
-              volume={isMuted ? 0 : volume}
-              onChange={(v, commit = false) => persistVolume(v, commit ? { immediate: true } : undefined)}
-              visible={volVisible}
-              onDragChange={(dragging) => {
-                if (dragging) volumeFailureShownRef.current = false;
-                setVolDragging(dragging);
-                if (!dragging) hideVol();
-              }}
-            />
-          </div>
+          <MiniVolumeControl volume={volume} isMuted={isMuted} />
         </div>
 
         <div className="mini-controls-center">

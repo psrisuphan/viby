@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { calculateEqResponseBackend } from '../../infrastructure/ipc/tauri';
 import { type PeqBand } from '../settings/settingsStore';
+import { interpolateEqCurveDb } from './curveMath';
 import './EqGraph.css';
 
 // ── Graph constants ────────────────────────────────────────────────────────
@@ -50,30 +51,6 @@ export function getTargetColor(name: string): { color: string; glowClass: string
     return { color: 'hsl(340, 75%, 55%)', glowClass: 'tg-glow-rose' };
   }
   return { color: 'hsl(145, 60%, 50%)', glowClass: 'tg-glow-green' };
-}
-
-function interpolateDb(points: [number, number][], freq: number): number {
-  if (points.length === 0) return 0;
-  if (freq <= points[0][0]) return points[0][1];
-  if (freq >= points[points.length - 1][0]) return points[points.length - 1][1];
-
-  let low = 0;
-  let high = points.length - 1;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (points[mid][0] === freq) return points[mid][1];
-    if (points[mid][0] < freq) {
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-
-  const p0 = points[low - 1];
-  const p1 = points[low];
-  if (!p0 || !p1) return 0;
-  const t = (freq - p0[0]) / (p1[0] - p0[0]);
-  return p0[1] + t * (p1[1] - p0[1]);
 }
 
 // ── Props ──────────────────────────────────────────────────────────────────
@@ -184,7 +161,7 @@ function draw(canvas: HTMLCanvasElement, props: EqGraphProps, responseDb: number
     let measurementDb = 0;
     if (props.mode === 'parametric' && props.measurementCurves) {
       props.measurementCurves.forEach(curve => {
-        measurementDb += interpolateDb(curve.points, f);
+        measurementDb += interpolateEqCurveDb(curve.points, f);
       });
     }
     const eqDb = responseDb[i] ?? 0;
@@ -245,7 +222,7 @@ function draw(canvas: HTMLCanvasElement, props: EqGraphProps, responseDb: number
     let measurementDb = 0;
     if (props.mode === 'parametric' && props.measurementCurves) {
       props.measurementCurves.forEach(curve => {
-        measurementDb += interpolateDb(curve.points, freq);
+        measurementDb += interpolateEqCurveDb(curve.points, freq);
       });
     }
     const eqDb = responseAt(responseDb, freq);
@@ -286,7 +263,7 @@ function draw(canvas: HTMLCanvasElement, props: EqGraphProps, responseDb: number
       ctx.beginPath();
       for (let i = 0; i < N; i++) {
         const f = Math.pow(10, LOG_LO + (i / (N - 1)) * (LOG_HI - LOG_LO));
-        const db = interpolateDb(curve.points, f);
+        const db = interpolateEqCurveDb(curve.points, f);
         const x = fToX(f, plotW);
         const y = dbToY(db, plotH);
         if (i === 0) ctx.moveTo(x, y);
@@ -307,7 +284,7 @@ function draw(canvas: HTMLCanvasElement, props: EqGraphProps, responseDb: number
       ctx.beginPath();
       for (let i = 0; i < N; i++) {
         const f = Math.pow(10, LOG_LO + (i / (N - 1)) * (LOG_HI - LOG_LO));
-        const db = interpolateDb(curve.points, f);
+        const db = interpolateEqCurveDb(curve.points, f);
         const x = fToX(f, plotW);
         const y = dbToY(db, plotH);
         if (i === 0) ctx.moveTo(x, y);

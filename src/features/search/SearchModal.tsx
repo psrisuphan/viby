@@ -23,6 +23,10 @@ import {
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import ContextMenu, { type ContextMenuItem } from "../../shared/components/ContextMenu";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
+import {
+  getKeyboardContextMenuAnchor,
+  type ContextMenuAnchor,
+} from "../../shared/components/menuKeyboard";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Album, Artist, SearchResults, Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
@@ -33,13 +37,9 @@ import TrackMetadataModal from "../library/TrackMetadataModal";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import "./SearchModal.css";
 
-function isContextMenuShortcut(event: React.KeyboardEvent<HTMLElement>) {
-  return (
-    event.key === "ContextMenu" ||
-    event.key === "Apps" ||
-    (event.key === "F10" && event.shiftKey)
-  );
-}
+type SearchMenuTarget =
+  | { type: "track"; item: Track }
+  | { type: "album"; item: Album };
 
 function SearchTrackItem({
   track,
@@ -200,32 +200,25 @@ export default function SearchModal() {
   const [results, setResults] = useState<SearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
 
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    type: "track" | "album";
-    item: any;
-    returnFocusTo: HTMLElement;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    (ContextMenuAnchor & SearchMenuTarget) | null
+  >(null);
   const [selectedTrackForPlaylist, setSelectedTrackForPlaylist] =
     useState<Track | null>(null);
   const [metadataTrack, setMetadataTrack] = useState<Track | null>(null);
   const [infoAlbum, setInfoAlbum] = useState<Album | null>(null);
 
-  const openTrackContextMenu = (
-    track: Track,
-    returnFocusTo: HTMLElement,
-    x: number,
-    y: number,
+  const openContextMenu = (target: SearchMenuTarget, anchor: ContextMenuAnchor) => {
+    anchor.returnFocusTo.focus({ preventScroll: true });
+    setContextMenu({ ...target, ...anchor });
+  };
+
+  const handleContextMenuKeyDown = (
+    event: React.KeyboardEvent<HTMLElement>,
+    target: SearchMenuTarget,
   ) => {
-    returnFocusTo.focus({ preventScroll: true });
-    setContextMenu({
-      x,
-      y,
-      type: "track",
-      item: track,
-      returnFocusTo,
-    });
+    const anchor = getKeyboardContextMenuAnchor(event);
+    if (anchor) openContextMenu(target, anchor);
   };
 
   const handleTrackContextMenu = (e: React.MouseEvent, track: Track) => {
@@ -233,68 +226,20 @@ export default function SearchModal() {
     const trackPlayButton = e.currentTarget.querySelector<HTMLButtonElement>(
       ".search-item-play",
     );
-    openTrackContextMenu(
-      track,
-      trackPlayButton ?? (e.currentTarget as HTMLElement),
-      e.clientX,
-      e.clientY,
-    );
-  };
-
-  const handleTrackContextMenuKeyDown = (
-    e: React.KeyboardEvent<HTMLElement>,
-    track: Track,
-  ) => {
-    if (!isContextMenuShortcut(e)) return;
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    openTrackContextMenu(
-      track,
-      e.currentTarget,
-      rect.left,
-      rect.bottom,
-    );
-  };
-
-  const openAlbumContextMenu = (
-    album: Album,
-    returnFocusTo: HTMLElement,
-    x: number,
-    y: number,
-  ) => {
-    returnFocusTo.focus({ preventScroll: true });
-    setContextMenu({
-      x,
-      y,
-      type: "album",
-      item: album,
-      returnFocusTo,
+    openContextMenu({ type: "track", item: track }, {
+      returnFocusTo: trackPlayButton ?? (e.currentTarget as HTMLElement),
+      x: e.clientX,
+      y: e.clientY,
     });
   };
 
   const handleAlbumContextMenu = (e: React.MouseEvent, album: Album) => {
     e.preventDefault();
-    openAlbumContextMenu(
-      album,
-      e.currentTarget as HTMLElement,
-      e.clientX,
-      e.clientY,
-    );
-  };
-
-  const handleAlbumContextMenuKeyDown = (
-    e: React.KeyboardEvent<HTMLElement>,
-    album: Album,
-  ) => {
-    if (!isContextMenuShortcut(e)) return;
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    openAlbumContextMenu(
-      album,
-      e.currentTarget,
-      rect.left,
-      rect.bottom,
-    );
+    openContextMenu({ type: "album", item: album }, {
+      returnFocusTo: e.currentTarget as HTMLElement,
+      x: e.clientX,
+      y: e.clientY,
+    });
   };
 
   const getTrackContextMenuItems = (track: Track): ContextMenuItem[] => [
@@ -536,7 +481,9 @@ export default function SearchModal() {
                         track={track}
                         onPlay={handlePlaySong}
                         onContextMenu={handleTrackContextMenu}
-                        onContextMenuKeyDown={handleTrackContextMenuKeyDown}
+                        onContextMenuKeyDown={(event, track) =>
+                          handleContextMenuKeyDown(event, { type: "track", item: track })
+                        }
                       />
                     ))}
                   </div>
@@ -553,7 +500,9 @@ export default function SearchModal() {
                         album={album}
                         onClick={() => handleAlbumClick(album)}
                         onContextMenu={handleAlbumContextMenu}
-                        onContextMenuKeyDown={handleAlbumContextMenuKeyDown}
+                        onContextMenuKeyDown={(event, album) =>
+                          handleContextMenuKeyDown(event, { type: "album", item: album })
+                        }
                       />
                     ))}
                   </div>

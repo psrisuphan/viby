@@ -34,6 +34,7 @@ import {
   useSettingsStore,
 } from "../settings/settingsStore";
 import { parseAutoEqFilters } from "./autoeq";
+import { normalizeEqCurveAt1k } from "./curveMath";
 import EqGainSlider from "./EqGainSlider";
 import EqGraph, { getTargetColor } from "./EqGraph";
 import EqHorizontalGainSlider from "./EqHorizontalGainSlider";
@@ -71,30 +72,6 @@ const AUTO_EQ_SMOOTH_OPTIONS = [
   { value: "oe", label: "OE" },
   { value: "none", label: "None" },
 ];
-
-function interpolateDb(points: [number, number][], freq: number): number {
-  if (points.length === 0) return 0;
-  if (freq <= points[0][0]) return points[0][1];
-  if (freq >= points[points.length - 1][0]) return points[points.length - 1][1];
-
-  let low = 0;
-  let high = points.length - 1;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (points[mid][0] === freq) return points[mid][1];
-    if (points[mid][0] < freq) {
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-
-  const p0 = points[low - 1];
-  const p1 = points[low];
-  if (!p0 || !p1) return 0;
-  const t = (freq - p0[0]) / (p1[0] - p0[0]);
-  return p0[1] + t * (p1[1] - p0[1]);
-}
 
 interface EqualizerTabProps {
   isExpanded?: boolean;
@@ -155,14 +132,10 @@ export default function EqualizerTab({
   const loadHeadphoneMeasurements = () => {
     getHeadphoneMeasurements()
       .then((res) => {
-        const normalized = res.map((c) => {
-          const sortedPoints = [...c.points].sort((a, b) => a[0] - b[0]);
-          const offset = interpolateDb(sortedPoints, 1000);
-          const points = sortedPoints.map(
-            ([f, db]) => [f, db - offset] as [number, number],
-          );
-          return { name: c.name, points };
-        });
+        const normalized = res.map((c) => ({
+          name: c.name,
+          points: normalizeEqCurveAt1k(c.points),
+        }));
         setMeasurements(normalized);
       })
       .catch((err) =>
@@ -174,14 +147,10 @@ export default function EqualizerTab({
     // 1. Load built-in Reference Targets
     getTargetCurves()
       .then((res) => {
-        const normalized = res.map((c) => {
-          const sortedPoints = [...c.points].sort((a, b) => a[0] - b[0]);
-          const offset = interpolateDb(sortedPoints, 1000);
-          const points = sortedPoints.map(
-            ([f, db]) => [f, db - offset] as [number, number],
-          );
-          return { name: c.name, points };
-        });
+        const normalized = res.map((c) => ({
+          name: c.name,
+          points: normalizeEqCurveAt1k(c.points),
+        }));
         setTargets(normalized);
       })
       .catch((err) => console.error("Failed to load target curves:", err));
@@ -207,11 +176,7 @@ export default function EqualizerTab({
       const newCurve = await importHeadphoneMeasurement();
       if (!newCurve) return;
 
-      const sortedPoints = [...newCurve.points].sort((a, b) => a[0] - b[0]);
-      const offset = interpolateDb(sortedPoints, 1000);
-      const points = sortedPoints.map(
-        ([f, db]) => [f, db - offset] as [number, number],
-      );
+      const points = normalizeEqCurveAt1k(newCurve.points);
 
       const curveWithPoints: TargetCurve = {
         name: newCurve.name,
@@ -266,11 +231,7 @@ export default function EqualizerTab({
       const newCurve = await importTargetCurve();
       if (!newCurve) return;
 
-      const sortedPoints = [...newCurve.points].sort((a, b) => a[0] - b[0]);
-      const offset = interpolateDb(sortedPoints, 1000);
-      const points = sortedPoints.map(
-        ([f, db]) => [f, db - offset] as [number, number],
-      );
+      const points = normalizeEqCurveAt1k(newCurve.points);
 
       const curveWithPoints: TargetCurve = {
         name: newCurve.name,

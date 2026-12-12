@@ -12,7 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
 import {
@@ -25,7 +25,6 @@ import {
   previousTrack,
   resumePlayback,
   seekTo,
-  setVolume as setRustVolume,
   showTheaterMode,
   toggleMutePlayback,
   toggleShufflePlayback,
@@ -35,21 +34,15 @@ import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Track, TrackEqOverride } from "../../shared/types";
-import {
-  notifyActionFailure,
-  runActionWithFeedback,
-} from "../../shared/utils/actionFeedback";
+import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
-import {
-  clearRestartableTimeout,
-  scheduleRestartableTimeout,
-} from "../../shared/utils/restartableTimeout";
 import TrackGraphicEqModal from "../equalizer/TrackGraphicEqModal";
 import { useLibraryStore } from "../library/libraryStore";
 import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
+import { useVolumeInteraction } from "./useVolumeInteraction";
 import "./PlayerBar.css";
 
 function PlayerProgressBar({
@@ -191,20 +184,14 @@ export default function PlayerBar({
 
   const [isVolumeDragging, setIsVolumeDragging] = useState(false);
   const [isVolumeHovered, setIsVolumeHovered] = useState(false);
+  const { displayVolume, sliderHandlers, onInteractionChange } =
+    useVolumeInteraction(isMuted ? 0 : volume, { keepCommitPreview: true });
   const [isTrackEqOpen, setIsTrackEqOpen] = useState(false);
   const [trackEqOverride, setTrackEqOverride] =
     useState<TrackEqOverride | null>(null);
   const [trackEqAnchorRect, setTrackEqAnchorRect] = useState<DOMRect | null>(
     null,
   );
-  const [dragVolume, setDragVolume] = useState<number | null>(null);
-  const dragVolumeRef = useRef<number | null>(null);
-  const volumePreviewTimerRef = useRef<ReturnType<
-    typeof window.setTimeout
-  > | null>(null);
-  const volumeUnmountingRef = useRef(false);
-  const volumeFailureShownRef = useRef(false);
-  const volumeRafRef = useRef<number | null>(null);
 
   const currentTrackRef = useRef<string | undefined>(currentTrack?.id);
   const { artworkUrl } = useArtwork(currentTrack?.id || null, { size: 128 });
@@ -292,83 +279,6 @@ export default function PlayerBar({
     }
   };
 
-  const setVisualDragVolume = (newVol: number) => {
-    dragVolumeRef.current = newVol;
-    if (volumeRafRef.current !== null) return;
-    volumeRafRef.current = requestAnimationFrame(() => {
-      volumeRafRef.current = null;
-      setDragVolume(dragVolumeRef.current);
-    });
-  };
-
-  const persistVolume = (value: number, options?: { immediate?: boolean }) => {
-    void setRustVolume(value, options).catch((error) => {
-      if (volumeFailureShownRef.current) return;
-      volumeFailureShownRef.current = true;
-      notifyActionFailure(error, "Could not change volume.");
-      setTimeout(() => {
-        volumeFailureShownRef.current = false;
-      }, 1500);
-    });
-  };
-
-  const handleVolumeChange = (newVol: number) => {
-    clearRestartableTimeout(volumePreviewTimerRef);
-    setVisualDragVolume(newVol);
-    persistVolume(newVol);
-  };
-
-  const handleVolumeCommit = (finalVolume: number) => {
-    clearRestartableTimeout(volumePreviewTimerRef);
-    dragVolumeRef.current = finalVolume;
-    setDragVolume(finalVolume);
-    persistVolume(finalVolume, { immediate: true });
-    scheduleRestartableTimeout(
-      volumePreviewTimerRef,
-      () => {
-        dragVolumeRef.current = null;
-        setDragVolume(null);
-      },
-      300,
-    );
-  };
-
-  const handleVolumeCancel = (startingVolume: number) => {
-    clearRestartableTimeout(volumePreviewTimerRef);
-    if (volumeRafRef.current !== null) {
-      cancelAnimationFrame(volumeRafRef.current);
-      volumeRafRef.current = null;
-    }
-    dragVolumeRef.current = null;
-    setDragVolume(startingVolume);
-    persistVolume(startingVolume, { immediate: true });
-    // A drag interrupted by unmount still reverts above, but must not leave a preview timer behind.
-    if (volumeUnmountingRef.current) return;
-    scheduleRestartableTimeout(
-      volumePreviewTimerRef,
-      () => setDragVolume(null),
-      300,
-    );
-  };
-
-  // Layout cleanup runs before the slider's passive cancel, so the guard is set in time.
-  useLayoutEffect(() => {
-    volumeUnmountingRef.current = false;
-    return () => {
-      volumeUnmountingRef.current = true;
-    };
-  }, []);
-
-  // Cleanup event listeners on unmount
-  useEffect(() => {
-    return () => {
-      if (volumeRafRef.current !== null) {
-        cancelAnimationFrame(volumeRafRef.current);
-      }
-      clearRestartableTimeout(volumePreviewTimerRef);
-    };
-  }, []);
-
   const handleMuteToggle = () =>
     runActionWithFeedback(() => toggleMutePlayback(), {
       failureMessage: "Could not change volume.",
@@ -384,7 +294,6 @@ export default function PlayerBar({
       failureMessage: "Could not change repeat mode.",
     });
 
-  const displayVolume = dragVolume ?? (isMuted ? 0 : volume);
   const volumePercent = displayVolume * 100;
 
   return (
@@ -573,12 +482,10 @@ export default function PlayerBar({
                 pageStep={0.1}
                 ariaLabel="Volume"
                 ariaValueText={`${Math.round(volumePercent)} percent`}
-                onValueChange={handleVolumeChange}
-                onValueCommit={handleVolumeCommit}
-                onValueCancel={handleVolumeCancel}
+                {...sliderHandlers}
                 onInteractionChange={(dragging) => {
                   setIsVolumeDragging(dragging);
-                  if (dragging) volumeFailureShownRef.current = false;
+                  onInteractionChange(dragging);
                 }}
                 onFocus={() => setIsVolumeHovered(true)}
                 onBlur={() => setIsVolumeHovered(false)}

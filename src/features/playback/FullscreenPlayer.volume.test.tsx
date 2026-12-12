@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setVolume } from "../../infrastructure/ipc/tauri";
 import FullscreenPlayer from "./FullscreenPlayer";
 import { usePlayerStore } from "./playerStore";
+import { expectVolumeCommit } from "./volumeCommitAssertions";
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
   setVolume: vi.fn(() => Promise.resolve()),
@@ -67,6 +68,14 @@ describe("FullscreenPlayer volume drag interrupted by unmount", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("commits the release value and clears the preview immediately", () => {
+    const { getByRole } = render(<FullscreenPlayer onExit={() => {}} />);
+    expectVolumeCommit(
+      getByRole("slider", { name: "Fullscreen volume" }),
+      false,
+    );
   });
 
   it("reverts once to the starting volume and schedules no preview reset after unmount", () => {

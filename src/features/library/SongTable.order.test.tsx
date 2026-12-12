@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../shared/types";
 
@@ -174,5 +180,45 @@ describe("SongTable row selection", () => {
     ).toBe(false);
     fireEvent.click(zebra);
     expect(zebra.checked).toBe(false);
+  });
+});
+
+describe("SongTable context menu", () => {
+  it("anchors the keyboard menu to the row without taking shortcuts from child controls", async () => {
+    render(<SongTable tracks={[makeTrack("a", "Apple")]} hideArtwork />);
+    const row = screen.getByRole("listitem");
+    const checkbox = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: "Select Apple",
+    });
+
+    checkbox.focus();
+    expect(fireEvent.keyDown(checkbox, { key: "ContextMenu" })).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    row.focus();
+    expect(fireEvent.keyDown(row, { key: "F10" })).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    const bounds = vi
+      .spyOn(row, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(24, 32, 100, 20));
+    try {
+      expect(fireEvent.keyDown(row, { key: "F10", shiftKey: true })).toBe(
+        false,
+      );
+      const menu = screen.getByRole("menu", { name: "Song actions" });
+      expect(menu.style.left).toBe("24px");
+      expect(menu.style.top).toBe("52px");
+
+      const firstItem = screen.getAllByRole("menuitem")[0];
+      expect(document.activeElement).toBe(firstItem);
+      fireEvent.keyDown(firstItem, { key: "Escape" });
+
+      expect(screen.queryByRole("menu")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(checkbox.checked).toBe(false);
+    } finally {
+      bounds.mockRestore();
+    }
   });
 });
