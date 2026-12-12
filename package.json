@@ -14,7 +14,7 @@
     "check:rust-format": "bash scripts/check-rust-format.sh",
     "check:rust-lints": "node scripts/check-clippy-baseline.mjs",
     "format": "biome check --write .",
-    "test:components": "vitest run src/components",
+    "test:components": "vitest run src/features src/shared/components src/app/layout",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",

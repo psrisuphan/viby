@@ -47,7 +47,7 @@ describe("CI plan selection", () => {
   it("runs frontend only for frontend assets", () => {
     assert.deepEqual(
       plan("pull_request", { action: "opened" }, [
-        "src/App.tsx",
+        "src/app/App.tsx",
         "index.html",
         "public/icon.svg",
       ]),
@@ -62,7 +62,7 @@ describe("CI plan selection", () => {
   it("runs frontend and Rust for Rust sources, bindings, and scripts", () => {
     for (const file of [
       "src-tauri/src/main.rs",
-      "src/bindings.ts",
+      "src/generated/bindings.ts",
       "scripts/ci-plan.mjs",
     ]) {
       assert.deepEqual(plan("pull_request", { action: "opened" }, [file]), {
@@ -97,7 +97,7 @@ describe("CI plan selection", () => {
       pull_request: { labels: [{ name: "ReLeAsE-BuNdLe" }] },
     };
     assert.deepEqual(
-      plan("pull_request", event, ["src/App.tsx"]),
+      plan("pull_request", event, ["src/app/App.tsx"]),
       skippedPlan(),
     );
   });

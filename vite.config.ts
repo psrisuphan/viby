@@ -21,16 +21,16 @@ export default defineConfig({
     ? {
         alias: {
           "@tauri-apps/api/core": fileURLToPath(
-            new URL("./src/browser-shims/core.ts", import.meta.url),
+            new URL("./src/infrastructure/ipc/browser-shims/core.ts", import.meta.url),
           ),
           "@tauri-apps/api/event": fileURLToPath(
-            new URL("./src/browser-shims/event.ts", import.meta.url),
+            new URL("./src/infrastructure/ipc/browser-shims/event.ts", import.meta.url),
           ),
           "@tauri-apps/api/window": fileURLToPath(
-            new URL("./src/browser-shims/window.ts", import.meta.url),
+            new URL("./src/infrastructure/ipc/browser-shims/window.ts", import.meta.url),
           ),
           "@tauri-apps/api/app": fileURLToPath(
-            new URL("./src/browser-shims/app.ts", import.meta.url),
+            new URL("./src/infrastructure/ipc/browser-shims/app.ts", import.meta.url),
           ),
         },
       }

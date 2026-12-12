@@ -1,0 +1,893 @@
+import { getName, getVersion } from "@tauri-apps/api/app";
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  Cpu,
+  Database,
+  FlaskConical,
+  HardDrive,
+  Image,
+  Info,
+  Keyboard,
+  MessageSquare,
+  Palette,
+  Settings,
+  Sliders,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { getModifierLabel } from "../../app/lifecycle/shortcuts";
+import {
+  clearBackendArtworkCache,
+  clearPlayHistory,
+  setVolume as setRustVolume,
+} from "../../infrastructure/ipc/tauri";
+import AccessibleDialog from "../../shared/components/AccessibleDialog";
+import ConfirmDialog from "../../shared/components/ConfirmDialog";
+import CustomScrollbar from "../../shared/components/CustomScrollbar";
+import Logo from "../../shared/components/Logo";
+import {
+  clearArtworkCache,
+  getArtworkCacheSize,
+} from "../../shared/hooks/useArtwork";
+import { useToastStore } from "../../shared/state/toastStore";
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
+import { getPlatform } from "../../shared/utils/platform";
+import EqualizerTab from "../equalizer/EqualizerTab";
+import PeqPresetControls from "../equalizer/PeqPresetControls";
+import { usePlayerStore } from "../playback/playerStore";
+import { useSettingsStore } from "./settingsStore";
+import ThemePicker from "./ThemePicker";
+import "./SettingsModal.css";
+
+export type SettingsTab =
+  | "general"
+  | "appearance"
+  | "equalizer"
+  | "storage"
+  | "shortcuts"
+  | "advanced"
+  | "about";
+
+interface NavItem {
+  id: SettingsTab;
+  label: string;
+  icon: React.ReactNode;
+}
+
+const isLinux = getPlatform() === "linux";
+
+const NAV_ITEMS: NavItem[] = [
+  { id: "general", label: "General", icon: <Settings size={16} /> },
+  { id: "appearance", label: "Appearance", icon: <Palette size={16} /> },
+  { id: "equalizer", label: "Equalizer", icon: <Sliders size={16} /> },
+  { id: "storage", label: "Storage", icon: <HardDrive size={16} /> },
+  { id: "shortcuts", label: "Shortcuts", icon: <Keyboard size={16} /> },
+  { id: "advanced", label: "Advanced", icon: <Cpu size={16} /> },
+  { id: "about", label: "About", icon: <CircleHelp size={16} /> },
+];
+
+interface Props {
+  isOpen: boolean;
+  onClose: () => void;
+  initialTab?: SettingsTab;
+  initialPeqExpanded?: boolean;
+}
+
+interface SettingsSwitchProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}
+
+function SettingsSwitch({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: SettingsSwitchProps) {
+  return (
+    <label className="settings-switch">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        aria-label={label}
+      />
+      <span className="settings-switch-track">
+        <span className="settings-switch-thumb" />
+      </span>
+    </label>
+  );
+}
+
+export default function SettingsModal({
+  isOpen,
+  onClose,
+  initialTab = "general",
+  initialPeqExpanded = false,
+}: Props) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const [artworkCacheSize, setArtworkCacheSize] = useState(0);
+  const [clearedHistory, setClearedHistory] = useState(false);
+  const [clearedArtwork, setClearedArtwork] = useState(false);
+  const [pendingStorageClear, setPendingStorageClear] = useState<
+    "history" | "all" | null
+  >(null);
+  const [isPeqExpanded, setIsPeqExpanded] = useState(false);
+  const skipNextPeqResetRef = useRef(false);
+  const addToast = useToastStore((s) => s.addToast);
+  const eqMode = useSettingsStore((s) => s.eqMode);
+  const settingsBodyRef = useRef<HTMLDivElement>(null);
+  const isPeq = eqMode === "parametric";
+
+  const refreshStats = useCallback(() => {
+    setArtworkCacheSize(getArtworkCacheSize());
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      refreshStats();
+      setClearedHistory(false);
+      setClearedArtwork(false);
+      skipNextPeqResetRef.current = true;
+      setActiveTab(initialTab);
+      setIsPeqExpanded(initialPeqExpanded);
+    }
+  }, [initialPeqExpanded, initialTab, isOpen, refreshStats]);
+
+  useEffect(() => {
+    if (skipNextPeqResetRef.current) {
+      skipNextPeqResetRef.current = false;
+      return;
+    }
+    setIsPeqExpanded(false);
+  }, [activeTab]);
+
+  if (!isOpen) return null;
+
+  const performClearHistory = async () => {
+    try {
+      await clearPlayHistory();
+      setClearedHistory(true);
+      addToast("Play history cleared", "success");
+    } catch (error) {
+      notifyActionFailure(error, "Couldn't clear play history.");
+    }
+  };
+
+  const handleClearArtwork = async () => {
+    try {
+      clearArtworkCache();
+      await clearBackendArtworkCache();
+      setArtworkCacheSize(0);
+      setClearedArtwork(true);
+      addToast("Artwork cache cleared", "success");
+    } catch (error) {
+      notifyActionFailure(error, "Couldn't clear the artwork cache.");
+    }
+  };
+
+  const performClearAll = async () => {
+    try {
+      await clearPlayHistory();
+      clearArtworkCache();
+      await clearBackendArtworkCache();
+      setArtworkCacheSize(0);
+      setClearedHistory(true);
+      setClearedArtwork(true);
+      addToast("All caches cleared", "success");
+    } catch (error) {
+      notifyActionFailure(error, "Couldn't clear the caches.");
+    }
+  };
+
+  const handleClearHistory = () => setPendingStorageClear("history");
+  const handleClearAll = () => setPendingStorageClear("all");
+  const confirmStorageClear = () => {
+    const action = pendingStorageClear;
+    setPendingStorageClear(null);
+    if (action === "history") void performClearHistory();
+    if (action === "all") void performClearAll();
+  };
+
+  const isPeqPage = activeTab === "equalizer" && isPeq && isPeqExpanded;
+
+  return createPortal(
+    <AccessibleDialog
+      ariaLabel={isPeqPage ? "Parametric equalizer settings" : "Settings"}
+      overlayClassName="modal-overlay"
+      contentClassName={`settings-modal glass-panel-heavy${isPeqPage ? " settings-modal--peq-page" : ""}`}
+      onClose={onClose}
+    >
+      {/* Sidebar — hidden when PEQ full-page */}
+      {!isPeqPage && (
+        <aside className="settings-sidebar">
+          <div className="settings-sidebar-title">Settings</div>
+          <nav className="settings-nav">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                className={`settings-nav-item${activeTab === item.id ? " active" : ""}`}
+                onClick={() => setActiveTab(item.id)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
+      )}
+
+      {/* Content */}
+      <div className="settings-content">
+        <div
+          className={`settings-content-header${isPeqPage ? " settings-content-header--peq" : ""}`}
+        >
+          {isPeqPage ? (
+            /* PEQ full-page header: back + title + close */
+            <>
+              <div className="settings-content-header-left">
+                <button
+                  className="peq-back-btn"
+                  onClick={() => setIsPeqExpanded(false)}
+                  title="Back to Equalizer"
+                >
+                  <ChevronLeft size={16} />
+                  <span>Equalizer</span>
+                </button>
+                <div className="peq-page-title">
+                  <FlaskConical size={14} />
+                  Parametric EQ
+                </div>
+                <PeqPresetControls />
+              </div>
+              <button
+                className="icon-btn settings-close"
+                aria-label="Close settings"
+                onClick={onClose}
+                title="Close"
+              >
+                <X size={18} />
+              </button>
+            </>
+          ) : (
+            /* Normal header */
+            <>
+              <div className="settings-content-header-left">
+                <h2>{NAV_ITEMS.find((i) => i.id === activeTab)?.label}</h2>
+              </div>
+              <button
+                className="icon-btn settings-close"
+                aria-label="Close settings"
+                onClick={onClose}
+                title="Close"
+              >
+                <X size={18} />
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="settings-body-wrapper scrollbar-host">
+          <div className="settings-body" ref={settingsBodyRef}>
+            {activeTab === "general" && (
+              <GeneralTab onOpenEqualizer={() => setActiveTab("equalizer")} />
+            )}
+            {activeTab === "appearance" && <AppearanceTab />}
+            {activeTab === "equalizer" && (
+              <EqualizerTab
+                isExpanded={isPeqExpanded}
+                onToggleExpand={() => setIsPeqExpanded(true)}
+              />
+            )}
+            {activeTab === "storage" && (
+              <StorageTab
+                artworkCacheSize={artworkCacheSize}
+                clearedHistory={clearedHistory}
+                clearedArtwork={clearedArtwork}
+                onClearHistory={handleClearHistory}
+                onClearArtwork={handleClearArtwork}
+                onClearAll={handleClearAll}
+              />
+            )}
+            {activeTab === "shortcuts" && <ShortcutsTab />}
+            {activeTab === "advanced" && <AdvancedTab />}
+            {activeTab === "about" && <AboutTab />}
+          </div>
+          {!isPeqPage && <CustomScrollbar scrollRef={settingsBodyRef} />}
+        </div>
+      </div>
+      {pendingStorageClear && (
+        <ConfirmDialog
+          title={
+            pendingStorageClear === "history"
+              ? "Clear play history?"
+              : "Clear all stored data?"
+          }
+          description={
+            pendingStorageClear === "history"
+              ? "This permanently removes play history used by Recently Played and Top Artists. This cannot be undone."
+              : "This permanently removes play history and clears cached artwork. This cannot be undone."
+          }
+          confirmLabel={
+            pendingStorageClear === "history" ? "Clear history" : "Clear all"
+          }
+          onConfirm={confirmStorageClear}
+          onCancel={() => setPendingStorageClear(null)}
+        />
+      )}
+    </AccessibleDialog>,
+    document.body,
+  );
+}
+
+// ── General tab ───────────────────────────────────────────────────────────────
+
+interface GeneralTabProps {
+  onOpenEqualizer: () => void;
+}
+
+function GeneralTab({ onOpenEqualizer }: GeneralTabProps) {
+  const closeToTray = useSettingsStore((s) => s.closeToTray);
+  const setCloseToTray = useSettingsStore((s) => s.setCloseToTray);
+  const exponentialVolume = useSettingsStore((s) => s.exponentialVolume);
+  const setExponentialVolume = useSettingsStore((s) => s.setExponentialVolume);
+  const soundCheckEnabled = useSettingsStore((s) => s.soundCheckEnabled);
+  const setSoundCheckEnabled = useSettingsStore((s) => s.setSoundCheckEnabled);
+  const soundCheckTargetLufs = useSettingsStore((s) => s.soundCheckTargetLufs);
+  const setSoundCheckTargetLufs = useSettingsStore(
+    (s) => s.setSoundCheckTargetLufs,
+  );
+  const discordRpcEnabled = useSettingsStore((s) => s.discordRpcEnabled);
+  const setDiscordRpcEnabled = useSettingsStore((s) => s.setDiscordRpcEnabled);
+  const discordRpcQualityEnabled = useSettingsStore(
+    (s) => s.discordRpcQualityEnabled,
+  );
+  const setDiscordRpcQualityEnabled = useSettingsStore(
+    (s) => s.setDiscordRpcQualityEnabled,
+  );
+
+  return (
+    <div className="settings-panel-list">
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Application</h3>
+        <div className="settings-panel-controls">
+          <div className="settings-select-row">
+            <div>
+              <div className="settings-select-label">When closing Viby</div>
+              <div className="settings-control-desc">
+                {closeToTray
+                  ? "Viby continues playing from the system tray."
+                  : "Viby stops playback and exits completely."}
+              </div>
+            </div>
+            <div
+              className="settings-segmented"
+              role="group"
+              aria-label="When closing Viby"
+            >
+              <button
+                type="button"
+                className={closeToTray ? "active" : ""}
+                onClick={() => setCloseToTray(true)}
+              >
+                Background
+              </button>
+              <button
+                type="button"
+                className={!closeToTray ? "active" : ""}
+                onClick={() => setCloseToTray(false)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <div className="settings-select-row">
+            <label className="settings-select-label settings-select-label--icon">
+              <MessageSquare size={14} />
+              Discord Rich Presence
+            </label>
+            <SettingsSwitch
+              checked={discordRpcEnabled}
+              onChange={setDiscordRpcEnabled}
+              label="Discord Rich Presence"
+            />
+          </div>
+          {discordRpcEnabled && (
+            <div className="settings-select-row">
+              <div>
+                <label className="settings-select-label">
+                  Show playback quality
+                </label>
+                <div className="settings-control-desc">
+                  Display audio quality in your Discord status (e.g. Lossless •
+                  16-bit • 44.1 kHz).
+                </div>
+              </div>
+              <SettingsSwitch
+                checked={discordRpcQualityEnabled}
+                onChange={setDiscordRpcQualityEnabled}
+                label="Show playback quality"
+              />
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Playback</h3>
+        <div className="settings-panel-controls">
+          <div className="settings-select-row">
+            <div>
+              <label className="settings-select-label">Sound Check</label>
+              <div className="settings-control-desc">
+                Normalize volume across tracks without compression.
+              </div>
+            </div>
+            <SettingsSwitch
+              checked={soundCheckEnabled}
+              onChange={setSoundCheckEnabled}
+              label="Sound Check"
+            />
+          </div>
+          {soundCheckEnabled && (
+            <div className="settings-select-row">
+              <label className="settings-select-label">Target loudness</label>
+              <div
+                className="settings-segmented"
+                role="group"
+                aria-label="Target loudness"
+              >
+                {[-24, -20, -16, -12, -8].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={soundCheckTargetLufs === value ? "active" : ""}
+                    onClick={() => setSoundCheckTargetLufs(value)}
+                  >
+                    {value}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="settings-select-row">
+            <label className="settings-select-label">Volume slider curve</label>
+            <div
+              className="settings-segmented"
+              role="group"
+              aria-label="Volume slider curve"
+            >
+              {[
+                { label: "Linear", exponential: false },
+                { label: "Natural", exponential: true },
+              ].map((option) => (
+                <button
+                  key={option.label}
+                  type="button"
+                  className={
+                    exponentialVolume === option.exponential ? "active" : ""
+                  }
+                  onClick={() => {
+                    setExponentialVolume(option.exponential);
+                    const currentVol = usePlayerStore.getState().volume;
+                    setRustVolume(currentVol, { immediate: true }).catch(
+                      (err) => {
+                        notifyActionFailure(
+                          err,
+                          "Couldn't apply the volume slider curve.",
+                        );
+                        console.error("Failed to set volume on backend:", err);
+                      },
+                    );
+                  }}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <button
+            className="settings-navigation-row"
+            type="button"
+            onClick={onOpenEqualizer}
+          >
+            <span className="settings-select-label">Equalizer</span>
+            <span className="settings-navigation-action">
+              Open
+              <ChevronRight size={14} />
+            </span>
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AdvancedTab() {
+  const gpuAcceleration = useSettingsStore((s) => s.gpuAcceleration);
+  const setGpuAcceleration = useSettingsStore((s) => s.setGpuAcceleration);
+  const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
+  const setReduceVisualEffects = useSettingsStore(
+    (s) => s.setReduceVisualEffects,
+  );
+  const rendererSuspensionEnabled = useSettingsStore(
+    (s) => s.rendererSuspensionEnabled,
+  );
+  const setRendererSuspensionEnabled = useSettingsStore(
+    (s) => s.setRendererSuspensionEnabled,
+  );
+  const initialGpuAcceleration = useRef(gpuAcceleration);
+  const [restartRequired, setRestartRequired] = useState(false);
+
+  return (
+    <div className="settings-panel-list">
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Rendering</h3>
+        <div className="settings-panel-controls">
+          <div className="settings-select-row">
+            <div>
+              <div className="settings-select-label">Reduce visual effects</div>
+              <div className="settings-control-desc">
+                Uses opaque surfaces and disables animation and blur.
+              </div>
+            </div>
+            <SettingsSwitch
+              checked={reduceVisualEffects}
+              onChange={setReduceVisualEffects}
+              label="Reduce visual effects"
+            />
+          </div>
+          <div className="settings-select-row">
+            <div>
+              <div className="settings-select-label">GPU acceleration</div>
+              <div className="settings-control-desc">
+                Disable only when troubleshooting rendering issues.
+              </div>
+            </div>
+            <SettingsSwitch
+              checked={gpuAcceleration}
+              onChange={(enabled) => {
+                setGpuAcceleration(enabled);
+                setRestartRequired(enabled !== initialGpuAcceleration.current);
+                useToastStore
+                  .getState()
+                  .addToast(
+                    "GPU acceleration updated. Restart the app to apply changes.",
+                    "success",
+                  );
+              }}
+              label="GPU acceleration"
+            />
+          </div>
+          {isLinux && (
+            <div className="settings-select-row">
+              <div>
+                <div className="settings-select-label">
+                  Suspend renderer in background
+                </div>
+                <div className="settings-control-desc">
+                  Releases WebKit memory while Viby is hidden. The interface
+                  reloads when reopened.
+                </div>
+              </div>
+              <SettingsSwitch
+                checked={rendererSuspensionEnabled}
+                onChange={setRendererSuspensionEnabled}
+                label="Suspend renderer in background"
+              />
+            </div>
+          )}
+        </div>
+        {restartRequired && (
+          <p className="settings-panel-note settings-panel-note--restart">
+            Restart Viby to apply this change.
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function AboutTab() {
+  const [appInfo, setAppInfo] = useState({ name: "Viby", version: "" });
+
+  useEffect(() => {
+    Promise.all([getName(), getVersion()])
+      .then(([name, version]) => setAppInfo({ name, version }))
+      .catch((error) =>
+        console.error("Failed to load app information:", error),
+      );
+  }, []);
+
+  return (
+    <div className="settings-panel-list">
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Application</h3>
+        <div className="settings-about settings-about--detailed">
+          <div className="settings-about-identity">
+            <div className="settings-about-logo-wrap">
+              <Logo className="settings-about-logo" aria-hidden="true" />
+            </div>
+            <div className="settings-about-heading">
+              <div className="settings-about-name">{appInfo.name}</div>
+              <div className="settings-about-tagline">
+                Viby is beyond your player.
+              </div>
+              {appInfo.version && (
+                <div className="settings-about-version">
+                  Version {appInfo.version}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="settings-about-desc">
+            A lightweight, local-first music player with a responsive interface
+            and a high-performance Rust audio engine.
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Details</h3>
+        <div className="settings-panel-content">
+          <h4 className="settings-panel-content-title">
+            Built For Your Library
+          </h4>
+          <p className="settings-about-copy">
+            Viby provides gapless playback, quick library indexing, flexible
+            equalizers, and a customizable interface across macOS, Windows, and
+            Linux.
+          </p>
+          <h4 className="settings-panel-content-title">Technology</h4>
+          <div className="settings-about-stack">
+            Tauri 2 · React · TypeScript · Rust · SQLite
+          </div>
+          <div className="settings-info-row">
+            <Info size={14} className="text-tertiary" />
+            <span>
+              Your library and settings stay on this device. Optional features
+              such as Discord Rich Presence may communicate with external
+              services.
+            </span>
+          </div>
+          <h4 className="settings-panel-content-title settings-panel-content-title--subtle">
+            License
+          </h4>
+          <div className="settings-license-box">
+            <div className="settings-info-row settings-info-row--license">
+              <Info size={14} className="text-tertiary" />
+              <span>
+                Viby is licensed under GPL-3.0-only. The full license text is
+                included in the project root `LICENSE` file.
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ── Appearance tab ────────────────────────────────────────────────────────────
+
+function AppearanceTab() {
+  const showTitlebarEq = useSettingsStore((s) => s.showTitlebarEq);
+  const setShowTitlebarEq = useSettingsStore((s) => s.setShowTitlebarEq);
+  const showTitlebarName = useSettingsStore((s) => s.showTitlebarName);
+  const setShowTitlebarName = useSettingsStore((s) => s.setShowTitlebarName);
+
+  return (
+    <div className="settings-panel-list">
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Window</h3>
+        <div className="settings-panel-controls settings-group">
+          <div className="settings-select-row">
+            <label className="settings-select-label">Titlebar app name</label>
+            <SettingsSwitch
+              checked={showTitlebarName}
+              onChange={setShowTitlebarName}
+              label="Titlebar app name"
+            />
+          </div>
+
+          <div
+            className={`settings-select-row settings-sub-row ${!showTitlebarName ? "disabled" : ""}`}
+          >
+            <label className="settings-select-label">
+              Titlebar music visualizer
+            </label>
+            <SettingsSwitch
+              checked={showTitlebarEq}
+              onChange={setShowTitlebarEq}
+              label="Titlebar music visualizer"
+              disabled={!showTitlebarName}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Theme</h3>
+        <ThemePicker />
+      </section>
+    </div>
+  );
+}
+
+// ── Storage tab ───────────────────────────────────────────────────────────────
+
+interface StorageTabProps {
+  artworkCacheSize: number;
+  clearedHistory: boolean;
+  clearedArtwork: boolean;
+  onClearHistory: () => void;
+  onClearArtwork: () => void;
+  onClearAll: () => void;
+}
+
+function StorageTab({
+  artworkCacheSize,
+  clearedHistory,
+  clearedArtwork,
+  onClearHistory,
+  onClearArtwork,
+  onClearAll,
+}: StorageTabProps) {
+  return (
+    <div className="settings-panel-list">
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Stored Data</h3>
+        <div className="storage-panel">
+          <div className="cache-item">
+            <div className="cache-item-icon">
+              <Database size={18} />
+            </div>
+            <div className="cache-item-info">
+              <div className="cache-item-name">Play history</div>
+              <div className="cache-item-desc">
+                Powers Recently Played and Top Artists.
+              </div>
+              <div className="cache-item-badge">
+                Persistent · Up to 5,000 plays
+              </div>
+            </div>
+            <div className="cache-item-action">
+              {clearedHistory ? (
+                <button className="btn-cache-clear" disabled>
+                  <CheckCircle2 size={16} /> Cleared
+                </button>
+              ) : (
+                <button className="btn-cache-clear" onClick={onClearHistory}>
+                  <Trash2 size={14} /> Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="cache-item">
+            <div className="cache-item-icon">
+              <Image size={18} />
+            </div>
+            <div className="cache-item-info">
+              <div className="cache-item-name">Artwork cache</div>
+              <div className="cache-item-desc">
+                Keeps decoded artwork ready for faster display.
+              </div>
+              <div className="cache-item-badge cache-item-badge--session">
+                Session · {artworkCacheSize} cached entries
+              </div>
+            </div>
+            <div className="cache-item-action">
+              {clearedArtwork ? (
+                <div className="cache-cleared-indicator">
+                  <CheckCircle2 size={16} /> Cleared
+                </div>
+              ) : (
+                <button
+                  className="btn-cache-clear"
+                  onClick={onClearArtwork}
+                  disabled={artworkCacheSize === 0}
+                >
+                  <Trash2 size={14} /> Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="cache-clear-all-row">
+            <button
+              className="btn-cache-clear-all"
+              onClick={onClearAll}
+              disabled={clearedHistory && clearedArtwork}
+            >
+              <Trash2 size={15} />
+              Clear all
+            </button>
+          </div>
+        </div>
+        <p className="settings-panel-note">
+          Clearing stored data does not affect your library or playlists.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+// ── Shortcuts tab ─────────────────────────────────────────────────────────────
+
+function ShortcutsTab() {
+  const modKey = getModifierLabel(navigator.userAgent);
+
+  const shortcutGroups = [
+    {
+      category: "Application",
+      shortcuts: [
+        { action: "Quit app", keys: [modKey, "Q"] },
+        { action: "Close active modal", keys: ["Esc"] },
+      ],
+    },
+    {
+      category: "Playback",
+      shortcuts: [
+        { action: "Play / Pause", keys: ["Space"] },
+        { action: "Seek backward 5 seconds", keys: [modKey, "Shift", "←"] },
+        { action: "Seek forward 5 seconds", keys: [modKey, "Shift", "→"] },
+        { action: "Next track", keys: [modKey, "→"] },
+        { action: "Restart / previous track", keys: [modKey, "←"] },
+        { action: "Volume up", keys: [modKey, "↑"] },
+        { action: "Volume down", keys: [modKey, "↓"] },
+      ],
+    },
+    {
+      category: "Navigation",
+      shortcuts: [
+        {
+          action: "Search all songs, albums, and artists",
+          keys: [modKey, "K"],
+        },
+        {
+          action: "Filter the current Songs, Albums, or Artists list",
+          keys: ["/"],
+        },
+      ],
+    },
+  ];
+
+  return (
+    <div className="shortcuts-groups">
+      {shortcutGroups.map((group) => (
+        <section className="settings-panel-group" key={group.category}>
+          <h3 className="settings-panel-title">{group.category}</h3>
+          <div className="shortcuts-group">
+            {group.shortcuts.map((shortcut) => (
+              <div className="shortcut-row" key={shortcut.action}>
+                <span className="shortcut-action">{shortcut.action}</span>
+                <span className="shortcut-keys">
+                  {shortcut.keys.map((key, index) => (
+                    <span
+                      className="shortcut-key-part"
+                      key={`${shortcut.action}-${key}`}
+                    >
+                      {index > 0 && (
+                        <span className="shortcut-key-plus">+</span>
+                      )}
+                      <kbd className="shortcuts-key-cap">{key}</kbd>
+                    </span>
+                  ))}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
