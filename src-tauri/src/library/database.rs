@@ -1464,4 +1464,99 @@ mod tests {
         // Only one token present → no match (artist matches but title doesn't have "xyz")
         assert_eq!(db.search_tracks("love xyz").unwrap().len(), 0);
     }
+
+    // Opt-in, intentionally ignored: run with
+    // `cargo test --lib --release library_scale_benchmark -- --ignored --nocapture`.
+    // This measures the SQLite library snapshot/search APIs only, not native app startup.
+    #[ignore = "opt-in large-library benchmark; see module documentation"]
+    #[test]
+    fn library_scale_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn current_rss_bytes() -> Option<u64> {
+            #[cfg(target_os = "linux")]
+            {
+                let status = std::fs::read_to_string("/proc/self/status").ok()?;
+                let rss = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("VmRSS:"))?;
+                return Some(rss.split_whitespace().next()?.parse::<u64>().ok()? * 1024);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let output = std::process::Command::new("ps")
+                    .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                    .output()
+                    .ok()?;
+                let kib = String::from_utf8(output.stdout)
+                    .ok()?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()?;
+                return Some(kib * 1024);
+            }
+            #[allow(unreachable_code)]
+            None
+        }
+
+        let sizes = [1_000, 10_000, 20_000, 50_000];
+        let root =
+            std::env::temp_dir().join(format!("viby-library-benchmark-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create benchmark directory");
+
+        for size in sizes {
+            let path = root.join(format!("library-{size}.sqlite"));
+            let database = Database::open(&path).expect("open benchmark database");
+            for start in (0..size).step_by(500) {
+                let batch: Vec<_> = (start..start + 500)
+                    .map(|index| {
+                        let id = format!("bench-{index:05}");
+                        sample_track(&id, &format!("/benchmark/{id}.flac"))
+                    })
+                    .collect();
+                database.upsert_tracks_batch(&batch).expect("seed tracks");
+            }
+            drop(database);
+
+            let before_rss = current_rss_bytes();
+            let open_started = Instant::now();
+            let database = Database::open(&path).expect("reopen benchmark database");
+            let open_elapsed = open_started.elapsed();
+
+            let snapshot_started = Instant::now();
+            let snapshot = database.get_all_tracks().expect("load library snapshot");
+            let snapshot_elapsed = snapshot_started.elapsed();
+            assert_eq!(snapshot.len(), size);
+            black_box(&snapshot);
+            let after_rss = current_rss_bytes();
+
+            let mut search_elapsed = Duration::ZERO;
+            let iterations = 30;
+            for _ in 0..iterations {
+                let started = Instant::now();
+                let found = database.search_tracks("Track bench").expect("FTS search");
+                search_elapsed += started.elapsed();
+                assert!(!found.is_empty());
+                black_box(found);
+            }
+
+            let rss_delta = after_rss
+                .zip(before_rss)
+                .map(|(after, before)| after.saturating_sub(before));
+            eprintln!(
+                "tracks={size} open_ms={:.2} snapshot_ms={:.2} search_mean_ms={:.3} searches={iterations} rss_delta_mib={}",
+                open_elapsed.as_secs_f64() * 1_000.0,
+                snapshot_elapsed.as_secs_f64() * 1_000.0,
+                search_elapsed.as_secs_f64() * 1_000.0 / iterations as f64,
+                rss_delta
+                    .map(|bytes| format!("{:.2}", bytes as f64 / (1024.0 * 1024.0)))
+                    .unwrap_or_else(|| "unavailable".to_string()),
+            );
+            drop(snapshot);
+            drop(database);
+        }
+
+        std::fs::remove_dir_all(root).expect("remove benchmark directory");
+    }
 }

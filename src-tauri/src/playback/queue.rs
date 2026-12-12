@@ -15,7 +15,7 @@
 //   - `&self` vs `&mut self` → read-only vs mutable access
 // =============================================================================
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::models::{RepeatMode, Track};
 
@@ -494,9 +494,19 @@ impl PlaybackQueue {
     }
 
     pub fn refresh_track_metadata(&mut self, tracks: &[Track]) -> bool {
+        if self.tracks.is_empty() || tracks.is_empty() {
+            return false;
+        }
+
+        let mut updates_by_id = HashMap::with_capacity(tracks.len());
+        for track in tracks {
+            // The first update for an ID wins, as with a linear search.
+            updates_by_id.entry(track.id.as_str()).or_insert(track);
+        }
+
         let mut changed = false;
         for current in &mut self.tracks {
-            if let Some(updated) = tracks.iter().find(|track| track.id == current.id)
+            if let Some(&updated) = updates_by_id.get(current.id.as_str())
                 && !same_track_metadata(current, updated)
             {
                 *current = updated.clone();
@@ -753,6 +763,31 @@ mod tests {
             Some("replaygain")
         );
         assert_eq!(current_metadata.file_modified_unix, Some(1_700_000_000));
+    }
+
+    #[test]
+    fn metadata_refresh_uses_first_update_for_every_duplicate_queue_entry() {
+        let mut q = PlaybackQueue::new();
+        q.add(make_track("1", "First update"));
+        q.add(make_track("2", "Untouched"));
+        q.add(make_track("1", "Old duplicate"));
+        q.shuffle = true;
+        q.shuffle_indices = vec![2, 0, 1];
+        q.current_index = Some(0);
+
+        let updates = [
+            make_track("1", "First update"),
+            make_track("1", "Ignored update"),
+            make_track("3", "Not queued"),
+        ];
+        assert!(q.refresh_track_metadata(&updates));
+        assert_eq!(q.tracks[0].title, "First update");
+        assert_eq!(q.tracks[1].title, "Untouched");
+        assert_eq!(q.tracks[2].title, "First update");
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.shuffle_indices, vec![2, 0, 1]);
+        assert_eq!(q.get_current_index(), Some(0));
+        assert!(!q.refresh_track_metadata(&updates));
     }
 
     #[test]

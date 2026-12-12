@@ -7,12 +7,30 @@ use crate::ipc_builder;
 use crate::library::database::Database;
 use crate::models::PlaybackState;
 use crate::platform::{background_app, gnome_search, window_state::cleanup_window_state_temp};
-use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use tauri::Manager;
 use tauri_specta::Event as _;
 
+fn playback_debug_diagnostic(is_playing: bool, position_secs: f64) -> String {
+    format!("Event: playing={}, pos={:.2}s", is_playing, position_secs)
+}
+
+fn artwork_protocol_response(
+    result: Result<Option<(Vec<u8>, String)>, crate::error::AppError>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{StatusCode, header};
+
+    let response = tauri::http::Response::builder().header(header::CACHE_CONTROL, "no-store");
+    match result {
+        Ok(Some((bytes, mime))) => response.header(header::CONTENT_TYPE, mime).body(bytes),
+        Ok(None) => response.status(StatusCode::NOT_FOUND).body(Vec::new()),
+        Err(_) => response
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Vec::new()),
+    }
+    .expect("valid artwork protocol response")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -21,17 +39,12 @@ mod tests {
 
     #[test]
     fn artwork_cache_enforces_byte_and_entry_limits() {
-        let mut cache = ArtworkCache {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            max_entries: 2,
-            max_bytes: 6,
-            current_bytes: 0,
-        };
+        let mut cache = ArtworkCache::new(2, 6);
+        let epoch = cache.epoch();
 
-        cache.insert("one".into(), Some((vec![1; 3], "image/jpeg".into())));
-        cache.insert("two".into(), Some((vec![2; 3], "image/jpeg".into())));
-        cache.insert("three".into(), Some((vec![3; 3], "image/jpeg".into())));
+        cache.insert_if_current(epoch, "one".into(), (vec![1; 3], "image/jpeg".into()));
+        cache.insert_if_current(epoch, "two".into(), (vec![2; 3], "image/jpeg".into()));
+        cache.insert_if_current(epoch, "three".into(), (vec![3; 3], "image/jpeg".into()));
 
         assert!(cache.get("one").is_none());
         assert!(cache.get("two").is_some());
@@ -41,6 +54,42 @@ mod tests {
         cache.clear();
         assert_eq!(cache.current_bytes, 0);
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn artwork_cache_rejects_raw_and_sized_writes_from_before_clear() {
+        let mut cache = ArtworkCache::new(4, 64);
+        let before_clear = cache.epoch();
+        cache.clear();
+        let after_clear = cache.epoch();
+        for key in ["raw:track:a", "sized:128:track:a"] {
+            cache.insert_if_current(before_clear, key.into(), (vec![1], "image/png".into()));
+            assert!(cache.get(key).is_none());
+            cache.insert_if_current(after_clear, key.into(), (vec![2], "image/png".into()));
+            cache.insert_if_current(before_clear, key.into(), (vec![1], "image/png".into()));
+            assert_eq!(cache.get(key).unwrap().0, vec![2]);
+        }
+    }
+
+    #[test]
+    fn artwork_protocol_never_caches_hits_misses_or_failures() {
+        let hit = artwork_protocol_response(Ok(Some((vec![1], "image/png".into()))));
+        let miss = artwork_protocol_response(Ok(None));
+        let failure =
+            artwork_protocol_response(Err(crate::error::AppError::Other("bad image".into())));
+        assert_eq!(hit.status(), tauri::http::StatusCode::OK);
+        assert_eq!(hit.headers()["content-type"], "image/png");
+        assert_eq!(hit.body().as_slice(), &[1]);
+        assert_eq!(miss.status(), tauri::http::StatusCode::NOT_FOUND);
+        assert_eq!(
+            failure.status(),
+            tauri::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(miss.body().is_empty());
+        assert!(failure.body().is_empty());
+        for response in [hit, miss, failure] {
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
     }
 
     #[test]
@@ -55,6 +104,14 @@ mod tests {
         assert!(in_flight.contains("other||album"));
         release_artwork_fetch(&mut in_flight, "other||album");
         assert!(in_flight.is_empty());
+    }
+
+    #[test]
+    fn playback_debug_diagnostic_contains_only_non_identifying_signals() {
+        let diagnostic = playback_debug_diagnostic(true, 12.345);
+
+        assert_eq!(diagnostic, "Event: playing=true, pos=12.35s");
+        assert!(!diagnostic.contains("title"));
     }
 }
 
@@ -87,17 +144,12 @@ pub fn run() {
             let artwork_cache = app.state::<Mutex<ArtworkCache>>();
             let size = lib_cmds::artwork_size_from_query(request.uri().query());
 
-            match lib_cmds::fetch_sized_artwork(path, size, &db, &artwork_cache) {
-                Ok(Some((bytes, mime))) => tauri::http::Response::builder()
-                    .header("Content-Type", mime)
-                    .header("Cache-Control", "public, max-age=31536000")
-                    .body(bytes)
-                    .unwrap(),
-                _ => tauri::http::Response::builder()
-                    .status(404)
-                    .body(Vec::new())
-                    .unwrap(),
-            }
+            artwork_protocol_response(lib_cmds::fetch_sized_artwork(
+                path,
+                size,
+                &db,
+                &artwork_cache,
+            ))
         })
         .on_window_event(window_lifecycle::on_window_event)
         .plugin(tauri_plugin_single_instance::init(
@@ -123,13 +175,7 @@ pub fn run() {
             app.manage(NormalizationAnalysisLock(AtomicBool::new(false)));
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
-            app.manage(Mutex::new(ArtworkCache {
-                entries: HashMap::new(),
-                order: VecDeque::new(),
-                max_entries: 128,
-                max_bytes: 64 * 1024 * 1024,
-                current_bytes: 0,
-            }));
+            app.manage(Mutex::new(ArtworkCache::new(128, 64 * 1024 * 1024)));
 
             presence::initialize(app, &app_data_dir);
             let (_tray, play_pause) = tray::initialize(app)?;
@@ -142,17 +188,9 @@ pub fn run() {
                 if std::env::var("VIBY_PLAYBACK_DEBUG").is_ok_and(|value| {
                     matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on")
                 }) {
-                    let track_title = state
-                        .current_track
-                        .as_ref()
-                        .map(|t| t.title.as_str())
-                        .unwrap_or("None");
                     crate::utils::log_rust_event(
                         "playback_state_listener",
-                        &format!(
-                            "Event: playing={}, track={}, pos={:.2}s",
-                            state.is_playing, track_title, state.position_secs
-                        ),
+                        &playback_debug_diagnostic(state.is_playing, state.position_secs),
                     );
                 }
 

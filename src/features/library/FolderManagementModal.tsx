@@ -1,11 +1,7 @@
 import { Folder, Music, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
-  getAlbums,
-  getAllTracks,
-  getArtists,
   getLibraryFolders,
-  getPlaylists,
   pickLibraryFolders,
   removeLibraryFolder,
   scanLibrary,
@@ -15,7 +11,7 @@ import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { useToastStore } from "../../shared/state/toastStore";
 import { formatInvokeError } from "../../shared/utils/errorMessage";
-import { useLibraryStore } from "./libraryStore";
+import { refreshLibrary } from "./refreshLibrary";
 import {
   describeScanStartFailure,
   isScanStartFailure,
@@ -83,16 +79,7 @@ export default function FolderManagementModal({ isOpen, onClose }: Props) {
     try {
       setIsLoading(true);
       await removeLibraryFolder(path);
-      await fetchFolders();
-      const [tracks, albums, artists, playlists] = await Promise.all([
-        getAllTracks(),
-        getAlbums(),
-        getArtists(),
-        getPlaylists(),
-      ]);
-      useLibraryStore
-        .getState()
-        .setLibraryData({ tracks, albums, artists, playlists });
+      await Promise.all([fetchFolders(), refreshLibrary()]);
       useToastStore
         .getState()
         .addToast("Folder and its tracks removed.", "success");

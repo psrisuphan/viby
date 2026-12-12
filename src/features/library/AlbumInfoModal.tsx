@@ -30,7 +30,7 @@ function Field({ label, value }: FieldProps) {
 }
 
 export default function AlbumInfoModal({ album, onClose }: Props) {
-  const { artworkUrl } = useArtwork(album.artwork_track_id, `${album.name}||${album.artist}`);
+  const { artworkUrl } = useArtwork(album.artwork_track_id);
   const [tracks, setTracks] = useState<Track[]>([]);
 
   useEffect(() => {

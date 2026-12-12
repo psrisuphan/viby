@@ -39,7 +39,6 @@ function AlbumRow({
 }) {
 	const { artworkUrl, isLoading } = useArtwork(
 		album.artwork_track_id,
-		`${album.name}||${album.artist}`,
 		{ paused: loadArtworkPaused, size: 128 },
 	);
 	const [contextMenu, setContextMenu] = useState<{
