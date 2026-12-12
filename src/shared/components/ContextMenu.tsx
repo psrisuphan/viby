@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useDialogPortalOwner } from "./AccessibleDialog";
+import { handleMenuNavigation } from "./menuKeyboard";
 import "./ContextMenu.css";
 
 export interface ContextMenuItem {
@@ -36,11 +37,9 @@ export default function ContextMenu({
     itemRefs.current[0]?.focus();
   }, []);
 
-  const moveFocus = (index: number) => {
-    if (items.length === 0) return;
-    const nextIndex = (index + items.length) % items.length;
-    setActiveIndex(nextIndex);
-    itemRefs.current[nextIndex]?.focus();
+  const focusItem = (index: number) => {
+    setActiveIndex(index);
+    itemRefs.current[index]?.focus();
   };
 
   // Close when clicking outside
@@ -103,21 +102,9 @@ export default function ContextMenu({
       data-dialog-owner={dialogOwner}
       role="menu"
       aria-label={ariaLabel}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          moveFocus(activeIndex + 1);
-        } else if (event.key === "ArrowUp") {
-          event.preventDefault();
-          moveFocus(activeIndex - 1);
-        } else if (event.key === "Home") {
-          event.preventDefault();
-          moveFocus(0);
-        } else if (event.key === "End") {
-          event.preventDefault();
-          moveFocus(items.length - 1);
-        }
-      }}
+      onKeyDown={(event) =>
+        handleMenuNavigation(event, activeIndex, items.length, focusItem)
+      }
       style={{
         position: "fixed",
         top: style.top,

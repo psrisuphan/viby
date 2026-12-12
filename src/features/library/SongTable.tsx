@@ -27,6 +27,10 @@ import {
   revealTrackInFolder,
 } from "../../infrastructure/ipc/tauri";
 import ContextMenu, { type ContextMenuItem } from "../../shared/components/ContextMenu";
+import {
+  getKeyboardContextMenuAnchor,
+  type ContextMenuAnchor,
+} from "../../shared/components/menuKeyboard";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Track } from "../../shared/types";
@@ -84,11 +88,7 @@ interface SongRowProps {
   hideArtwork?: boolean;
   loadArtworkPaused?: boolean;
   onPlay: (track: Track) => void;
-  onContextMenu: (
-    e: React.MouseEvent | React.KeyboardEvent,
-    track: Track,
-    returnFocusTo?: HTMLElement,
-  ) => void;
+  onContextMenu: (track: Track, anchor: ContextMenuAnchor) => void;
   onSelect: (
     index: number,
     checked: boolean,
@@ -163,15 +163,12 @@ const SongRow = memo(
         onFocus={() => onFocusRow(virtualRow.index)}
         onBlur={(event) => onBlurRow(event.relatedTarget)}
         onKeyDown={(event) => {
-          if (
-            event.target === event.currentTarget &&
-            (event.key === "ContextMenu" ||
-              event.key === "Apps" ||
-              (event.key === "F10" && event.shiftKey))
-          ) {
-            event.preventDefault();
-            onContextMenu(event, track, event.currentTarget);
-            return;
+          if (event.target === event.currentTarget) {
+            const anchor = getKeyboardContextMenuAnchor(event);
+            if (anchor) {
+              onContextMenu(track, anchor);
+              return;
+            }
           }
           const action = getSongRowKeyAction(
             event.key,
@@ -197,7 +194,14 @@ const SongRow = memo(
           if (isInteractiveSongRowTarget(event.target)) return;
           onPlay(track);
         }}
-        onContextMenu={(e) => onContextMenu(e, track)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onContextMenu(track, {
+            x: event.clientX,
+            y: event.clientY,
+            returnFocusTo: event.currentTarget,
+          });
+        }}
       >
         <div className="col-play">
           <span className="track-number">
@@ -322,12 +326,9 @@ export default function SongTable({
   );
   const parentRef = useRef<HTMLDivElement>(null);
 
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    track: Track;
-    returnFocusTo?: HTMLElement;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    (ContextMenuAnchor & { track: Track }) | null
+  >(null);
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -601,31 +602,8 @@ export default function SongTable({
     );
   };
 
-  const handleContextMenu = (
-    e: React.MouseEvent | React.KeyboardEvent,
-    track: Track,
-    returnFocusTo?: HTMLElement,
-  ) => {
-    e.preventDefault();
-    const stableOpener =
-      returnFocusTo ??
-      (e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined);
-    if ("clientX" in e) {
-      setContextMenu({
-        x: e.clientX,
-        y: e.clientY,
-        track,
-        returnFocusTo: stableOpener,
-      });
-      return;
-    }
-    const bounds = e.currentTarget.getBoundingClientRect();
-    setContextMenu({
-      x: bounds.left,
-      y: bounds.bottom,
-      track,
-      returnFocusTo: stableOpener,
-    });
+  const handleContextMenu = (track: Track, anchor: ContextMenuAnchor) => {
+    setContextMenu({ ...anchor, track });
   };
 
   const handleArtistClick = (track: Track) => {
