@@ -269,23 +269,33 @@ Before submitting changes, read the [Coding Standards](docs/coding-standards.md)
 viby/
 ├── assets/                  # Public asset resources (branding/logos)
 ├── src/                     # React frontend UI
-│   ├── components/          # Layout, player, library, and settings modular components
-│   ├── stores/              # Zustand stores for state management
-│   ├── styles/              # Global CSS declarations and design tokens
-│   ├── utils/               # Audio helper utilities and Tauri API communication layers
-│   └── types.ts             # Global TypeScript type definitions
+│   ├── app/                 # Entry points, shell, initialization, and lifecycle
+│   ├── features/            # Home, library, playback, playlist, EQ, search, and settings
+│   ├── shared/              # Reusable UI, hooks, types, utilities, and styles
+│   ├── infrastructure/      # Tauri IPC, event listeners, and storage adapters
+│   └── generated/           # Generated TypeScript IPC contract
 ├── src-tauri/               # Native Rust application core
 │   ├── src/
-│   │   ├── audio/           # Rodio stream output and queue processing
-│   │   ├── library/         # SQLite schema, migrations, and metadata scanners
-│   │   ├── commands/        # Tauri command bindings exposed to the frontend
-│   │   ├── error.rs         # Error propagation implementation
-│   │   └── lib.rs           # Tauri lifecycle hooks and setup execution
+│   │   ├── app/             # Native startup, managed state, and lifecycle
+│   │   ├── commands/        # Tauri handlers and typed IPC registration
+│   │   ├── audio/           # Audio device, decoding, DSP, and streaming
+│   │   ├── playback/        # Queue, ordering, transitions, and preferences
+│   │   ├── library/         # Database, scanning, metadata, and play history
+│   │   ├── integrations/    # Discord, remote artwork, and system media helpers
+│   │   ├── platform/        # Desktop windows, background tasks, and OS adapters
+│   │   ├── models/          # Shared data and event payloads
+│   │   └── lib.rs           # Crate entry points and module declarations
 │   └── Cargo.toml           # Rust dependency definitions
 ├── package.json             # Frontend package configurations and scripts
 ├── vite.config.ts           # Bundler options
 └── tsconfig.json            # TypeScript compiler configuration
 ```
+
+Keep feature decisions with the feature that owns them. Frontend actions call
+the typed IPC adapter; Tauri handlers delegate to the Rust domain module that
+owns the operation. For example, EQ export is formatted in `audio/eq_export.rs`,
+and queue advancement is shared by the audio runtime and playback commands
+through `playback/advance.rs`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
