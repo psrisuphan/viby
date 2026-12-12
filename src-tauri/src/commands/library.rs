@@ -40,6 +40,25 @@ use tauri_specta::Event as _;
 
 const MAX_SCAN_ERROR_DETAILS: usize = 100;
 
+// Keep the scan's root snapshot valid until its track writes and pruning finish.
+struct ScanGuard<'a>(&'a ScanLock);
+
+impl<'a> ScanGuard<'a> {
+    fn acquire(lock: &'a ScanLock) -> Result<Self, AppError> {
+        if lock.try_acquire() {
+            Ok(Self(lock))
+        } else {
+            Err(AppError::ScanBusy)
+        }
+    }
+}
+
+impl Drop for ScanGuard<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 // =============================================================================
 // Library folder management
 // =============================================================================
@@ -49,6 +68,7 @@ const MAX_SCAN_ERROR_DETAILS: usize = 100;
 pub async fn pick_library_folders(
     app: AppHandle,
     db: State<'_, Database>,
+    scan_lock: State<'_, ScanLock>,
 ) -> Result<Vec<String>, AppError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
@@ -84,7 +104,7 @@ pub async fn pick_library_folders(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut registered = Vec::with_capacity(paths.len());
+    let mut canonical_paths = Vec::with_capacity(paths.len());
     for path in paths {
         let path = path
             .canonicalize()
@@ -94,11 +114,23 @@ pub async fn pick_library_folders(
                 "Selected path is not a directory".to_string(),
             ));
         }
-        let path = path.to_string_lossy().into_owned();
-        db.add_library_folder(&path).map_err(AppError::from)?;
-        registered.push(path);
+        canonical_paths.push(path.to_string_lossy().into_owned());
     }
-    Ok(registered)
+
+    register_library_folders(db.inner(), scan_lock.inner(), &canonical_paths)?;
+    Ok(canonical_paths)
+}
+
+fn register_library_folders(
+    db: &Database,
+    scan_lock: &ScanLock,
+    paths: &[String],
+) -> Result<(), AppError> {
+    let _guard = ScanGuard::acquire(scan_lock)?;
+    for path in paths {
+        db.add_library_folder(path).map_err(AppError::from)?;
+    }
+    Ok(())
 }
 
 /// Remove a music folder from the library.
@@ -106,9 +138,21 @@ pub async fn pick_library_folders(
 /// Frontend: `invoke('remove_library_folder', { path: '/Users/me/Music' })`
 #[tauri::command]
 #[specta::specta]
-pub fn remove_library_folder(path: String, db: State<'_, Database>) -> Result<(), AppError> {
-    db.remove_library_folder(&path).map_err(AppError::from)?;
-    Ok(())
+pub fn remove_library_folder(
+    path: String,
+    db: State<'_, Database>,
+    scan_lock: State<'_, ScanLock>,
+) -> Result<(), AppError> {
+    unregister_library_folder(db.inner(), scan_lock.inner(), &path)
+}
+
+fn unregister_library_folder(
+    db: &Database,
+    scan_lock: &ScanLock,
+    path: &str,
+) -> Result<(), AppError> {
+    let _guard = ScanGuard::acquire(scan_lock)?;
+    db.remove_library_folder(path).map_err(AppError::from)
 }
 
 /// Get all registered library folder paths.
@@ -583,20 +627,8 @@ pub async fn scan_library(
     db: State<'_, Database>,
     scan_lock: State<'_, ScanLock>,
 ) -> Result<ScanPayload, AppError> {
-    // Prevent concurrent scans. ScanGuard releases the lock on drop.
-    struct ScanGuard<'a>(&'a ScanLock);
-    impl Drop for ScanGuard<'_> {
-        fn drop(&mut self) {
-            self.0.release();
-        }
-    }
-
-    if !scan_lock.try_acquire() {
-        // No scan session started, so avoid emitting a terminal event that
-        // could incorrectly end the already-running scan's UI state.
-        return Err(AppError::ScanBusy);
-    }
-    let _guard = ScanGuard(&scan_lock);
+    // A busy call must not emit events for a scan it did not start.
+    let _guard = ScanGuard::acquire(scan_lock.inner())?;
 
     let mut summary = ScanSummary::default();
     emit_scan_progress(&app, &summary, ScanStatus::Scanning);
@@ -1352,13 +1384,15 @@ pub fn get_recently_added_tracks(db: State<'_, Database>) -> Result<Vec<Track>, 
 #[cfg(test)]
 mod tests {
     use super::{
-        FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, STANDARD_ARTWORK_SIZE, ScanIssue,
-        ScanSummary, THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query, build_reveal_command,
-        finish_scan, normalize_windows_explorer_path, prune_scanned_roots, read_bounded_artwork,
-        resize_artwork, resolve_track_path_to_reveal, run_bounded_scan_tasks,
-        run_clear_play_history_blocking, scan_folders, scan_library_inner,
-        scan_library_inner_with_folders, scan_worker_count, windows_explorer_raw_arg,
+        FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, STANDARD_ARTWORK_SIZE, ScanGuard,
+        ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query,
+        build_reveal_command, finish_scan, normalize_windows_explorer_path, prune_scanned_roots,
+        read_bounded_artwork, register_library_folders, resize_artwork,
+        resolve_track_path_to_reveal, run_bounded_scan_tasks, run_clear_play_history_blocking,
+        scan_folders, scan_library_inner, scan_library_inner_with_folders, scan_worker_count,
+        unregister_library_folder, windows_explorer_raw_arg,
     };
+    use crate::ScanLock;
     use crate::error::AppError;
     use crate::library::database::Database;
     use crate::library::play_history::PlayHistoryWriter;
@@ -1395,6 +1429,57 @@ mod tests {
     fn add_library_root(db: &Database, root: &Path) {
         db.add_library_folder(root.to_string_lossy().as_ref())
             .unwrap();
+    }
+
+    #[test]
+    fn root_mutations_reject_a_busy_scan_and_succeed_after_it_finishes() {
+        let base =
+            std::env::temp_dir().join(format!("viby-scan-mutation-{}", uuid::Uuid::new_v4()));
+        let root = base.join("music");
+        let added_root = base.join("other");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&added_root).unwrap();
+        let wav = root.join("new.wav");
+        write_valid_wav(&wav);
+
+        let db = Database::open(":memory:").unwrap();
+        let scan_lock = ScanLock(AtomicBool::new(false));
+        let root = root.to_string_lossy().into_owned();
+        let added_paths = [added_root.to_string_lossy().into_owned()];
+        let wav = wav.to_string_lossy();
+        register_library_folders(&db, &scan_lock, std::slice::from_ref(&root)).unwrap();
+
+        let mut attempted_mutations = false;
+        {
+            let _guard = ScanGuard::acquire(&scan_lock).unwrap();
+            let mut summary = ScanSummary::default();
+            tauri::async_runtime::block_on(scan_library_inner(&db, &mut summary, |_, _| {
+                if attempted_mutations {
+                    return;
+                }
+                // Discovery has captured the root, but this scan has not written the track.
+                assert!(db.get_track_by_path(&wav).unwrap().is_none());
+                assert!(matches!(
+                    unregister_library_folder(&db, &scan_lock, &root),
+                    Err(AppError::ScanBusy)
+                ));
+                assert!(matches!(
+                    register_library_folders(&db, &scan_lock, &added_paths),
+                    Err(AppError::ScanBusy)
+                ));
+                assert_eq!(db.get_library_folders().unwrap(), vec![root.clone()]);
+                attempted_mutations = true;
+            }))
+            .unwrap();
+        }
+        assert!(attempted_mutations);
+        assert!(db.get_track_by_path(&wav).unwrap().is_some());
+
+        unregister_library_folder(&db, &scan_lock, &root).unwrap();
+        register_library_folders(&db, &scan_lock, &added_paths).unwrap();
+        assert_eq!(db.get_library_folders().unwrap(), added_paths.to_vec());
+        assert!(db.get_track_by_path(&wav).unwrap().is_none());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     fn insert_rejection_trigger(db_path: &Path) {
