@@ -1,33 +1,30 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import EqGainSlider from "../../features/equalizer/EqGainSlider";
-import { DragNumField } from "../../features/equalizer/EqualizerTab";
-import AlbumInfoModal from "../../features/library/AlbumInfoModal";
-import { useLibraryStore } from "../../features/library/libraryStore";
-import MiniApp from "../../features/playback/MiniApp";
-import TheaterApp from "../../features/playback/TheaterApp";
+import { useUiStore } from "../../../src/app/state/uiStore";
+import EqGainSlider from "../../../src/features/equalizer/EqGainSlider";
+import { DragNumField } from "../../../src/features/equalizer/EqualizerTab";
+import AlbumInfoModal from "../../../src/features/library/AlbumInfoModal";
+import { useLibraryStore } from "../../../src/features/library/libraryStore";
+import MiniApp from "../../../src/features/playback/MiniApp";
+import TheaterApp from "../../../src/features/playback/TheaterApp";
 import SettingsModal, {
   type SettingsTab,
-} from "../../features/settings/SettingsModal";
-import { useSettingsStore } from "../../features/settings/settingsStore";
-import {
-  clearBrowserInvokeLog,
-  getBrowserInvokeLog,
-} from "../../infrastructure/ipc/browser-shims/core";
-import { emitBrowserTestEvent } from "../../infrastructure/ipc/browser-shims/event";
-import { mockAlbums } from "../../infrastructure/ipc/browser-shims/mocks";
+} from "../../../src/features/settings/SettingsModal";
+import { useSettingsStore } from "../../../src/features/settings/settingsStore";
 import {
   clearHistory,
   scanLibrary,
   showMiniPlayer,
   showTheaterMode,
-} from "../../infrastructure/ipc/tauri";
-import AccessibleDialog from "../../shared/components/AccessibleDialog";
-import AccessibleSlider from "../../shared/components/AccessibleSlider";
-import ConfirmDialog from "../../shared/components/ConfirmDialog";
-import Dropdown from "../../shared/components/Dropdown";
-import { useToastStore } from "../../shared/state/toastStore";
-import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
-import { useUiStore } from "../state/uiStore";
+} from "../../../src/infrastructure/ipc/tauri";
+import AccessibleDialog from "../../../src/shared/components/AccessibleDialog";
+import AccessibleSlider from "../../../src/shared/components/AccessibleSlider";
+import ConfirmDialog from "../../../src/shared/components/ConfirmDialog";
+import Dropdown from "../../../src/shared/components/Dropdown";
+import { useToastStore } from "../../../src/shared/state/toastStore";
+import { runActionWithFeedback } from "../../../src/shared/utils/actionFeedback";
+import { clearBrowserInvokeLog, getBrowserInvokeLog } from "../shims/core";
+import { emitBrowserTestEvent } from "../shims/event";
+import { mockAlbums } from "../shims/mocks";
 import T14KeyboardRoute from "./T14KeyboardRoute";
 import T15OrderingRoute from "./T15OrderingRoute";
 
@@ -120,7 +117,7 @@ function ToastFocusRoute() {
   );
 }
 
-import FolderManagementModal from "../../features/library/FolderManagementModal";
+import FolderManagementModal from "../../../src/features/library/FolderManagementModal";
 
 export interface BrowserTestRoute {
   id: string;

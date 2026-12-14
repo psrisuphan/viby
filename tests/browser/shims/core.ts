@@ -3,7 +3,7 @@ import type {
   ScanProgress,
   SearchResults,
   TopArtist,
-} from "../../../shared/types";
+} from "../../../src/shared/types";
 
 type InvokeArgs = Record<string, unknown> | undefined;
 

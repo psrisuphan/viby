@@ -65,10 +65,10 @@ import "./App.css";
 const isLinux = getPlatform() === "linux";
 const NORMAL_MIN_WINDOW_SIZE = new LogicalSize(960, 680);
 
+import type { BrowserTestRoute } from "../../tests/browser/routes/routes";
 import LibraryView from "../features/library/LibraryView";
 import PlayerBar from "../features/playback/PlayerBar";
 import ToastContainer from "../shared/components/ToastContainer";
-import type { BrowserTestRoute } from "./browser-test/routes";
 import Sidebar from "./layout/Sidebar";
 // Components
 import Titlebar from "./layout/Titlebar";
@@ -261,7 +261,7 @@ function App() {
   useEffect(() => {
     if (!__VIBY_BROWSER_TEST__) return;
     let cancelled = false;
-    import("./browser-test/routes")
+    import("../../tests/browser/routes/routes")
       .then(({ resolveBrowserTestRoute }) => {
         if (!cancelled)
           setBrowserTestRoute(resolveBrowserTestRoute(window.location));

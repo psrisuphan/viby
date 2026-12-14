@@ -21,28 +21,16 @@ export default defineConfig({
     ? {
         alias: {
           "@tauri-apps/api/core": fileURLToPath(
-            new URL(
-              "./src/infrastructure/ipc/browser-shims/core.ts",
-              import.meta.url,
-            ),
+            new URL("./tests/browser/shims/core.ts", import.meta.url),
           ),
           "@tauri-apps/api/event": fileURLToPath(
-            new URL(
-              "./src/infrastructure/ipc/browser-shims/event.ts",
-              import.meta.url,
-            ),
+            new URL("./tests/browser/shims/event.ts", import.meta.url),
           ),
           "@tauri-apps/api/window": fileURLToPath(
-            new URL(
-              "./src/infrastructure/ipc/browser-shims/window.ts",
-              import.meta.url,
-            ),
+            new URL("./tests/browser/shims/window.ts", import.meta.url),
           ),
           "@tauri-apps/api/app": fileURLToPath(
-            new URL(
-              "./src/infrastructure/ipc/browser-shims/app.ts",
-              import.meta.url,
-            ),
+            new URL("./tests/browser/shims/app.ts", import.meta.url),
           ),
         },
       }
@@ -53,7 +41,11 @@ export default defineConfig({
 
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    include: [
+      "src/**/*.test.ts",
+      "src/**/*.test.tsx",
+      "tests/browser/shims/**/*.test.ts",
+    ],
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

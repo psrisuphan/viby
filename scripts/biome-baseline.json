@@ -37,7 +37,7 @@
     "src/app/App.tsx": {
       "lint/suspicious/useIterableCallbackReturn": 1
     },
-    "src/app/browser-test/T14KeyboardRoute.tsx": {
+    "tests/browser/routes/T14KeyboardRoute.tsx": {
       "lint/a11y/useSemanticElements": 1
     },
     "src/app/layout/Sidebar.css": {
