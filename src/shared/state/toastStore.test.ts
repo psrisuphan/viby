@@ -358,14 +358,17 @@ describe("toast notifications", () => {
     const overflow = useToastStore
       .getState()
       .toasts.find((toast) => toast.overflow);
-    if (!overflow) throw new Error("Expected an overflow toast after the flood");
+    if (!overflow)
+      throw new Error("Expected an overflow toast after the flood");
     expect(overflow).toMatchObject({ message: "Flood 200" });
     expect(useToastStore.getState().toasts).toHaveLength(6);
     expect(useToastStore.getState().pendingAnnouncements).toHaveLength(5);
     expect(
       useToastStore
         .getState()
-        .pendingAnnouncements.filter((announcement) => announcement.toastId === overflow?.id),
+        .pendingAnnouncements.filter(
+          (announcement) => announcement.toastId === overflow?.id,
+        ),
     ).toMatchObject([{ message: "Flood 200", type: "error" }]);
 
     useToastStore.getState().addToast("Flood 200", "error");
@@ -380,7 +383,9 @@ describe("toast notifications", () => {
     expect(
       useToastStore
         .getState()
-        .pendingAnnouncements.filter((announcement) => announcement.toastId === overflow?.id),
+        .pendingAnnouncements.filter(
+          (announcement) => announcement.toastId === overflow?.id,
+        ),
     ).toMatchObject([
       { message: "Flood 200 (repeated 2 times)", type: "error" },
     ]);
@@ -390,7 +395,9 @@ describe("toast notifications", () => {
     expect(
       useToastStore
         .getState()
-        .pendingAnnouncements.filter((announcement) => announcement.toastId === overflow?.id),
+        .pendingAnnouncements.filter(
+          (announcement) => announcement.toastId === overflow?.id,
+        ),
     ).toMatchObject([{ message: "Flood 201", type: "error" }]);
     expect(useToastStore.getState().pendingAnnouncements).toHaveLength(5);
 
@@ -398,7 +405,9 @@ describe("toast notifications", () => {
     expect(
       useToastStore
         .getState()
-        .pendingAnnouncements.some((announcement) => announcement.toastId === overflow?.id),
+        .pendingAnnouncements.some(
+          (announcement) => announcement.toastId === overflow?.id,
+        ),
     ).toBe(false);
     expect(
       useToastStore.getState().toasts.some((toast) => toast.overflow),

@@ -1,36 +1,72 @@
-import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Disc3, ListMusic, Maximize2, Music, Pin, Repeat, Shuffle, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
-import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { getModifierLabel } from '../../app/lifecycle/shortcuts';
-import { useWindowActive } from '../../app/lifecycle/useWindowActive';
-import { useUiStore } from '../../app/state/uiStore';
-import { cycleRepeatPlayback, hideToBackground, nextTrack, pausePlayback, previousTrack, resumePlayback, seekTo, toggleMutePlayback, toggleShufflePlayback } from '../../infrastructure/ipc/tauri';
-import AccessibleSlider from '../../shared/components/AccessibleSlider';
-import { useArtwork } from '../../shared/hooks/useArtwork';
-import { usePrefersReducedMotion } from '../../shared/hooks/usePrefersReducedMotion';
-import { runActionWithFeedback } from '../../shared/utils/actionFeedback';
-import { formatTime } from '../../shared/utils/formatTime';
-import { getPlatform } from '../../shared/utils/platform';
-import { getPlaybackQualityInfo } from '../../shared/utils/quality';
-import { useSettingsStore } from '../settings/settingsStore';
-import { usePlaybackProgressStore } from './playbackProgressStore';
-import { usePlayerStore } from './playerStore';
-import QueuePanel from './QueuePanel';
-import { useVolumeInteraction } from './useVolumeInteraction';
-import './PlayerBar.css';
-import './MiniPlayer.css';
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  Disc3,
+  ListMusic,
+  Maximize2,
+  Music,
+  Pin,
+  Repeat,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import {
+  type CSSProperties,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { getModifierLabel } from "../../app/lifecycle/shortcuts";
+import { useWindowActive } from "../../app/lifecycle/useWindowActive";
+import { useUiStore } from "../../app/state/uiStore";
+import {
+  cycleRepeatPlayback,
+  hideToBackground,
+  nextTrack,
+  pausePlayback,
+  previousTrack,
+  resumePlayback,
+  seekTo,
+  toggleMutePlayback,
+  toggleShufflePlayback,
+} from "../../infrastructure/ipc/tauri";
+import AccessibleSlider from "../../shared/components/AccessibleSlider";
+import { useArtwork } from "../../shared/hooks/useArtwork";
+import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
+import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import { formatTime } from "../../shared/utils/formatTime";
+import { getPlatform } from "../../shared/utils/platform";
+import { getPlaybackQualityInfo } from "../../shared/utils/quality";
+import { useSettingsStore } from "../settings/settingsStore";
+import { usePlaybackProgressStore } from "./playbackProgressStore";
+import { usePlayerStore } from "./playerStore";
+import QueuePanel from "./QueuePanel";
+import { useVolumeInteraction } from "./useVolumeInteraction";
+import "./PlayerBar.css";
+import "./MiniPlayer.css";
 
 const BAR_COUNT = 46;
 const VISUALIZER_FRAME_INTERVAL_MS = 1000 / 30;
 const platform = getPlatform();
 const backgroundCloseTitle =
-  platform === 'macos'
-    ? 'Hide to menu bar'
-    : platform === 'windows'
-      ? 'Hide to notification area'
-      : 'Hide window and keep Viby running';
+  platform === "macos"
+    ? "Hide to menu bar"
+    : platform === "windows"
+      ? "Hide to notification area"
+      : "Hide window and keep Viby running";
 
-function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProgress, simple = false }: {
+function AudioVisualizer({
+  progress,
+  durationSecs,
+  isPlaying,
+  onSeek,
+  onDragProgress,
+  simple = false,
+}: {
   progress: number;
   durationSecs: number;
   isPlaying: boolean;
@@ -41,7 +77,9 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bars = useRef(Array.from({ length: BAR_COUNT }, () => 0.05));
-  const targets = useRef(Array.from({ length: BAR_COUNT }, () => 0.1 + Math.random() * 0.5));
+  const targets = useRef(
+    Array.from({ length: BAR_COUNT }, () => 0.1 + Math.random() * 0.5),
+  );
   const timerRef = useRef(0);
   const scheduleDrawRef = useRef<(() => void) | null>(null);
   const dragProgress = useRef<number | null>(null);
@@ -49,7 +87,7 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
   const isPlayingRef = useRef(isPlaying);
 
   const dimensionsRef = useRef({ width: 0, height: 0 });
-  const accentColorRef = useRef('121, 236, 131');
+  const accentColorRef = useRef("121, 236, 131");
 
   useEffect(() => {
     progressRef.current = progress;
@@ -63,9 +101,12 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext("2d")!;
     const initialRect = wrap.getBoundingClientRect();
-    dimensionsRef.current = { width: initialRect.width, height: initialRect.height };
+    dimensionsRef.current = {
+      width: initialRect.width,
+      height: initialRect.height,
+    };
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -77,14 +118,19 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
     observer.observe(wrap);
 
     const updateAccentColor = () => {
-      const color = getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim();
+      const color = getComputedStyle(document.documentElement)
+        .getPropertyValue("--accent-rgb")
+        .trim();
       if (color) accentColorRef.current = color;
     };
     updateAccentColor();
 
     const mutationObserver = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
-        if (mutation.type === 'attributes' && mutation.attributeName === 'data-theme') {
+        if (
+          mutation.type === "attributes" &&
+          mutation.attributeName === "data-theme"
+        ) {
           updateAccentColor();
           scheduleDrawRef.current?.();
         }
@@ -109,7 +155,10 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
         canvas.height = H;
         // Reset bar state so heights computed for the old size don't persist
         bars.current.fill(0.05);
-        targets.current = Array.from({ length: BAR_COUNT }, () => 0.1 + Math.random() * 0.5);
+        targets.current = Array.from(
+          { length: BAR_COUNT },
+          () => 0.1 + Math.random() * 0.5,
+        );
       }
       ctx.clearRect(0, 0, W, H);
 
@@ -127,14 +176,14 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
           }
         }
 
-        const isPast = (i / BAR_COUNT) < displayProgress;
+        const isPast = i / BAR_COUNT < displayProgress;
         const barH = Math.max(Math.round(3 * dpr), bars.current[i] * H * 0.85);
         const x = i * (barW + gap);
         const y = (H - barH) / 2;
 
         ctx.fillStyle = isPast
           ? `rgba(${accentRgb}, 0.95)`
-          : 'hsla(0, 0%, 100%, 0.22)';
+          : "hsla(0, 0%, 100%, 0.22)";
 
         ctx.beginPath();
         const r = Math.min(barW / 2, 2 * dpr);
@@ -211,7 +260,12 @@ function AudioVisualizer({ progress, durationSecs, isPlaying, onSeek, onDragProg
   );
 }
 
-function MiniProgressRow({ isPlaying, windowActive, prefersReducedMotion, reduceVisualEffects }: {
+function MiniProgressRow({
+  isPlaying,
+  windowActive,
+  prefersReducedMotion,
+  reduceVisualEffects,
+}: {
   isPlaying: boolean;
   windowActive: boolean;
   prefersReducedMotion: boolean;
@@ -227,14 +281,21 @@ function MiniProgressRow({ isPlaying, windowActive, prefersReducedMotion, reduce
     <div className="mini-progress-row" data-tauri-no-drag>
       <span className="mini-time">{formatTime(displaySecs)}</span>
       <AudioVisualizer
-        progress={durationSecs > 0 ? (dragPct ?? positionSecs / durationSecs) : 0}
+        progress={
+          durationSecs > 0 ? (dragPct ?? positionSecs / durationSecs) : 0
+        }
         durationSecs={durationSecs}
-        isPlaying={isPlaying && windowActive && !prefersReducedMotion && !reduceVisualEffects}
+        isPlaying={
+          isPlaying &&
+          windowActive &&
+          !prefersReducedMotion &&
+          !reduceVisualEffects
+        }
         onSeek={(pct) => {
-        void runActionWithFeedback(() => seekTo(pct * durationSecs), {
-          failureMessage: 'Could not seek to that position.',
-        });
-      }}
+          void runActionWithFeedback(() => seekTo(pct * durationSecs), {
+            failureMessage: "Could not seek to that position.",
+          });
+        }}
         onDragProgress={setDragPct}
         simple={reduceVisualEffects}
       />
@@ -243,13 +304,22 @@ function MiniProgressRow({ isPlaying, windowActive, prefersReducedMotion, reduce
   );
 }
 
-function MiniVolumeControl({ volume, isMuted }: { volume: number; isMuted: boolean }) {
+function MiniVolumeControl({
+  volume,
+  isMuted,
+}: {
+  volume: number;
+  isMuted: boolean;
+}) {
   const [volVisible, setVolVisible] = useState(false);
   const [volDragging, setVolDragging] = useState(false);
   const volHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (volHideTimer.current !== null) clearTimeout(volHideTimer.current);
-  }, []);
+  useEffect(
+    () => () => {
+      if (volHideTimer.current !== null) clearTimeout(volHideTimer.current);
+    },
+    [],
+  );
   const baseVolume = isMuted ? 0 : volume;
   const { displayVolume, persistVolume, sliderHandlers, onInteractionChange } =
     useVolumeInteraction(baseVolume);
@@ -265,26 +335,38 @@ function MiniVolumeControl({ volume, isMuted }: { volume: number; isMuted: boole
   };
 
   return (
-    <div className="mini-vol-area" onMouseEnter={showVol} onMouseLeave={hideVol}>
+    <div
+      className="mini-vol-area"
+      onMouseEnter={showVol}
+      onMouseLeave={hideVol}
+    >
       <button
+        type="button"
         className="mini-icon-btn"
         onClick={() => {
           void runActionWithFeedback(() => toggleMutePlayback(), {
-            failureMessage: 'Could not change volume.',
+            failureMessage: "Could not change volume.",
           });
         }}
         onWheel={(e) => {
           e.preventDefault();
           const latestVolume = usePlayerStore.getState().volume;
-          const newVol = Math.max(0, Math.min(1, latestVolume + (e.deltaY < 0 ? 0.05 : -0.05)));
+          const newVol = Math.max(
+            0,
+            Math.min(1, latestVolume + (e.deltaY < 0 ? 0.05 : -0.05)),
+          );
           persistVolume(newVol, { immediate: true });
         }}
         title={`Volume: ${Math.round(baseVolume * 100)}%`}
       >
-        {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+        {isMuted || volume === 0 ? (
+          <VolumeX size={18} />
+        ) : (
+          <Volume2 size={18} />
+        )}
       </button>
       <AccessibleSlider
-        className={`mini-vol-bar${volVisible ? ' mini-vol-bar--visible' : ''}`}
+        className={`mini-vol-bar${volVisible ? " mini-vol-bar--visible" : ""}`}
         value={displayVolume}
         min={0}
         max={1}
@@ -300,10 +382,16 @@ function MiniVolumeControl({ volume, isMuted }: { volume: number; isMuted: boole
         }}
       >
         <div className="mini-vol-track">
-          <div className="mini-vol-fill" style={{ width: `${displayVolume * 100}%` }} />
-          <div className="mini-vol-thumb" style={{ left: `${displayVolume * 100}%` }} />
+          <div
+            className="mini-vol-fill"
+            style={{ width: `${displayVolume * 100}%` }}
+          />
+          <div
+            className="mini-vol-thumb"
+            style={{ left: `${displayVolume * 100}%` }}
+          />
         </div>
-        <div className={`volume-tooltip${volVisible ? ' visible' : ''}`}>
+        <div className={`volume-tooltip${volVisible ? " visible" : ""}`}>
           {Math.round(displayVolume * 100)}%
         </div>
       </AccessibleSlider>
@@ -326,23 +414,31 @@ export default function MiniPlayer({ onExpand }: Props) {
   const audioPath = usePlayerStore((s) => s.audioPath);
   const shuffle = usePlayerStore((s) => s.shuffle);
   const repeatMode = usePlayerStore((s) => s.repeatMode);
-  const qualityInfo = getPlaybackQualityInfo(sampleRate, bitsPerSample, audioPath);
+  const qualityInfo = getPlaybackQualityInfo(
+    sampleRate,
+    bitsPerSample,
+    audioPath,
+  );
   const isQueueOpen = useUiStore((s) => s.isQueueOpen);
   const setQueueOpen = useUiStore((s) => s.setQueueOpen);
-  const closeToTray = useSettingsStore(s => s.closeToTray);
-  const miniPlayerAlwaysOnTop = useSettingsStore(s => s.miniPlayerAlwaysOnTop);
-  const reduceVisualEffects = useSettingsStore(s => s.reduceVisualEffects);
+  const closeToTray = useSettingsStore((s) => s.closeToTray);
+  const miniPlayerAlwaysOnTop = useSettingsStore(
+    (s) => s.miniPlayerAlwaysOnTop,
+  );
+  const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
   const prefersReducedMotion = usePrefersReducedMotion();
   const windowActive = useWindowActive();
-  const setMiniPlayerAlwaysOnTop = useSettingsStore(s => s.setMiniPlayerAlwaysOnTop);
+  const setMiniPlayerAlwaysOnTop = useSettingsStore(
+    (s) => s.setMiniPlayerAlwaysOnTop,
+  );
   const { artworkUrl } = useArtwork(currentTrack?.id ?? null, { size: 768 });
 
   const [artistScrollPx, setArtistScrollPx] = useState(0);
   const artistLineRef = useRef<HTMLDivElement>(null);
 
   const artistLine = currentTrack
-    ? `${currentTrack.artist}${currentTrack.album ? ` — ${currentTrack.album}` : ''}`
-    : '—';
+    ? `${currentTrack.artist}${currentTrack.album ? ` — ${currentTrack.album}` : ""}`
+    : "—";
 
   // Apply persisted always-on-top preference on mount
   useEffect(() => {
@@ -354,7 +450,7 @@ export default function MiniPlayer({ onExpand }: Props) {
     if (!line) return;
     const updateOverflow = () => {
       const next = Math.max(0, line.scrollWidth - line.clientWidth);
-      setArtistScrollPx((current) => current === next ? current : next);
+      setArtistScrollPx((current) => (current === next ? current : next));
     };
     updateOverflow();
     const observer = new ResizeObserver(updateOverflow);
@@ -362,77 +458,132 @@ export default function MiniPlayer({ onExpand }: Props) {
     return () => observer.disconnect();
   }, [artistLine]);
 
-  const handleClose = () => runActionWithFeedback(async () => {
-    if (closeToTray) await hideToBackground();
-    else await getCurrentWindow().close();
-  }, { failureMessage: 'Could not close the mini player.' });
+  const handleClose = () =>
+    runActionWithFeedback(
+      async () => {
+        if (closeToTray) await hideToBackground();
+        else await getCurrentWindow().close();
+      },
+      { failureMessage: "Could not close the mini player." },
+    );
 
-  const handleShuffle = () => runActionWithFeedback(
-    () => toggleShufflePlayback(),
-    { failureMessage: 'Could not change shuffle mode.' },
-  );
+  const handleShuffle = () =>
+    runActionWithFeedback(() => toggleShufflePlayback(), {
+      failureMessage: "Could not change shuffle mode.",
+    });
 
-  const handleRepeat = () => runActionWithFeedback(
-    () => cycleRepeatPlayback(),
-    { failureMessage: 'Could not change repeat mode.' },
-  );
+  const handleRepeat = () =>
+    runActionWithFeedback(() => cycleRepeatPlayback(), {
+      failureMessage: "Could not change repeat mode.",
+    });
 
   return (
-    <div className={`mini-player${isQueueOpen ? ' mini-player--queue-open' : ''}`} data-tauri-drag-region>
+    <div
+      className={`mini-player${isQueueOpen ? " mini-player--queue-open" : ""}`}
+      data-tauri-drag-region
+    >
       {/* Backdrop: blurred artwork wash */}
       <div className="mini-backdrop">
-        {artworkUrl && <img src={artworkUrl} alt="" className="mini-backdrop-img" draggable={false} />}
+        {artworkUrl && (
+          <img
+            src={artworkUrl}
+            alt=""
+            className="mini-backdrop-img"
+            draggable={false}
+          />
+        )}
         <div className="mini-backdrop-overlay" />
       </div>
 
       {/* ── Top row: art + track info + window controls ── */}
       <div className="mini-top" data-tauri-drag-region>
-
         <div className="mini-art" data-tauri-drag-region>
-          {artworkUrl
-            ? <img src={artworkUrl} alt="" draggable={false} />
-            : <div className="mini-art-placeholder"><Music size={28} /></div>}
+          {artworkUrl ? (
+            <img src={artworkUrl} alt="" draggable={false} />
+          ) : (
+            <div className="mini-art-placeholder">
+              <Music size={28} />
+            </div>
+          )}
         </div>
 
-        <div className="mini-track" data-tauri-drag-region title={qualityInfo ? `${qualityInfo.badge}: ${qualityInfo.specs}` : undefined}>
-          <div className="mini-title truncate">{currentTrack?.title ?? 'Nothing playing'}</div>
+        <div
+          className="mini-track"
+          data-tauri-drag-region
+          title={
+            qualityInfo
+              ? `${qualityInfo.badge}: ${qualityInfo.specs}`
+              : undefined
+          }
+        >
+          <div className="mini-title truncate">
+            {currentTrack?.title ?? "Nothing playing"}
+          </div>
           <div
             ref={artistLineRef}
-            className={`mini-artist${artistScrollPx > 0 ? ' is-overflowing' : ''}`}
+            className={`mini-artist${artistScrollPx > 0 ? " is-overflowing" : ""}`}
             title={artistLine}
           >
-            <span style={{ '--mini-artist-scroll': `-${artistScrollPx}px` } as CSSProperties}>
+            <span
+              style={
+                {
+                  "--mini-artist-scroll": `-${artistScrollPx}px`,
+                } as CSSProperties
+              }
+            >
               {artistLine}
             </span>
           </div>
           {qualityInfo && (
             <div className="mini-quality">
-              <span className={`quality-badge ${qualityInfo.isHiRes ? 'hi-res' : qualityInfo.isLossless ? 'lossless' : 'hq'}`}>
+              <span
+                className={`quality-badge ${qualityInfo.isHiRes ? "hi-res" : qualityInfo.isLossless ? "lossless" : "hq"}`}
+              >
                 {qualityInfo.badge}
               </span>
-              <span className="quality-specs truncate">{qualityInfo.specs}</span>
+              <span className="quality-specs truncate">
+                {qualityInfo.specs}
+              </span>
             </div>
           )}
         </div>
 
         <div className="mini-wc" data-tauri-no-drag>
           <button
-            className={`mini-wc-btn${miniPlayerAlwaysOnTop ? ' mini-wc-btn--pinned' : ''}`}
+            type="button"
+            className={`mini-wc-btn${miniPlayerAlwaysOnTop ? " mini-wc-btn--pinned" : ""}`}
             onClick={() => {
               const next = !miniPlayerAlwaysOnTop;
               setMiniPlayerAlwaysOnTop(next);
-              void runActionWithFeedback(() => getCurrentWindow().setAlwaysOnTop(next), {
-                failureMessage: 'Could not update always-on-top.',
-              });
+              void runActionWithFeedback(
+                () => getCurrentWindow().setAlwaysOnTop(next),
+                {
+                  failureMessage: "Could not update always-on-top.",
+                },
+              );
             }}
-            title={miniPlayerAlwaysOnTop ? 'Always on top (on)' : 'Always on top (off)'}
+            title={
+              miniPlayerAlwaysOnTop
+                ? "Always on top (on)"
+                : "Always on top (off)"
+            }
           >
             <Pin size={11} />
           </button>
-          <button className="mini-wc-btn" onClick={onExpand} title="Expand">
+          <button
+            type="button"
+            className="mini-wc-btn"
+            onClick={onExpand}
+            title="Expand"
+          >
             <Maximize2 size={11} />
           </button>
-          <button className="mini-wc-btn mini-wc-btn--close" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
+          <button
+            type="button"
+            className="mini-wc-btn mini-wc-btn--close"
+            onClick={handleClose}
+            title={closeToTray ? backgroundCloseTitle : "Close"}
+          >
             <X size={11} />
           </button>
         </div>
@@ -454,55 +605,78 @@ export default function MiniPlayer({ onExpand }: Props) {
 
         <div className="mini-controls-center">
           <button
-            className={`mini-icon-btn${shuffle ? ' active' : ''}`}
+            type="button"
+            className={`mini-icon-btn${shuffle ? " active" : ""}`}
             onClick={handleShuffle}
             title="Shuffle"
           >
             <Shuffle size={17} />
           </button>
-          <button className="mini-icon-btn" onClick={() => {
-            void runActionWithFeedback(async () => {
-              if (usePlaybackProgressStore.getState().positionSecs > 3) await seekTo(0);
-              else await previousTrack(true);
-            }, { failureMessage: 'Could not go to the previous track.' });
-          }} title={`Restart / previous track (${modifierKey}+←)`}>
+          <button
+            type="button"
+            className="mini-icon-btn"
+            onClick={() => {
+              void runActionWithFeedback(
+                async () => {
+                  if (usePlaybackProgressStore.getState().positionSecs > 3)
+                    await seekTo(0);
+                  else await previousTrack(true);
+                },
+                { failureMessage: "Could not go to the previous track." },
+              );
+            }}
+            title={`Restart / previous track (${modifierKey}+←)`}
+          >
             <SkipBack size={19} fill="currentColor" />
           </button>
           <button
-            className={`play-pause-btn ${isPlaying ? 'is-playing' : ''}`}
+            type="button"
+            className={`play-pause-btn ${isPlaying ? "is-playing" : ""}`}
             onClick={() => {
               void runActionWithFeedback(
-                () => isPlaying ? pausePlayback() : resumePlayback(),
-                { failureMessage: 'Could not change playback state.' },
+                () => (isPlaying ? pausePlayback() : resumePlayback()),
+                { failureMessage: "Could not change playback state." },
               );
             }}
             disabled={!currentTrack}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+            aria-label={isPlaying ? "Pause" : "Play"}
             title="Play / Pause (Space)"
           >
-            <Disc3 size={26} strokeWidth={1.5} className={`vinyl-icon ${isPlaying ? 'is-playing' : ''}`} />
+            <Disc3
+              size={26}
+              strokeWidth={1.5}
+              className={`vinyl-icon ${isPlaying ? "is-playing" : ""}`}
+            />
           </button>
-          <button className="mini-icon-btn" onClick={() => {
-            void runActionWithFeedback(() => nextTrack(true), {
-              failureMessage: 'Could not go to the next track.',
-            });
-          }} title={`Next track (${modifierKey}+→)`}>
+          <button
+            type="button"
+            className="mini-icon-btn"
+            onClick={() => {
+              void runActionWithFeedback(() => nextTrack(true), {
+                failureMessage: "Could not go to the next track.",
+              });
+            }}
+            title={`Next track (${modifierKey}+→)`}
+          >
             <SkipForward size={19} fill="currentColor" />
           </button>
           <button
-            className={`mini-icon-btn${repeatMode !== 'off' ? ' active' : ''}`}
+            type="button"
+            className={`mini-icon-btn${repeatMode !== "off" ? " active" : ""}`}
             onClick={handleRepeat}
             title={`Repeat: ${repeatMode}`}
           >
             <Repeat size={17} />
-            {repeatMode === 'one' && <span className="repeat-one-badge">1</span>}
+            {repeatMode === "one" && (
+              <span className="repeat-one-badge">1</span>
+            )}
           </button>
         </div>
 
         <div className="mini-controls-right">
           <button
             type="button"
-            className={`mini-queue-btn${isQueueOpen ? ' active' : ''}`}
+            className={`mini-queue-btn${isQueueOpen ? " active" : ""}`}
             onClick={() => setQueueOpen(!isQueueOpen)}
             title="Play queue"
             aria-label="Play queue"
@@ -518,7 +692,6 @@ export default function MiniPlayer({ onExpand }: Props) {
           <QueuePanel compact />
         </div>
       )}
-
     </div>
   );
 }

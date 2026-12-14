@@ -1,4 +1,7 @@
-import type { PlaybackProgressPayload, PlaybackState } from "../../shared/types";
+import type {
+  PlaybackProgressPayload,
+  PlaybackState,
+} from "../../shared/types";
 
 export interface PlaybackCursor {
   generation: number;

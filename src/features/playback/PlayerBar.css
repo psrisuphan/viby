@@ -11,7 +11,7 @@
   backdrop-filter: blur(40px) saturate(160%);
   -webkit-backdrop-filter: blur(40px) saturate(160%);
   border-top: 1px solid var(--border-glass);
-  
+
   /* Container context for responsive scaling */
   container-type: inline-size;
   container-name: playerbar;
@@ -72,12 +72,16 @@
   border-radius: 50%;
   transform: translate(-50%, -50%) scale(0);
   pointer-events: none;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 0 0 2px var(--accent-glow);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.4),
+    0 0 0 2px var(--accent-glow);
   transition: transform var(--transition-fast);
 }
 
 .progress-bar-thumb.is-smoothing {
-  transition: left 950ms linear, transform var(--transition-fast);
+  transition:
+    left 950ms linear,
+    transform var(--transition-fast);
 }
 
 .progress-bar-thumb.is-seeking {
@@ -120,12 +124,16 @@
 
 /* Glow on artwork when playing */
 .now-playing-art.is-playing {
-  box-shadow: var(--shadow-artwork), 0 0 16px var(--accent-glow);
+  box-shadow:
+    var(--shadow-artwork),
+    0 0 16px var(--accent-glow);
 }
 
 .now-playing-art.is-active,
 .now-playing-art:hover {
-  box-shadow: var(--shadow-artwork), 0 0 0 2px var(--accent);
+  box-shadow:
+    var(--shadow-artwork),
+    0 0 0 2px var(--accent);
 }
 
 .player-artwork-img {
@@ -260,8 +268,12 @@
 }
 
 @keyframes spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .repeat-one-badge {
@@ -378,7 +390,10 @@
   border: 1px solid var(--border);
   opacity: 0;
   visibility: hidden;
-  transition: opacity var(--transition-fast), transform var(--transition-fast), visibility var(--transition-fast);
+  transition:
+    opacity var(--transition-fast),
+    transform var(--transition-fast),
+    visibility var(--transition-fast);
 }
 
 .volume-tooltip.visible {
@@ -388,7 +403,7 @@
 }
 
 .volume-tooltip::after {
-  content: '';
+  content: "";
   position: absolute;
   bottom: -4px;
   left: 50%;
@@ -404,7 +419,7 @@
   .volume-slider-wrapper {
     display: none;
   }
-  
+
   .quality-info--center .quality-specs {
     display: none;
   }
@@ -415,16 +430,16 @@
   .repeat-btn {
     display: none !important;
   }
-  
+
   .quality-info--center {
     display: none !important;
   }
-  
+
   .quality-info--left {
     display: flex !important;
     margin-top: 2px;
   }
-  
+
   .quality-info--left .quality-specs {
     display: none !important; /* Hide verbose quality specs on compact views to prevent text clipping */
   }
@@ -432,7 +447,7 @@
   .player-content {
     padding: 0 var(--space-md);
   }
-  
+
   .time-display {
     padding: 0 var(--space-md);
   }

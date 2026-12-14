@@ -177,7 +177,9 @@
   border: 1px solid var(--border-glass);
   border-radius: 6px;
   background: transparent;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
 .track-eq-toggle-thumb {
@@ -185,7 +187,9 @@
   height: 12px;
   border-radius: 4px;
   background: var(--text-tertiary);
-  transition: transform var(--transition-fast), background var(--transition-fast);
+  transition:
+    transform var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .track-eq-toggle-switch:hover .track-eq-toggle-track {
@@ -203,7 +207,10 @@
   background: var(--accent-subtle);
 }
 
-.track-eq-toggle-switch input:checked + .track-eq-toggle-track .track-eq-toggle-thumb {
+.track-eq-toggle-switch
+  input:checked
+  + .track-eq-toggle-track
+  .track-eq-toggle-thumb {
   transform: translateX(14px);
   background: var(--accent);
 }
@@ -249,7 +256,9 @@
   color: var(--text-tertiary);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .track-eq-reset:hover {
@@ -406,7 +415,9 @@
   color: var(--text-tertiary);
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .track-eq-settings-link:hover {

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { compareDiagnostics } from "./biome-budget.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const biome = resolve(root, "node_modules", ".bin", "biome");
@@ -110,37 +111,17 @@ if (summary.errors > 0 ? !expectedErrorSummary : stderrSummary.length > 0) {
 const baseline = JSON.parse(
   readFileSync(resolve(root, "scripts/biome-baseline.json"), "utf8"),
 );
-const actualCounts = new Map();
-for (const diagnostic of report.diagnostics) {
-  actualCounts.set(
-    diagnostic.category,
-    (actualCounts.get(diagnostic.category) ?? 0) + 1,
-  );
-}
-
-const regressions = [];
-for (const [category, actual] of actualCounts) {
-  const allowed = baseline.diagnosticsByCategory[category] ?? 0;
-  if (actual > allowed) regressions.push({ category, actual, allowed });
-}
-
+const { regressions, allowedTotal } = compareDiagnostics(
+  report.diagnostics,
+  baseline.diagnosticsByFile,
+);
 if (regressions.length > 0) {
-  console.error(
-    "Frontend lint/format diagnostics exceed the recorded baseline:",
-  );
-  for (const regression of regressions) {
-    console.error(
-      `  ${regression.category}: ${regression.actual} (baseline ${regression.allowed})`,
-    );
+  console.error("Frontend diagnostics exceed the per-file baseline:");
+  for (const { file, category, actual, allowed } of regressions) {
+    console.error(`  ${file} ${category}: ${actual} (baseline ${allowed})`);
   }
   process.exit(1);
 }
-
-const total = [...actualCounts.values()].reduce((sum, count) => sum + count, 0);
-const baselineTotal = Object.values(baseline.diagnosticsByCategory).reduce(
-  (sum, count) => sum + count,
-  0,
-);
 console.log(
-  `Frontend diagnostics: ${total}; recorded baseline: ${baselineTotal}.`,
+  `Frontend diagnostics: ${report.diagnostics.length}; recorded baseline: ${allowedTotal}.`,
 );

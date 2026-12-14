@@ -38,7 +38,9 @@ export function parseCurveDatabase(value: unknown): CurveDatabase {
   }
 
   if (!isFiniteNumberArray(value.meta.frequencies)) {
-    throw new Error("Invalid database format: frequencies are missing or invalid");
+    throw new Error(
+      "Invalid database format: frequencies are missing or invalid",
+    );
   }
 
   const curves: Record<string, { d: number[] }> = {};
@@ -84,7 +86,9 @@ function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
 export async function isDatabaseDownloaded(): Promise<boolean> {
   try {
     const db = await openDb();
-    const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+    const store = db
+      .transaction(STORE_NAME, "readonly")
+      .objectStore(STORE_NAME);
     return (await idbRequest(store.count())) > 10;
   } catch {
     return false;
@@ -101,8 +105,13 @@ export async function downloadDatabase(
   onProgress: (percent: number) => void,
 ): Promise<number> {
   const [rawData, rawManifest] = await Promise.all([
-    fetchJson("https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/curves.json", onProgress),
-    fetchJson("https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/manifest.json"),
+    fetchJson(
+      "https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/curves.json",
+      onProgress,
+    ),
+    fetchJson(
+      "https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/manifest.json",
+    ),
   ]);
   const data = parseCurveDatabase(rawData);
   const manifest = parseManifestData(rawManifest);
@@ -133,9 +142,15 @@ export async function downloadDatabase(
   });
 }
 
-async function fetchJson(url: string, onProgress?: (percent: number) => void): Promise<unknown> {
+async function fetchJson(
+  url: string,
+  onProgress?: (percent: number) => void,
+): Promise<unknown> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+  const timeout = window.setTimeout(
+    () => controller.abort(),
+    DOWNLOAD_TIMEOUT_MS,
+  );
   try {
     const response = await fetch(url, { signal: controller.signal });
     if (!response.ok) {
@@ -147,11 +162,15 @@ async function fetchJson(url: string, onProgress?: (percent: number) => void): P
     if (totalBytes > MAX_DATABASE_BYTES) {
       throw new Error("Database download exceeds the 50 MB limit");
     }
-    const text = await readBoundedResponse(response, MAX_DATABASE_BYTES, (loadedBytes) => {
-      if (onProgress && totalBytes > 0) {
-        onProgress(Math.min(0.99, loadedBytes / totalBytes));
-      }
-    });
+    const text = await readBoundedResponse(
+      response,
+      MAX_DATABASE_BYTES,
+      (loadedBytes) => {
+        if (onProgress && totalBytes > 0) {
+          onProgress(Math.min(0.99, loadedBytes / totalBytes));
+        }
+      },
+    );
 
     onProgress?.(0.99); // Parsing JSON next
     return JSON.parse(text);
@@ -205,7 +224,9 @@ export async function fetchManifest(): Promise<OnlineDevice[]> {
   const data = await idbRequest<unknown>(store.get("meta:manifest"));
 
   if (!isRecord(data) || !isRecord(data.iems)) {
-    throw new Error("Search manifest not cached. Please download the database.");
+    throw new Error(
+      "Search manifest not cached. Please download the database.",
+    );
   }
 
   const devices: OnlineDevice[] = [];

@@ -7,13 +7,13 @@ import {
   onQueueChanged,
   onQueuePositionChanged,
 } from "../../infrastructure/ipc/tauri";
-import { isPlaybackDebugEnabled, logPlaybackDebug } from "../../shared/utils/debug";
+import {
+  isPlaybackDebugEnabled,
+  logPlaybackDebug,
+} from "../../shared/utils/debug";
 import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
-import {
-  PlaybackSyncOrder,
-  QueueSnapshotOrder,
-} from "./playbackSyncOrder";
+import { PlaybackSyncOrder, QueueSnapshotOrder } from "./playbackSyncOrder";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
 

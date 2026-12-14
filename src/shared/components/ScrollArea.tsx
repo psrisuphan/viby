@@ -1,12 +1,12 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
+  type HTMLAttributes,
+  type ReactNode,
   useCallback,
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
-  type HTMLAttributes,
 } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import CustomScrollbar from "./CustomScrollbar";
 
 export type ScrollAreaOrientation = "vertical" | "horizontal";
@@ -94,6 +94,7 @@ export default function ScrollArea({
       {controls ? (
         <div className="scroll-area__controls">
           <button
+            type="button"
             className="scroll-area__control"
             onClick={() => scroll(-1)}
             disabled={!canScrollBack}
@@ -102,6 +103,7 @@ export default function ScrollArea({
             <ChevronLeft size={20} />
           </button>
           <button
+            type="button"
             className="scroll-area__control"
             onClick={() => scroll(1)}
             disabled={!canScrollForward}

@@ -3,8 +3,8 @@
 // Manages library data (tracks, albums, etc.)
 // ============================================
 
-import { create } from 'zustand';
-import type { Album, Artist, Playlist, Track } from '../../shared/types';
+import { create } from "zustand";
+import type { Album, Artist, Playlist, Track } from "../../shared/types";
 
 interface LibraryState {
   tracks: Track[];
@@ -14,7 +14,7 @@ interface LibraryState {
   isLoaded: boolean;
   isLoading: boolean;
   libraryLoadError: string | null;
-  
+
   isScanning: boolean;
   scanProgress: number; // 0-100
   scanStatusText: string;
@@ -26,10 +26,12 @@ interface LibraryState {
   setAlbums: (albums: Album[]) => void;
   setArtists: (artists: Artist[]) => void;
   setPlaylists: (playlists: Playlist[]) => void;
-  setLibraryData: (data: Pick<LibraryState, 'tracks' | 'albums' | 'artists' | 'playlists'>) => void;
+  setLibraryData: (
+    data: Pick<LibraryState, "tracks" | "albums" | "artists" | "playlists">,
+  ) => void;
   setLibraryLoading: () => void;
   setLibraryLoadError: (error: string | null) => void;
-  
+
   setScanState: (
     isScanning: boolean,
     progress: number,
@@ -47,10 +49,10 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   isLoaded: false,
   isLoading: true,
   libraryLoadError: null,
-  
+
   isScanning: false,
   scanProgress: 0,
-  scanStatusText: '',
+  scanStatusText: "",
   scanError: null,
   scanNotice: null,
 
@@ -58,15 +60,24 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   setAlbums: (albums) => set({ albums }),
   setArtists: (artists) => set({ artists }),
   setPlaylists: (playlists) => set({ playlists }),
-  setLibraryData: (data) => set({ ...data, isLoaded: true, isLoading: false, libraryLoadError: null }),
+  setLibraryData: (data) =>
+    set({ ...data, isLoaded: true, isLoading: false, libraryLoadError: null }),
   setLibraryLoading: () => set({ isLoading: true, libraryLoadError: null }),
-  setLibraryLoadError: (libraryLoadError) => set({ libraryLoadError, isLoading: false }),
-  
-  setScanState: (isScanning, progress, text, scanError = null, scanNotice = null) => set({
+  setLibraryLoadError: (libraryLoadError) =>
+    set({ libraryLoadError, isLoading: false }),
+
+  setScanState: (
     isScanning,
-    scanProgress: progress,
-    scanStatusText: text,
-    scanError,
-    scanNotice,
-  }),
+    progress,
+    text,
+    scanError = null,
+    scanNotice = null,
+  ) =>
+    set({
+      isScanning,
+      scanProgress: progress,
+      scanStatusText: text,
+      scanError,
+      scanNotice,
+    }),
 }));

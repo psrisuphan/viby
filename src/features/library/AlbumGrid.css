@@ -1,203 +1,208 @@
 .album-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-	gap: var(--space-lg);
-	padding: var(--space-sm) 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--space-lg);
+  padding: var(--space-sm) 0;
 }
 
 .album-grid-horizontal-wrapper {
-	overflow: hidden;
+  overflow: hidden;
 }
 
 .album-grid.horizontal {
-	display: flex;
-	overflow-x: auto;
-	overflow-y: hidden;
-	padding-bottom: var(--space-lg);
-	scrollbar-width: none;
-	-ms-overflow-style: none;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: var(--space-lg);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 .album-grid.horizontal::-webkit-scrollbar {
-	display: none;
+  display: none;
 }
 
 .album-grid.horizontal .album-card {
-	flex: 0 0 auto;
-	width: 190px;
+  flex: 0 0 auto;
+  width: 190px;
 }
 
 .album-card {
-	display: flex;
-	flex-direction: column;
-	gap: var(--space-sm);
-	padding: var(--space-sm);
-	background: transparent;
-	border-radius: var(--radius-lg);
-	transition:
-		background var(--transition-base),
-		transform var(--transition-base);
-	cursor: pointer;
-	will-change: transform;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-sm);
+  background: transparent;
+  border-radius: var(--radius-lg);
+  transition:
+    background var(--transition-base),
+    transform var(--transition-base);
+  cursor: pointer;
+  will-change: transform;
 }
 
 .album-card:hover {
-	background: var(--border-subtle);
-	transform: translateY(-2px);
+  background: var(--border-subtle);
+  transform: translateY(-2px);
 }
 
 .album-art-container {
-	width: 100%;
-	aspect-ratio: 1;
-	position: relative;
-	border-radius: var(--radius-md);
-	overflow: hidden;
-	background: var(--bg-elevated);
-	box-shadow: var(--shadow-md);
-	transition:
-		box-shadow var(--transition-base),
-		transform var(--transition-base);
-	will-change: transform;
+  width: 100%;
+  aspect-ratio: 1;
+  position: relative;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  transition:
+    box-shadow var(--transition-base),
+    transform var(--transition-base);
+  will-change: transform;
 }
 
 .album-open-control {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-	padding: 0;
-	border: 0;
-	background: transparent;
-	color: inherit;
-	cursor: pointer;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
 .album-open-control:focus-visible,
 .album-title-action:focus-visible {
-	outline: 2px solid var(--accent);
-	outline-offset: -2px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .album-card:hover .album-art-container {
-	box-shadow:
-		var(--shadow-lg),
-		0 0 20px hsla(0, 0%, 0%, 0.3);
+  box-shadow:
+    var(--shadow-lg),
+    0 0 20px hsla(0, 0%, 0%, 0.3);
 }
 
 .album-art-image {
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-	transition: transform var(--transition-slow);
-	will-change: transform;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--transition-slow);
+  will-change: transform;
 }
 
 .album-card:hover .album-art-image {
-	transform: scale(1.04);
+  transform: scale(1.04);
 }
 
 .album-art-placeholder {
-	width: 100%;
-	height: 100%;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	background: var(--bg-elevated);
-	color: var(--text-tertiary);
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-elevated);
+  color: var(--text-tertiary);
 }
 
 .album-hover-overlay {
-	position: absolute;
-	inset: 0;
-	background: hsla(0, 0%, 0%, 0.45);
-	display: flex;
-	align-items: flex-end;
-	justify-content: flex-end;
-	padding: var(--space-md);
-	opacity: 0;
-	transition: opacity var(--transition-base);
-	pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: hsla(0, 0%, 0%, 0.45);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: var(--space-md);
+  opacity: 0;
+  transition: opacity var(--transition-base);
+  pointer-events: none;
 }
 
 .album-card:hover .album-hover-overlay {
-	opacity: 1;
+  opacity: 1;
 }
 
 .album-hover-overlay:focus-within {
-	opacity: 1;
+  opacity: 1;
 }
 
 .play-album-btn {
-	width: 48px;
-	height: 48px;
-	border-radius: 50%;
-	border: 1px solid var(--border-hover);
-	background: var(--bg-glass);
-	color: var(--text-primary);
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	transform: translateY(8px) scale(0.9);
-	transition: all var(--transition-base);
-	box-shadow: var(--shadow-md), inset 0 1px 0 var(--surface-highlight-strong);
-	backdrop-filter: blur(14px) saturate(150%);
-	-webkit-backdrop-filter: blur(14px) saturate(150%);
-	will-change: transform;
-	position: relative;
-	z-index: 1;
-	pointer-events: auto;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1px solid var(--border-hover);
+  background: var(--bg-glass);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: translateY(8px) scale(0.9);
+  transition: all var(--transition-base);
+  box-shadow:
+    var(--shadow-md),
+    inset 0 1px 0 var(--surface-highlight-strong);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  will-change: transform;
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
 }
 
 .album-card:hover .play-album-btn,
 .play-album-btn:focus-visible {
-	transform: translateY(0) scale(1);
+  transform: translateY(0) scale(1);
 }
 
 .play-album-btn:hover {
-	transform: translateY(0) scale(1.08);
-	border-color: var(--accent);
-	background: var(--accent-subtle-mid);
-	color: var(--accent);
-	box-shadow: var(--shadow-glow);
+  transform: translateY(0) scale(1.08);
+  border-color: var(--accent);
+  background: var(--accent-subtle-mid);
+  color: var(--accent);
+  box-shadow: var(--shadow-glow);
 }
 
 .album-info {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	padding: 0 var(--space-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 var(--space-xs);
 }
 
 .album-title {
-	font-size: var(--font-size-md);
-	font-weight: var(--font-weight-medium);
-	color: var(--text-primary);
-	letter-spacing: -0.01em;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
 }
 
 .album-title-action {
-	width: 100%;
-	padding: 0;
-	border: 0;
-	background: transparent;
-	font: inherit;
-	font-size: var(--font-size-md);
-	font-weight: var(--font-weight-medium);
-	color: var(--text-primary);
-	letter-spacing: -0.01em;
-	text-align: left;
-	cursor: pointer;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  text-align: left;
+  cursor: pointer;
 }
 
 .album-artist {
-	display: block;
-	width: fit-content;
-	max-width: 100%;
-	align-self: flex-start;
-	padding: 0;
-	font-size: var(--font-size-sm);
-	color: var(--text-tertiary);
-	text-align: left;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  align-self: flex-start;
+  padding: 0;
+  font-size: var(--font-size-sm);
+  color: var(--text-tertiary);
+  text-align: left;
 }
 
-.album-artist:hover { color: var(--accent-text); text-decoration: underline; }
+.album-artist:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
+}

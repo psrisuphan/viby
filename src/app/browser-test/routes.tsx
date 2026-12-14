@@ -15,7 +15,12 @@ import {
 } from "../../infrastructure/ipc/browser-shims/core";
 import { emitBrowserTestEvent } from "../../infrastructure/ipc/browser-shims/event";
 import { mockAlbums } from "../../infrastructure/ipc/browser-shims/mocks";
-import { clearHistory, scanLibrary, showMiniPlayer, showTheaterMode } from "../../infrastructure/ipc/tauri";
+import {
+  clearHistory,
+  scanLibrary,
+  showMiniPlayer,
+  showTheaterMode,
+} from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";

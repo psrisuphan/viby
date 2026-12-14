@@ -540,6 +540,7 @@ export default function EqualizerTab({
         <div className="eq-mode-row">
           <div className="eq-mode-selector">
             <button
+              type="button"
               className={`eq-mode-btn${!isPeq ? " active" : ""}`}
               onClick={() => handleModeChange("graphic")}
               disabled={disabled}
@@ -547,6 +548,7 @@ export default function EqualizerTab({
               Graphic EQ
             </button>
             <button
+              type="button"
               className={`eq-mode-btn${isPeq ? " active" : ""}`}
               onClick={() => handleModeChange("parametric")}
               disabled={disabled}
@@ -557,6 +559,7 @@ export default function EqualizerTab({
 
           {isPeq && (
             <button
+              type="button"
               className="eq-peq-config-btn"
               onClick={onToggleExpand}
               disabled={disabled}
@@ -601,6 +604,7 @@ export default function EqualizerTab({
               </div>
               <div className="eq-peq-header-actions">
                 <button
+                  type="button"
                   className="eq-pill"
                   disabled={disabled}
                   onClick={handleImportEq}
@@ -609,6 +613,7 @@ export default function EqualizerTab({
                   <Plus size={12} /> Import EQ
                 </button>
                 <button
+                  type="button"
                   className="eq-pill"
                   disabled={disabled || isFlat}
                   onClick={resetFlat}
@@ -673,6 +678,7 @@ export default function EqualizerTab({
 
                 {/* Row-sized Plus symbol button for adding filters */}
                 <button
+                  type="button"
                   className="eq-band-row-add"
                   disabled={disabled}
                   onClick={handlePeqAdd}
@@ -697,6 +703,7 @@ export default function EqualizerTab({
                   Headphone Measurements
                 </span>
                 <button
+                  type="button"
                   className="eq-pill eq-pill--save"
                   onClick={() => setIsOnlineDbOpen(true)}
                   disabled={disabled}
@@ -707,6 +714,7 @@ export default function EqualizerTab({
                   <span>Online</span>
                 </button>
                 <button
+                  type="button"
                   className="eq-pill eq-pill--save"
                   onClick={handleImportMeasurement}
                   disabled={disabled}
@@ -735,6 +743,7 @@ export default function EqualizerTab({
                           className={`eq-measurement-manager-row${isSel ? " active" : ""}`}
                         >
                           <button
+                            type="button"
                             className="eq-measurement-manager-toggle"
                             onClick={() => toggleMeasurement(m.name)}
                             disabled={disabled}
@@ -751,6 +760,7 @@ export default function EqualizerTab({
                             </span>
                           </button>
                           <button
+                            type="button"
                             className="eq-measurement-manager-delete-btn"
                             onClick={() =>
                               setPendingCurveDelete({
@@ -821,6 +831,7 @@ export default function EqualizerTab({
                           const { glowClass } = getTargetColor(t.name);
                           return (
                             <button
+                              type="button"
                               key={t.name}
                               className={`eq-target-btn${isSel ? ` is-selected ${glowClass}` : ""}`}
                               onClick={() => toggleTarget(t.name)}
@@ -854,6 +865,7 @@ export default function EqualizerTab({
                           const { glowClass } = getTargetColor(t.name);
                           return (
                             <button
+                              type="button"
                               key={t.name}
                               className={`eq-target-btn${isSel ? ` is-selected ${glowClass}` : ""}`}
                               onClick={() => toggleTarget(t.name)}
@@ -903,6 +915,7 @@ export default function EqualizerTab({
                                 }}
                               >
                                 <button
+                                  type="button"
                                   className={`eq-target-btn${isSel ? ` is-selected ${glowClass}` : ""}`}
                                   onClick={() => toggleTarget(t.name)}
                                   disabled={disabled}
@@ -910,6 +923,7 @@ export default function EqualizerTab({
                                   {t.name}
                                 </button>
                                 <button
+                                  type="button"
                                   className="eq-target-btn-delete"
                                   onClick={() =>
                                     setPendingCurveDelete({
@@ -953,6 +967,7 @@ export default function EqualizerTab({
 
                 {/* Import Button */}
                 <button
+                  type="button"
                   className="eq-target-btn eq-target-btn--import"
                   onClick={handleImportTarget}
                   disabled={disabled}
@@ -978,6 +993,7 @@ export default function EqualizerTab({
                 }}
               >
                 <button
+                  type="button"
                   className="eq-pill eq-pill--autoeq"
                   disabled={!canAutoEq}
                   onClick={handleAutoEq}
@@ -1131,6 +1147,7 @@ export default function EqualizerTab({
 
           <div className="eq-actions">
             <button
+              type="button"
               className="eq-pill"
               disabled={geqDisabled || isFlat}
               onClick={resetFlat}
@@ -1145,6 +1162,7 @@ export default function EqualizerTab({
               <span>My Presets</span>
               {!saving && (
                 <button
+                  type="button"
                   className="eq-pill eq-pill--save"
                   disabled={geqDisabled}
                   onClick={startSave}
@@ -1174,6 +1192,7 @@ export default function EqualizerTab({
                   }}
                 />
                 <button
+                  type="button"
                   className="eq-save-btn eq-save-btn--ok"
                   onClick={confirmSave}
                   disabled={!draftName.trim()}
@@ -1182,6 +1201,7 @@ export default function EqualizerTab({
                   <Check size={14} />
                 </button>
                 <button
+                  type="button"
                   className="eq-save-btn"
                   onClick={cancelSave}
                   title="Cancel"
@@ -1203,6 +1223,7 @@ export default function EqualizerTab({
                   className={`eq-userpill${isActiveUserPreset(p) ? " eq-userpill--active" : ""}${geqDisabled ? " is-disabled" : ""}`}
                 >
                   <button
+                    type="button"
                     className="eq-userpill-apply"
                     disabled={geqDisabled}
                     onClick={() => applyUserPreset(p)}
@@ -1210,6 +1231,7 @@ export default function EqualizerTab({
                     {p.name}
                   </button>
                   <button
+                    type="button"
                     className="eq-userpill-del"
                     disabled={geqDisabled}
                     title="Delete preset"

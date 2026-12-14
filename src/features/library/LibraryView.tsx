@@ -126,6 +126,7 @@ function GenreFilter({ genres, selected, onChange }: GenreFilterProps) {
   return (
     <div className="genre-filter" ref={containerRef}>
       <button
+        type="button"
         ref={buttonRef}
         className={`genre-filter-btn${selected.length > 0 ? " genre-filter-btn--active" : ""}`}
         onClick={() => setOpen((o) => !o)}
@@ -153,6 +154,7 @@ function GenreFilter({ genres, selected, onChange }: GenreFilterProps) {
               <span className="genre-dropdown-title">Filter by Genre</span>
               {selected.length > 0 && (
                 <button
+                  type="button"
                   className="genre-dropdown-clear"
                   onClick={() => onChange([])}
                 >
@@ -166,6 +168,7 @@ function GenreFilter({ genres, selected, onChange }: GenreFilterProps) {
                   const isSelected = selected.includes(genre);
                   return (
                     <button
+                      type="button"
                       key={genre}
                       className={`genre-option${isSelected ? " selected" : ""}`}
                       onClick={() => toggle(genre)}
@@ -380,6 +383,7 @@ export default function LibraryView() {
                 aria-label="Song view"
               >
                 <button
+                  type="button"
                   className={`album-view-toggle-btn${songViewMode === "artwork" ? " active" : ""}`}
                   onClick={() => setSongViewMode("artwork")}
                   title="Artwork view"
@@ -389,6 +393,7 @@ export default function LibraryView() {
                   <span>Artwork</span>
                 </button>
                 <button
+                  type="button"
                   className={`album-view-toggle-btn${songViewMode === "compact" ? " active" : ""}`}
                   onClick={() => setSongViewMode("compact")}
                   title="Compact view"
@@ -410,6 +415,7 @@ export default function LibraryView() {
                   aria-label="Album view"
                 >
                   <button
+                    type="button"
                     className={`album-view-toggle-btn${albumViewMode === "grid" ? " active" : ""}`}
                     onClick={() => setAlbumViewMode("grid")}
                     title="Grid view"
@@ -419,6 +425,7 @@ export default function LibraryView() {
                     <span>Grid</span>
                   </button>
                   <button
+                    type="button"
                     className={`album-view-toggle-btn${albumViewMode === "list" ? " active" : ""}`}
                     onClick={() => setAlbumViewMode("list")}
                     title="List view"
@@ -449,6 +456,7 @@ export default function LibraryView() {
               />
               {songQuery && (
                 <button
+                  type="button"
                   className="songs-search-clear"
                   onClick={() => {
                     setSongQuery("");
@@ -463,6 +471,7 @@ export default function LibraryView() {
 
             <div className="songs-actions">
               <button
+                type="button"
                 className="btn btn-primary songs-action-btn"
                 onClick={handlePlayAllSongs}
                 disabled={filteredTracks.length === 0}
@@ -471,6 +480,7 @@ export default function LibraryView() {
                 <span>Play All</span>
               </button>
               <button
+                type="button"
                 className="btn btn-ghost songs-action-btn"
                 onClick={handleShuffleAllSongs}
                 disabled={filteredTracks.length === 0}
@@ -509,6 +519,7 @@ export default function LibraryView() {
                 />
                 {albumQuery && (
                   <button
+                    type="button"
                     className="songs-search-clear"
                     onClick={() => {
                       setAlbumQuery("");
@@ -542,6 +553,7 @@ export default function LibraryView() {
                 />
                 {artistQuery && (
                   <button
+                    type="button"
                     className="songs-search-clear"
                     onClick={() => {
                       setArtistQuery("");

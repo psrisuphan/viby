@@ -1,30 +1,272 @@
 {
-  "baselineCommit": "80868ea34ef710270d58f709246e3b0de4ace23a",
+  "baselineCommit": "29eab23b397a44b7f6a05b7133ccd843e16da7ed",
   "biomeVersion": "2.6.10",
-  "diagnosticsByCategory": {
-    "assist/source/organizeImports": 51,
-    "format": 93,
-    "lint/a11y/noAutofocus": 5,
-    "lint/a11y/noLabelWithoutControl": 7,
-    "lint/a11y/noStaticElementInteractions": 16,
-    "lint/a11y/noSvgWithoutTitle": 2,
-    "lint/a11y/useAriaPropsSupportedByRole": 2,
-    "lint/a11y/useButtonType": 143,
-    "lint/a11y/useKeyWithClickEvents": 6,
-    "lint/a11y/useSemanticElements": 7,
-    "lint/complexity/noImportantStyles": 161,
-    "lint/complexity/useOptionalChain": 5,
-    "lint/correctness/noUnsafeFinally": 1,
-    "lint/correctness/useExhaustiveDependencies": 31,
-    "lint/correctness/useHookAtTopLevel": 2,
-    "lint/style/noDescendingSpecificity": 94,
-    "lint/style/noNonNullAssertion": 28,
-    "lint/style/useExponentiationOperator": 3,
-    "lint/style/useImportType": 2,
-    "lint/suspicious/noApproximativeNumericConstant": 3,
-    "lint/suspicious/noArrayIndexKey": 8,
-    "lint/suspicious/noExplicitAny": 16,
-    "lint/suspicious/noGlobalIsNan": 1,
-    "lint/suspicious/useIterableCallbackReturn": 11
+  "diagnosticsByFile": {
+    ".github/labeler.yml": {
+      "format": 1
+    },
+    ".github/release-drafter.yml": {
+      "format": 1
+    },
+    ".github/workflows/release-drafter.yml": {
+      "format": 1
+    },
+    ".github/workflows/security.yml": {
+      "format": 1
+    },
+    "public/tauri.svg": {
+      "lint/a11y/noSvgWithoutTitle": 1
+    },
+    "README.md": {
+      "format": 1
+    },
+    "scripts/measure-memory.mjs": {
+      "format": 1,
+      "lint/correctness/noUnsafeFinally": 1
+    },
+    "src-tauri/tests/fixtures/autoeq_baseline.json": {
+      "format": 1
+    },
+    "src-tauri/vendor/souvlaki/README.md": {
+      "format": 1
+    },
+    "src/app/App.css": {
+      "lint/complexity/noImportantStyles": 3,
+      "lint/style/noDescendingSpecificity": 2
+    },
+    "src/app/App.tsx": {
+      "lint/suspicious/useIterableCallbackReturn": 1
+    },
+    "src/app/browser-test/T14KeyboardRoute.tsx": {
+      "lint/a11y/useSemanticElements": 1
+    },
+    "src/app/layout/Sidebar.css": {
+      "lint/complexity/noImportantStyles": 26,
+      "lint/style/noDescendingSpecificity": 1
+    },
+    "src/app/layout/Sidebar.tsx": {
+      "lint/a11y/noAutofocus": 1,
+      "lint/a11y/useAriaPropsSupportedByRole": 1
+    },
+    "src/app/layout/Titlebar.css": {
+      "lint/style/noDescendingSpecificity": 3
+    },
+    "src/app/layout/Titlebar.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/correctness/useExhaustiveDependencies": 2
+    },
+    "src/features/equalizer/autoeq.ts": {
+      "lint/style/useImportType": 1
+    },
+    "src/features/equalizer/EqGraph.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 7,
+      "lint/style/noNonNullAssertion": 1,
+      "lint/style/useExponentiationOperator": 3,
+      "lint/style/useImportType": 1
+    },
+    "src/features/equalizer/EqNumericField.tsx": {
+      "lint/a11y/noAutofocus": 1,
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/suspicious/noGlobalIsNan": 1
+    },
+    "src/features/equalizer/EqualizerGraphic.css": {
+      "lint/style/noDescendingSpecificity": 5
+    },
+    "src/features/equalizer/EqualizerPeqBands.css": {
+      "lint/complexity/noImportantStyles": 26,
+      "lint/style/noDescendingSpecificity": 3
+    },
+    "src/features/equalizer/EqualizerPeqControls.css": {
+      "lint/style/noDescendingSpecificity": 3
+    },
+    "src/features/equalizer/EqualizerPeqCurves.css": {
+      "lint/style/noDescendingSpecificity": 2
+    },
+    "src/features/equalizer/EqualizerPeqWorkspace.css": {
+      "lint/complexity/noImportantStyles": 14,
+      "lint/style/noDescendingSpecificity": 3
+    },
+    "src/features/equalizer/EqualizerPresets.css": {
+      "lint/style/noDescendingSpecificity": 3
+    },
+    "src/features/equalizer/EqualizerTab.tsx": {
+      "lint/a11y/noAutofocus": 1,
+      "lint/correctness/useExhaustiveDependencies": 1,
+      "lint/suspicious/noArrayIndexKey": 1,
+      "lint/suspicious/noExplicitAny": 6,
+      "lint/suspicious/useIterableCallbackReturn": 1
+    },
+    "src/features/equalizer/OnlineDbModal.css": {
+      "lint/style/noDescendingSpecificity": 1
+    },
+    "src/features/equalizer/OnlineDbModal.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 1,
+      "lint/suspicious/noExplicitAny": 2
+    },
+    "src/features/equalizer/PeqPresetControls.tsx": {
+      "lint/a11y/noAutofocus": 1
+    },
+    "src/features/equalizer/TrackGraphicEqModal.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 1
+    },
+    "src/features/home/HomeView.css": {
+      "lint/style/noDescendingSpecificity": 13
+    },
+    "src/features/home/HomeView.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/correctness/useExhaustiveDependencies": 3,
+      "lint/suspicious/useIterableCallbackReturn": 3
+    },
+    "src/features/library/AlbumDetails.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 2
+    },
+    "src/features/library/AlbumGrid.css": {
+      "lint/style/noDescendingSpecificity": 6
+    },
+    "src/features/library/AlbumGrid.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/a11y/noSvgWithoutTitle": 1,
+      "lint/style/noNonNullAssertion": 5,
+      "lint/suspicious/noArrayIndexKey": 2
+    },
+    "src/features/library/AlbumList.css": {
+      "lint/style/noDescendingSpecificity": 3
+    },
+    "src/features/library/AlbumList.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/style/noNonNullAssertion": 5
+    },
+    "src/features/library/ArtistList.tsx": {
+      "lint/style/noNonNullAssertion": 5
+    },
+    "src/features/library/FolderManagementModal.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 1,
+      "lint/suspicious/noArrayIndexKey": 1
+    },
+    "src/features/library/LibraryView.tsx": {
+      "lint/a11y/useAriaPropsSupportedByRole": 1,
+      "lint/a11y/useSemanticElements": 2,
+      "lint/complexity/useOptionalChain": 2,
+      "lint/correctness/useExhaustiveDependencies": 1,
+      "lint/suspicious/noExplicitAny": 2
+    },
+    "src/features/library/SongTable.css": {
+      "lint/style/noDescendingSpecificity": 4
+    },
+    "src/features/library/SongTable.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 2,
+      "lint/style/noNonNullAssertion": 5,
+      "lint/suspicious/noExplicitAny": 1
+    },
+    "src/features/playback/FullscreenPlayer.css": {
+      "lint/complexity/noImportantStyles": 8,
+      "lint/style/noDescendingSpecificity": 4
+    },
+    "src/features/playback/FullscreenPlayer.tsx": {
+      "lint/a11y/noStaticElementInteractions": 2,
+      "lint/a11y/useKeyWithClickEvents": 1,
+      "lint/correctness/useExhaustiveDependencies": 1,
+      "lint/style/noNonNullAssertion": 3,
+      "lint/suspicious/noArrayIndexKey": 1,
+      "lint/suspicious/noExplicitAny": 1
+    },
+    "src/features/playback/MiniPlayer.css": {
+      "lint/style/noDescendingSpecificity": 1
+    },
+    "src/features/playback/MiniPlayer.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/correctness/useExhaustiveDependencies": 2,
+      "lint/style/noNonNullAssertion": 1
+    },
+    "src/features/playback/PlayerBar.css": {
+      "lint/complexity/noImportantStyles": 30,
+      "lint/style/noDescendingSpecificity": 2
+    },
+    "src/features/playback/PlayerBar.tsx": {
+      "lint/a11y/noStaticElementInteractions": 3,
+      "lint/a11y/useKeyWithClickEvents": 2,
+      "lint/complexity/useOptionalChain": 1,
+      "lint/correctness/useExhaustiveDependencies": 2
+    },
+    "src/features/playback/QueuePanel.css": {
+      "lint/complexity/noImportantStyles": 2,
+      "lint/style/noDescendingSpecificity": 7
+    },
+    "src/features/playback/QueuePanel.tsx": {
+      "lint/a11y/noStaticElementInteractions": 2,
+      "lint/a11y/useKeyWithClickEvents": 1,
+      "lint/correctness/useExhaustiveDependencies": 2,
+      "lint/style/noNonNullAssertion": 2,
+      "lint/suspicious/noExplicitAny": 1
+    },
+    "src/features/playback/usePlayerSync.ts": {
+      "lint/suspicious/useIterableCallbackReturn": 2
+    },
+    "src/features/playlist/AddToPlaylistModal.tsx": {
+      "lint/a11y/noAutofocus": 1
+    },
+    "src/features/playlist/PlaylistView.css": {
+      "lint/style/noDescendingSpecificity": 1
+    },
+    "src/features/playlist/PlaylistView.tsx": {
+      "lint/correctness/useExhaustiveDependencies": 1
+    },
+    "src/features/search/SearchModal.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/suspicious/noArrayIndexKey": 2
+    },
+    "src/features/settings/SettingsModal.css": {
+      "lint/style/noDescendingSpecificity": 7
+    },
+    "src/features/settings/SettingsModal.tsx": {
+      "lint/a11y/noLabelWithoutControl": 7,
+      "lint/a11y/useSemanticElements": 3,
+      "lint/correctness/useExhaustiveDependencies": 1
+    },
+    "src/features/settings/settingsStore.ts": {
+      "lint/suspicious/noApproximativeNumericConstant": 2
+    },
+    "src/features/settings/ThemePicker.css": {
+      "lint/style/noDescendingSpecificity": 2
+    },
+    "src/features/settings/ThemePicker.tsx": {
+      "lint/a11y/useSemanticElements": 1
+    },
+    "src/generated/bindings.ts": {
+      "lint/suspicious/noExplicitAny": 2
+    },
+    "src/infrastructure/ipc/tauri.ts": {
+      "lint/suspicious/useIterableCallbackReturn": 4
+    },
+    "src/shared/components/AccessibleDialog.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1,
+      "lint/a11y/useKeyWithClickEvents": 2
+    },
+    "src/shared/components/ContextMenu.tsx": {
+      "lint/suspicious/noArrayIndexKey": 1
+    },
+    "src/shared/components/CustomScrollbar.css": {
+      "lint/style/noDescendingSpecificity": 6
+    },
+    "src/shared/components/Dropdown.css": {
+      "lint/style/noDescendingSpecificity": 5
+    },
+    "src/shared/components/Dropdown.tsx": {
+      "lint/complexity/useOptionalChain": 2,
+      "lint/correctness/useExhaustiveDependencies": 1
+    },
+    "src/shared/components/ToastContainer.tsx": {
+      "lint/a11y/noStaticElementInteractions": 1
+    },
+    "src/shared/styles/animations.css": {
+      "lint/complexity/noImportantStyles": 6,
+      "lint/style/noDescendingSpecificity": 5
+    },
+    "src/shared/styles/globals.css": {
+      "lint/complexity/noImportantStyles": 13
+    },
+    "src/shared/styles/themes.test.ts": {
+      "lint/style/noNonNullAssertion": 1
+    }
   }
 }

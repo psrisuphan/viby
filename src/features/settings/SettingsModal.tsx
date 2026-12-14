@@ -216,6 +216,7 @@ export default function SettingsModal({
           <nav className="settings-nav">
             {NAV_ITEMS.map((item) => (
               <button
+                type="button"
                 key={item.id}
                 className={`settings-nav-item${activeTab === item.id ? " active" : ""}`}
                 onClick={() => setActiveTab(item.id)}
@@ -238,6 +239,7 @@ export default function SettingsModal({
             <>
               <div className="settings-content-header-left">
                 <button
+                  type="button"
                   className="peq-back-btn"
                   onClick={() => setIsPeqExpanded(false)}
                   title="Back to Equalizer"
@@ -252,6 +254,7 @@ export default function SettingsModal({
                 <PeqPresetControls />
               </div>
               <button
+                type="button"
                 className="icon-btn settings-close"
                 aria-label="Close settings"
                 onClick={onClose}
@@ -267,6 +270,7 @@ export default function SettingsModal({
                 <h2>{NAV_ITEMS.find((i) => i.id === activeTab)?.label}</h2>
               </div>
               <button
+                type="button"
                 className="icon-btn settings-close"
                 aria-label="Close settings"
                 onClick={onClose}
@@ -774,11 +778,15 @@ function StorageTab({
             </div>
             <div className="cache-item-action">
               {clearedHistory ? (
-                <button className="btn-cache-clear" disabled>
+                <button type="button" className="btn-cache-clear" disabled>
                   <CheckCircle2 size={16} /> Cleared
                 </button>
               ) : (
-                <button className="btn-cache-clear" onClick={onClearHistory}>
+                <button
+                  type="button"
+                  className="btn-cache-clear"
+                  onClick={onClearHistory}
+                >
                   <Trash2 size={14} /> Clear
                 </button>
               )}
@@ -805,6 +813,7 @@ function StorageTab({
                 </div>
               ) : (
                 <button
+                  type="button"
                   className="btn-cache-clear"
                   onClick={onClearArtwork}
                   disabled={artworkCacheSize === 0}
@@ -817,6 +826,7 @@ function StorageTab({
 
           <div className="cache-clear-all-row">
             <button
+              type="button"
               className="btn-cache-clear-all"
               onClick={onClearAll}
               disabled={clearedHistory && clearedArtwork}

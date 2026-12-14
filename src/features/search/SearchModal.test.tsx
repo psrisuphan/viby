@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getAlbumTracks,
@@ -16,10 +22,13 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
   useArtwork: () => ({ artworkUrl: null }),
 }));
 
-vi.mock("../../shared/components/CustomScrollbar", () => ({ default: () => null }));
+vi.mock("../../shared/components/CustomScrollbar", () => ({
+  default: () => null,
+}));
 
 vi.mock("../../infrastructure/ipc/tauri", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../infrastructure/ipc/tauri")>();
+  const actual =
+    await importOriginal<typeof import("../../infrastructure/ipc/tauri")>();
   return {
     ...actual,
     getAlbumTracks: vi.fn(),
@@ -106,7 +115,9 @@ describe("SearchModal keyboard context menus", () => {
 
     await waitFor(() => expect(document.activeElement).toBe(trackResult));
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Search songs, albums, and artists" })).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "Search songs, albums, and artists" }),
+    ).toBeTruthy();
     expect(menu.dataset.dialogOwner).toBeTruthy();
     expect(playTrack).not.toHaveBeenCalled();
 
@@ -157,6 +168,8 @@ describe("SearchModal keyboard context menus", () => {
 
     await waitFor(() => expect(document.activeElement).toBe(trackResult));
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Search songs, albums, and artists" })).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "Search songs, albums, and artists" }),
+    ).toBeTruthy();
   });
 });

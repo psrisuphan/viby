@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { parseAutoEqFilters } from './autoeq';
+import { describe, expect, it } from "vitest";
+import { parseAutoEqFilters } from "./autoeq";
 
-describe('parseAutoEqFilters', () => {
-  it('should parse a standard AutoEQ export filters text correctly', () => {
+describe("parseAutoEqFilters", () => {
+  it("should parse a standard AutoEQ export filters text correctly", () => {
     const text = `
 Preamp: -9.1 dB
 Filter 1: ON PK Fc 50 Hz Gain -1.96 dB Q 0.421
@@ -20,14 +20,14 @@ Filter 10: ON PK Fc 16000 Hz Gain 4.84 dB Q 0.537
 
     expect(result.preamp).toBe(-9.1);
     expect(result.bands.length).toBe(10);
-    
+
     // Check PK
     expect(result.bands[0]).toEqual({
       enabled: true,
       filterType: 0,
       freq: 50,
       gain: -1.96,
-      q: 0.421
+      q: 0.421,
     });
 
     // Check HSC
@@ -36,7 +36,7 @@ Filter 10: ON PK Fc 16000 Hz Gain 4.84 dB Q 0.537
       filterType: 2,
       freq: 3832,
       gain: 0.36,
-      q: 2.856
+      q: 2.856,
     });
 
     // Check LSC
@@ -45,7 +45,7 @@ Filter 10: ON PK Fc 16000 Hz Gain 4.84 dB Q 0.537
       filterType: 1,
       freq: 12200,
       gain: 4.71,
-      q: 0.400
+      q: 0.4,
     });
   });
 });

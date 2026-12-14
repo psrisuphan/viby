@@ -1,6 +1,6 @@
-import { useState, useEffect, useSyncExternalStore } from "react";
-import { getPlatform } from "../utils/platform";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { getTrackArtwork } from "../../infrastructure/ipc/tauri";
+import { getPlatform } from "../utils/platform";
 import { createTaskQueue } from "../utils/taskQueue";
 
 // Cache sets for fast lookup without IPC

@@ -1,240 +1,241 @@
 .app-container {
-	display: flex;
-	flex-direction: column;
-	height: 100vh;
-	width: 100vw;
-	background-color: var(--bg-primary);
-	overflow: hidden;
-	position: relative;
-	border-radius: var(--radius-lg);
-	touch-action: pan-x pan-y;
-	transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
-	            opacity 200ms ease-out,
-	            filter 200ms ease-out;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  background-color: var(--bg-primary);
+  overflow: hidden;
+  position: relative;
+  border-radius: var(--radius-lg);
+  touch-action: pan-x pan-y;
+  transition:
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 200ms ease-out,
+    filter 200ms ease-out;
 }
 
 .app-container.is-transitioning-to-mini,
 .app-container.is-transitioning-to-theater {
-	transform: scale(0.95);
-	opacity: 0;
-	filter: blur(4px);
+  transform: scale(0.95);
+  opacity: 0;
+  filter: blur(4px);
 }
 
 .app-container.native-window-decorations {
-	border-radius: 0;
+  border-radius: 0;
 }
 
 .app-container.mini-player-mode {
-	background-color: transparent;
+  background-color: transparent;
 }
 
 .app-container.theater-mode {
-	background-color: transparent;
+  background-color: transparent;
 }
 
 .main-content {
-	display: flex;
-	flex: 1;
-	overflow: hidden;
-	position: relative;
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  position: relative;
 }
 
 .content-wrapper {
-	flex: 1;
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
-	background: var(--bg-primary);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-primary);
 }
 
 .content-row {
-	flex: 1;
-	display: flex;
-	overflow: hidden;
-	position: relative;
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+  position: relative;
 }
 
 .content-area {
-	flex: 1;
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .app-status-banner {
-	display: flex;
-	align-items: center;
-	gap: var(--space-sm);
-	min-height: 38px;
-	padding: 6px var(--space-xl);
-	border-bottom: 1px solid var(--border);
-	background: var(--bg-elevated);
-	color: var(--text-secondary);
-	font-size: var(--font-size-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 38px;
+  padding: 6px var(--space-xl);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
 }
 
 .app-status-banner--error {
-	color: var(--danger);
-	background: var(--color-error-subtle);
+  color: var(--danger);
+  background: var(--color-error-subtle);
 }
 
 .app-status-banner--notice {
-	color: var(--text-primary);
-	border-left: 2px solid var(--accent);
+  color: var(--text-primary);
+  border-left: 2px solid var(--accent);
 }
 
 .app-status-message {
-	min-width: 0;
-	overflow-wrap: anywhere;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .app-status-spinner {
-	width: 14px;
-	height: 14px;
-	flex: 0 0 auto;
-	border: 2px solid var(--border-hover);
-	border-top-color: var(--accent);
-	border-radius: 50%;
-	animation: spin 0.8s linear infinite;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border: 2px solid var(--border-hover);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
 }
 
 .app-scan-progress {
-	width: min(180px, 25vw);
-	height: 4px;
-	margin-left: auto;
-	accent-color: var(--accent);
+  width: min(180px, 25vw);
+  height: 4px;
+  margin-left: auto;
+  accent-color: var(--accent);
 }
 
 .app-status-dismiss {
-	flex: 0 0 auto;
-	margin-left: auto;
-	padding: 4px 8px;
-	border: 1px solid currentColor;
-	border-radius: var(--radius-sm);
-	color: inherit;
-	font-size: var(--font-size-xs);
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 4px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font-size: var(--font-size-xs);
 }
 
 .app-status-dismiss:disabled {
-	opacity: 0.6;
-	cursor: wait;
+  opacity: 0.6;
+  cursor: wait;
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.app-status-spinner {
-		animation: none;
-	}
+  .app-status-spinner {
+    animation: none;
+  }
 }
 
 /* App-level utility for draggable titlebar */
 [data-tauri-drag-region] {
-	-webkit-app-region: drag;
+  -webkit-app-region: drag;
 }
 
 [data-tauri-no-drag] {
-	-webkit-app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 .window-resize-handle {
-	position: absolute;
-	pointer-events: auto;
-	-webkit-app-region: no-drag;
-	background: rgba(0, 0, 0, 0.001);
-	border: none;
-	padding: 0;
-	margin: 0;
-	outline: none;
-	touch-action: none;
-	z-index: calc(var(--z-modal) - 1);
+  position: absolute;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  background: rgba(0, 0, 0, 0.001);
+  border: none;
+  padding: 0;
+  margin: 0;
+  outline: none;
+  touch-action: none;
+  z-index: calc(var(--z-modal) - 1);
 }
 
 .window-resize-handle--north,
 .window-resize-handle--south {
-	left: 20px;
-	right: 20px;
-	height: 10px;
+  left: 20px;
+  right: 20px;
+  height: 10px;
 }
 
 .window-resize-handle--north {
-	top: 0;
-	cursor: n-resize;
+  top: 0;
+  cursor: n-resize;
 }
 
 /* North handle platform overrides to avoid overlapping window controls */
 .platform-macos .window-resize-handle--north {
-	left: 200px;
-	right: 20px;
+  left: 200px;
+  right: 20px;
 }
 
 .platform-windows .window-resize-handle--north,
 .platform-linux .window-resize-handle--north {
-	left: 20px;
-	right: 140px;
+  left: 20px;
+  right: 140px;
 }
 
 .window-resize-handle--south {
-	bottom: 0;
-	cursor: s-resize;
+  bottom: 0;
+  cursor: s-resize;
 }
 
 .window-resize-handle--east,
 .window-resize-handle--west {
-	top: 20px;
-	bottom: 20px;
-	width: 10px;
+  top: 20px;
+  bottom: 20px;
+  width: 10px;
 }
 
 /* West handle platform override for macOS to avoid traffic lights */
 .platform-macos .window-resize-handle--west {
-	top: 40px;
+  top: 40px;
 }
 
 /* East handle platform override for Windows/Linux to avoid window controls */
 .platform-windows .window-resize-handle--east,
 .platform-linux .window-resize-handle--east {
-	top: 40px;
+  top: 40px;
 }
 
 .window-resize-handle--east {
-	right: 0;
-	cursor: e-resize;
+  right: 0;
+  cursor: e-resize;
 }
 
 .window-resize-handle--west {
-	left: 0;
-	cursor: w-resize;
+  left: 0;
+  cursor: w-resize;
 }
 
 .window-resize-handle--northeast,
 .window-resize-handle--northwest,
 .window-resize-handle--southeast,
 .window-resize-handle--southwest {
-	width: 20px;
-	height: 20px;
+  width: 20px;
+  height: 20px;
 }
 
 .window-resize-handle--northeast {
-	top: 0;
-	right: 0;
-	cursor: ne-resize;
+  top: 0;
+  right: 0;
+  cursor: ne-resize;
 }
 
 .window-resize-handle--northwest {
-	top: 0;
-	left: 0;
-	cursor: nw-resize;
+  top: 0;
+  left: 0;
+  cursor: nw-resize;
 }
 
 .window-resize-handle--southeast {
-	right: 0;
-	bottom: 0;
-	cursor: se-resize;
+  right: 0;
+  bottom: 0;
+  cursor: se-resize;
 }
 
 .window-resize-handle--southwest {
-	left: 0;
-	bottom: 0;
-	cursor: sw-resize;
+  left: 0;
+  bottom: 0;
+  cursor: sw-resize;
 }
 
 /* WebView2 + transparent windows + backdrop-filter can keep the GPU process
@@ -255,13 +256,13 @@
 .platform-windows .fs-queue,
 .platform-windows .mini-backdrop,
 .platform-windows .mini-control-btn {
-	backdrop-filter: none !important;
-	-webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .platform-windows .glass-panel,
 .platform-windows .glass-panel-heavy,
 .platform-windows .player-bar,
 .platform-windows .queue-panel {
-	background: var(--bg-elevated) !important;
+  background: var(--bg-elevated) !important;
 }

@@ -1,10 +1,10 @@
-import React from 'react';
-import logoUrl from '../../../assets/logo.png';
-import { useThemeStore, THEMES } from '../../features/settings/themeStore';
+import React from "react";
+import logoUrl from "../../../assets/logo.png";
+import { THEMES, useThemeStore } from "../../features/settings/themeStore";
 
 type LogoProps = Omit<
   React.ImgHTMLAttributes<HTMLImageElement>,
-  'children' | 'src'
+  "children" | "src"
 >;
 
 const recoloredLogos = new Map<string, Promise<string>>();
@@ -12,15 +12,15 @@ const recoloredLogos = new Map<string, Promise<string>>();
 function cssColorToRgb(color: string) {
   if (!color) return null;
 
-  const canvas = document.createElement('canvas');
+  const canvas = document.createElement("canvas");
   canvas.width = 1;
   canvas.height = 1;
 
-  const context = canvas.getContext('2d');
+  const context = canvas.getContext("2d");
   if (!context) return null;
 
   // Set default fillStyle to transparent to detect invalid colors
-  context.fillStyle = 'rgba(0, 0, 0, 0)';
+  context.fillStyle = "rgba(0, 0, 0, 0)";
   context.fillRect(0, 0, 1, 1);
 
   context.fillStyle = color;
@@ -41,12 +41,13 @@ function recolorLogo(accent: string) {
   const recolored = new Promise<string>((resolve) => {
     const image = new Image();
     image.onload = () => {
-      const canvas = document.createElement('canvas');
+      const canvas = document.createElement("canvas");
       canvas.width = image.naturalWidth;
       canvas.height = image.naturalHeight;
 
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      const accentRgb = cssColorToRgb(accent) || cssColorToRgb('hsl(125, 75%, 70%)');
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      const accentRgb =
+        cssColorToRgb(accent) || cssColorToRgb("hsl(125, 75%, 70%)");
       if (!context || !accentRgb) {
         resolve(logoUrl);
         return;
@@ -70,7 +71,7 @@ function recolorLogo(accent: string) {
       }
 
       context.putImageData(imageData, 0, 0);
-      resolve(canvas.toDataURL('image/png'));
+      resolve(canvas.toDataURL("image/png"));
     };
     image.onerror = () => resolve(logoUrl);
     image.src = logoUrl;
@@ -82,17 +83,22 @@ function recolorLogo(accent: string) {
 
 function getAccent() {
   return getComputedStyle(document.documentElement)
-    .getPropertyValue('--accent')
+    .getPropertyValue("--accent")
     .trim();
 }
 
 // Pre-recolor the logo using the saved theme before the component mounts/app renders
 const initialTheme = useThemeStore.getState().theme;
 const initialThemeDef = THEMES.find((t) => t.id === initialTheme);
-const initialAccent = initialThemeDef?.preview.accent || 'hsl(125, 75%, 70%)';
+const initialAccent = initialThemeDef?.preview.accent || "hsl(125, 75%, 70%)";
 const initialLogoPromise = recolorLogo(initialAccent);
 
-export default function Logo({ className, alt = '', style, ...props }: LogoProps) {
+export default function Logo({
+  className,
+  alt = "",
+  style,
+  ...props
+}: LogoProps) {
   const [src, setSrc] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -111,7 +117,7 @@ export default function Logo({ className, alt = '', style, ...props }: LogoProps
         // and queue a retry shortly.
         const currentTheme = useThemeStore.getState().theme;
         const themeDef = THEMES.find((t) => t.id === currentTheme);
-        const fallbackAccent = themeDef?.preview.accent || 'hsl(125, 75%, 70%)';
+        const fallbackAccent = themeDef?.preview.accent || "hsl(125, 75%, 70%)";
         recolorLogo(fallbackAccent).then((nextSrc) => {
           if (!cancelled) setSrc(nextSrc);
         });
@@ -129,7 +135,7 @@ export default function Logo({ className, alt = '', style, ...props }: LogoProps
     const observer = new MutationObserver(updateLogo);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme'],
+      attributeFilter: ["data-theme"],
     });
 
     return () => {
@@ -144,12 +150,15 @@ export default function Logo({ className, alt = '', style, ...props }: LogoProps
   return (
     <img
       {...props}
-      src={src || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}
+      src={
+        src ||
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+      }
       alt={alt}
-      className={className ? `viby-logo ${className}` : 'viby-logo'}
+      className={className ? `viby-logo ${className}` : "viby-logo"}
       style={{
         opacity: src ? 1 : 0,
-        transition: 'opacity 0.15s ease-in-out',
+        transition: "opacity 0.15s ease-in-out",
         ...style,
       }}
     />

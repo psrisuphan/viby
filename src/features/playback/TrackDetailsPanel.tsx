@@ -22,6 +22,7 @@ export default function TrackDetailsPanel({ track, onClose }: Props) {
           <h2>Track Details</h2>
         </div>
         <button
+          type="button"
           className="icon-btn"
           onClick={onClose}
           title="Close"

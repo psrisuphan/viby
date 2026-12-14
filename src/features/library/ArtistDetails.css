@@ -16,7 +16,12 @@
   pointer-events: none;
   opacity: 0.24;
   mask-image: linear-gradient(to bottom, black 0%, black 35%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 35%, transparent 100%);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black 35%,
+    transparent 100%
+  );
 }
 
 .artist-backdrop-img {
@@ -55,7 +60,9 @@
   width: 200px;
   height: 200px;
   border-radius: 50%;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 20px 40px rgba(0, 0, 0, 0.4),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1);
   background: var(--bg-elevated);
   display: flex;
   align-items: center;
