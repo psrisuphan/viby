@@ -14,9 +14,6 @@
     ".github/workflows/security.yml": {
       "format": 1
     },
-    "public/tauri.svg": {
-      "lint/a11y/noSvgWithoutTitle": 1
-    },
     "README.md": {
       "format": 1
     },
