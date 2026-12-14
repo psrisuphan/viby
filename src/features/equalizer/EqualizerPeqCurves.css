@@ -29,7 +29,7 @@
 
 .eq-target-group-label {
   font-size: var(--font-size-xs);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-tertiary);
@@ -57,7 +57,7 @@
   justify-content: center;
   padding: 0.35rem 0.7rem;
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-secondary);
   background: var(--bg-glass);
   border: 1px solid var(--border-glass);
@@ -138,7 +138,7 @@
   border: 1px solid var(--border-glass);
   border-radius: var(--radius-md);
   padding: 2px;
-  gap: 2px;
+  gap: var(--space-xxs);
 }
 
 .eq-mode-actions {
@@ -152,7 +152,7 @@
 .eq-mode-btn {
   padding: 0.4rem 0.85rem;
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-tertiary);
   background: transparent;
   border: none;
@@ -186,7 +186,7 @@
   gap: 0.45rem;
   padding: 0.4rem 0.85rem;
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--accent);
   background: var(--accent-subtle);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
@@ -257,7 +257,7 @@
 .eq-peq-measurements-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   overflow-y: auto;
   padding-right: 1rem;
   scrollbar-width: none;
@@ -312,7 +312,7 @@
 
 .eq-measurement-manager-name {
   font-size: var(--font-size-xs);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -320,7 +320,7 @@
 }
 .eq-measurement-manager-row.active .eq-measurement-manager-name {
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .eq-measurement-manager-delete-btn {

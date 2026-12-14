@@ -13,7 +13,7 @@
 }
 .eq-preset-head > span {
   font-size: var(--font-size-xs);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-tertiary);
@@ -36,7 +36,7 @@
   gap: 0.35rem;
   padding: 0.4rem 0.85rem;
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-secondary);
   background: var(--border-muted);
   border: 1px solid var(--border);
@@ -115,7 +115,7 @@
 .eq-userpill-apply {
   padding: 0.4rem 0.4rem 0.4rem 0.85rem;
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-secondary);
   background: transparent;
   border: none;
@@ -238,7 +238,7 @@
 }
 .eq-advanced-title {
   font-size: 0.82rem;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text-primary);
 }
 .eq-advanced-sub {

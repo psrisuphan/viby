@@ -133,7 +133,7 @@
 
 .eq-autoeq-label {
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-tertiary);
@@ -149,7 +149,7 @@
   height: 24px;
   padding: 0 0.35rem;
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   border-radius: var(--radius-sm);
   background: var(--bg-glass-heavy);
   border: 1px solid var(--border-glass);
@@ -173,7 +173,7 @@
   background: var(--bg-glass-heavy) !important;
   color: var(--text-primary) !important;
   font-size: var(--font-size-xs) !important;
-  font-weight: 600 !important;
+  font-weight: var(--font-weight-semibold) !important;
   text-align: center !important;
   cursor: ns-resize;
   user-select: none;
@@ -213,7 +213,7 @@ input.eq-autoeq-field-val {
 /* Panel section labels */
 .eq-peq-panel-label {
   font-size: var(--font-size-xs);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--text-tertiary);
@@ -260,7 +260,7 @@ input.eq-autoeq-field-val {
 }
 .eq-peq-preamp-row-label {
   font-size: var(--font-size-xs);
-  font-weight: 700;
+  font-weight: var(--font-weight-bold);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--accent);

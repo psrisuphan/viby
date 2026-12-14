@@ -7,7 +7,7 @@
 }
 .eq-peq-preamp-label {
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--accent);
   width: 52px;
   flex-shrink: 0;
@@ -43,7 +43,7 @@
 }
 .eq-peq-header {
   font-size: var(--font-size-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-tertiary);
