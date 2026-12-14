@@ -302,6 +302,7 @@ execFileSync(
     "--test",
     "scripts/ci-plan.test.mjs",
     "scripts/check-clippy-baseline.test.mjs",
+    "scripts/biome-budget.test.mjs",
   ],
   { stdio: "inherit" },
 );
