@@ -1,5 +1,5 @@
 import React from "react";
-import logoUrl from "../../../assets/logo.png";
+import logoUrl from "../../../src-tauri/icons/icon.png";
 import { THEMES, useThemeStore } from "../../features/settings/themeStore";
 
 type LogoProps = Omit<

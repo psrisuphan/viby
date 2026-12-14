@@ -1,6 +1,6 @@
 import { TrayIcon } from "@tauri-apps/api/tray";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import logoUrl from "../../../assets/logo.png";
+import logoUrl from "../../../src-tauri/icons/icon.png";
 
 const TRAY_ID = "main";
 const FALLBACK_ACCENT = "hsl(125, 75%, 70%)";
