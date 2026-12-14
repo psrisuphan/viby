@@ -41,6 +41,14 @@ export default function ArtistDetails({ scrollRef }: { scrollRef?: RefObject<HTM
 
   const { artworkUrl } = useArtwork(albumWithArtId, { size: 768 });
 
+  const totalDuration = useMemo(() => {
+    const totalSecs = artistTracks.reduce((acc, t) => acc + t.duration_secs, 0);
+    const hours = Math.floor(totalSecs / 3600);
+    const mins = Math.round((totalSecs % 3600) / 60);
+    if (hours > 0) return `${hours} hr ${mins} min`;
+    return `${mins} min`;
+  }, [artistTracks]);
+
   if (!selectedArtist) return null;
 
   const handlePlayAll = () => runActionWithFeedback(async () => {
@@ -57,14 +65,6 @@ export default function ArtistDetails({ scrollRef }: { scrollRef?: RefObject<HTM
       true,
     );
   }, { failureMessage: `Couldn't shuffle artist "${selectedArtist.name}".` });
-
-  const totalDuration = useMemo(() => {
-    const totalSecs = artistTracks.reduce((acc, t) => acc + t.duration_secs, 0);
-    const hours = Math.floor(totalSecs / 3600);
-    const mins = Math.round((totalSecs % 3600) / 60);
-    if (hours > 0) return `${hours} hr ${mins} min`;
-    return `${mins} min`;
-  }, [artistTracks]);
 
   return (
     <div className="artist-details animate-fade-in">

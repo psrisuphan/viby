@@ -36,6 +36,13 @@ export default function AlbumDetails({ scrollRef }: { scrollRef?: RefObject<HTML
       });
   }, [selectedAlbum?.name, selectedAlbum?.artist]);
 
+  const totalDuration = useMemo(() => {
+    const totalSecs = albumTracks.reduce((acc, t) => acc + t.duration_secs, 0);
+    const mins = Math.floor(totalSecs / 60);
+    const secs = Math.round(totalSecs % 60);
+    return `${mins} min ${secs} sec`;
+  }, [albumTracks]);
+
   if (!selectedAlbum) return null;
 
   const handlePlayAll = () => runActionWithFeedback(async () => {
@@ -58,13 +65,6 @@ export default function AlbumDetails({ scrollRef }: { scrollRef?: RefObject<HTML
     const artist = artists.find((candidate) => candidate.name === selectedAlbum.artist);
     if (artist) setSelectedArtist(artist);
   };
-
-  const totalDuration = useMemo(() => {
-    const totalSecs = albumTracks.reduce((acc, t) => acc + t.duration_secs, 0);
-    const mins = Math.floor(totalSecs / 60);
-    const secs = Math.round(totalSecs % 60);
-    return `${mins} min ${secs} sec`;
-  }, [albumTracks]);
 
   return (
     <div className="album-details animate-fade-in">
