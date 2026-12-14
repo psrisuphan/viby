@@ -1,0 +1,227 @@
+/* ── PEQ preamp strip (inside eq-peq-board) ── */
+.eq-peq-preamp-strip {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.2rem 0.1rem 0.35rem;
+}
+.eq-peq-preamp-label {
+	font-size: var(--font-size-xs);
+	font-weight: 600;
+	color: var(--accent);
+	width: 52px;
+	flex-shrink: 0;
+}
+
+.eq-peq-divider {
+	height: 1px;
+	background: var(--border-glass);
+	margin: 0 0 0.15rem;
+}
+
+/* ── PEQ band list ── */
+.eq-peq-board {
+	display: flex;
+	flex-direction: column;
+	gap: 0.3rem;
+	border-radius: var(--radius-md);
+	padding: 0.5rem 0.75rem;
+	background: var(--bg-glass);
+	border: 1px solid var(--border-glass);
+}
+.eq-peq-board.eq-board--disabled {
+	opacity: 0.45;
+	filter: grayscale(0.4);
+	pointer-events: none;
+}
+
+.eq-peq-header,
+.eq-peq-row {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+.eq-peq-header {
+	font-size: var(--font-size-xs);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	color: var(--text-tertiary);
+	padding-bottom: 0.25rem;
+	border-bottom: 1px solid var(--border-glass);
+	margin-bottom: 0.1rem;
+}
+.eq-peq-row {
+	padding: 0.2rem 0;
+}
+.eq-peq-row--bypassed {
+	opacity: 0.45;
+}
+
+/* Column sizing */
+.eq-peq-col-check,
+.eq-peq-check {
+	width: 16px;
+	flex-shrink: 0;
+}
+
+.eq-peq-col-num,
+.eq-peq-num {
+	width: 18px;
+	flex-shrink: 0;
+	font-size: var(--font-size-xs);
+	color: var(--text-tertiary);
+	text-align: center;
+}
+
+.eq-peq-col-remove {
+	width: 22px;
+	flex-shrink: 0;
+}
+
+.eq-peq-col-type,
+.eq-peq-type {
+	width: 84px;
+	flex-shrink: 0;
+}
+.eq-peq-type {
+	font-size: 0.78rem;
+	padding: 0.2rem 0.35rem;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--border-glass);
+	background: var(--bg-glass-heavy);
+	color: var(--text-primary);
+	cursor: pointer;
+	outline: none;
+	appearance: none;
+	-webkit-appearance: none;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23999'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: right 0.4rem center;
+	padding-right: 1.4rem;
+}
+.eq-peq-type:focus {
+	border-color: var(--accent);
+}
+.eq-peq-type:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+/* Freq / Gain / Q fields */
+.eq-peq-col-freq,
+.eq-peq-col-gain,
+.eq-peq-col-q {
+	color: var(--text-tertiary);
+}
+.eq-peq-col-freq {
+	flex: 1.4;
+}
+.eq-peq-col-gain {
+	flex: 2;
+}
+.eq-peq-col-q {
+	flex: 0.9;
+}
+
+.eq-peq-field {
+	display: flex;
+	align-items: center;
+	gap: 0.2rem;
+	flex: 1;
+}
+.eq-peq-field:first-of-type {
+	flex: 1.4;
+}
+.eq-peq-gain-wrap {
+	flex: 1.4;
+}
+
+.eq-peq-freq,
+.eq-peq-gain,
+.eq-peq-q {
+	width: 52px;
+}
+
+.eq-peq-unit {
+	font-size: var(--font-size-xs);
+	color: var(--text-tertiary);
+	white-space: nowrap;
+}
+
+/* Dimmed input for gainless filter types */
+.eq-peq-dimmed {
+	opacity: 0.35;
+}
+
+/* Bypass checkbox styling */
+.eq-peq-check {
+	appearance: none;
+	-webkit-appearance: none;
+	-moz-appearance: none;
+	width: 14px;
+	height: 14px;
+	border: 1px solid var(--border-glass);
+	border-radius: 3px;
+	background: var(--bg-glass-heavy);
+	cursor: pointer;
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	transition:
+		background 0.15s,
+		border-color 0.15s;
+	flex-shrink: 0;
+	margin: 0;
+}
+.eq-peq-check:hover:not(:disabled) {
+	border-color: var(--border-hover);
+}
+.eq-peq-check:checked {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+.eq-peq-check:checked::after {
+	content: "";
+	width: 7px;
+	height: 4px;
+	border-left: 1.5px solid var(--color-ink);
+	border-bottom: 1.5px solid var(--color-ink);
+	transform: rotate(-45deg) translate(0.5px, -0.5px);
+	display: block;
+}
+.eq-peq-check:disabled {
+	opacity: 0.3;
+	cursor: not-allowed;
+}
+
+/* Remove-band button */
+.eq-peq-remove {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	flex-shrink: 0;
+	border: none;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--text-tertiary);
+	cursor: pointer;
+	opacity: 0.5;
+	transition:
+		opacity 0.15s,
+		color 0.15s,
+		background 0.15s;
+	padding: 0;
+}
+.eq-peq-remove:hover:not(:disabled) {
+	opacity: 1;
+	color: var(--danger);
+	background: var(--color-error-subtle);
+}
+.eq-peq-remove:disabled {
+	opacity: 0.2;
+	cursor: not-allowed;
+}

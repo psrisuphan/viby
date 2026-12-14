@@ -1,0 +1,39 @@
+/* ── Responsive Layout & Sizing ── */
+
+@media (max-width: 1050px) {
+	.eq-peq-left {
+		min-width: 380px !important;
+		max-width: 420px !important;
+	}
+
+	.eq-peq-left-header {
+		padding: 0.6rem 0.75rem 0.4rem !important;
+	}
+
+	.eq-peq-preamp-row {
+		padding: 0.5rem 0.75rem !important;
+	}
+
+	.eq-peq-list-header {
+		padding: 0.4rem 0.75rem !important;
+	}
+
+	.eq-peq-band-row {
+		padding: 0.25rem 0.75rem !important;
+	}
+
+	.eq-peq-measurements-manager {
+		padding: 0.6rem 0.75rem !important;
+	}
+}
+
+@media (max-height: 750px) {
+	.eq-peq-measurements-manager {
+		max-height: 120px !important;
+		padding: 0.5rem 0.75rem !important;
+	}
+	.eq-target-selector-bar {
+		padding: 0.4rem 0.75rem 0.6rem !important;
+		min-height: 40px !important;
+	}
+}
