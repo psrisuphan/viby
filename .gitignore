@@ -42,7 +42,9 @@ playwright-report/
 
 # Local tooling/docs
 .opencode/
-docs/
+/docs/internal/
+/docs/plans/
+/docs/reviews/
 
 # Misc
 *.tgz
