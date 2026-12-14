@@ -1,4 +1,3 @@
-# Maintainer: YOU <your-email@example.com>
 # Contributor: Phuditsaphat Srisuphan (upstream author)
 # Source: https://github.com/psrisuphan/viby
 
