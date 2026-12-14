@@ -58,9 +58,7 @@ impl ArtworkCache {
         }
 
         if let Some(previous) = self.entries.remove(&key) {
-            self.current_bytes = self
-                .current_bytes
-                .saturating_sub(previous.0.len());
+            self.current_bytes = self.current_bytes.saturating_sub(previous.0.len());
             self.order.retain(|existing| existing != &key);
         }
 
@@ -71,9 +69,7 @@ impl ArtworkCache {
                 break;
             };
             if let Some(previous) = self.entries.remove(&oldest) {
-                self.current_bytes = self
-                    .current_bytes
-                    .saturating_sub(previous.0.len());
+                self.current_bytes = self.current_bytes.saturating_sub(previous.0.len());
             }
         }
 
