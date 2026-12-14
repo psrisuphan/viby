@@ -71,6 +71,7 @@
     </li>
     <li><a href="#building--packaging">Building & Packaging</a></li>
     <li><a href="#testing">Testing</a></li>
+    <li><a href="#contributing">Contributing</a></li>
     <li><a href="#project-structure">Project Structure</a></li>
     <li><a href="#local-data--logs">Local Data & Logs</a></li>
     <li><a href="#license">License</a></li>
@@ -83,14 +84,14 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-Viby is a lightweight local audio player that combines a responsive React frontend with a robust, multi-threaded Rust audio engine. It provides gapless playback, quick library indexing, and a modern aesthetic layout featuring a customizable interface.
+Viby is a local audio player with a React frontend, a multi-threaded Rust audio engine, a searchable music library, and a customizable interface.
 
 ### Key Architectural Pillars
 
 * **Local-first playback:** You can index, search, and play your music offline. See [optional network requests](#optional-network-requests) for what leaves your device when you use online features.
-* **Low Memory Footprint:** By leveraging Tauri 2 instead of Electron, the application frontend runs on the native webview, keeping memory usage minimal.
-* **Performance-Driven Audio Pipeline:** Decodes and mixes audio natively in Rust using Symphonia and Rodio, ensuring smooth playback and low latency.
-* **Frictionless Search:** Uses an embedded SQLite database with FTS5 (Full-Text Search) to index large libraries (20,000+ tracks) and provide instant search results.
+* **Native webview:** Tauri runs the frontend in the operating system's webview.
+* **Native audio pipeline:** Viby decodes and plays audio in Rust using Symphonia and Rodio, with a separate decoder for Opus.
+* **Local search index:** An embedded SQLite database uses FTS5 to index track metadata.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -145,18 +146,19 @@ Viby is built using modern, fast technologies across the stack:
 ## Features
 
 ### Playback & Audio
-* **Gapless Playback:** Seamless transitions between sequential tracks.
-* **Format Support:** Native decoding for MP3, FLAC, WAV, OGG, AAC, M4A, AIFF, and ALAC.
+* **Gapless Playback:** When a track ends naturally, Viby can hand off without restarting the output stream if the next queued track was successfully preloaded and its sample rate and channel count match the active output. Other transitions are not guaranteed to be gapless, and silence in the source files is not removed.
+* **Format Support:** Plays supported MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus (`.opus`/`.ogg`), AAC, M4A (AAC or ALAC), and AIFF files. Playback depends on the codec and container, not just the filename extension.
+* **Sound Check:** Optional per-track loudness normalization uses ReplayGain track gain and peak tags when available. Viby can analyze tracks without a usable gain tag in the background.
 * **Queue Control:** Interactive playback queue with support for shuffle, repeat configurations (off, single track, entire queue), and drag-and-drop reordering.
 * **Built-in Equalizers:** 10-band Graphic Equalizer and 8-band Parametric Equalizer with custom presets support.
 * **AutoEQ Optimization:** Integrated AutoEQ algorithm implemented natively in Rust to generate optimized filter bands for specific headphone models and target response curves.
 * **Titlebar Music Visualizer:** Real-time visualizer EQ indicator embedded in the application titlebar, responsive to play/pause states.
 
 ### Library & Organization
-* **Automatic Directory Scanning:** Monitors and indexes folders containing audio files.
-* **Metadata Indexing:** Extracts and displays comprehensive ID3/metadata tags.
-* **Playlist Management:** Create, rename, delete, and reorder custom playlists.
-* **Quick Search:** Global search launcher (`Ctrl+K` / `Cmd+K`) and dedicated database-backed full-text search across titles, artists, albums, and file attributes.
+* **Folder Scanning:** Adding a music folder starts a scan. Use **Music Folders → Scan Now** to rescan immediately. Viby also checks at startup whether at least 24 hours have passed since the last recorded automatic scan; it does not continuously watch folders.
+* **Metadata Indexing:** Reads supported tags to populate the library, including title, artist, album, album artist, and genre.
+* **Playlists:** Create and delete local playlists, add library tracks to them, then play, shuffle, or add the playlist to the queue. Queue reordering does not change the saved playlist.
+* **Quick Search:** Open search with `Ctrl+K` / `Cmd+K`. SQLite FTS5 matches word prefixes in track title, artist, album, album artist, and genre—not file names or paths.
 * **Discord Rich Presence:** Integrates Discord RPC to show your currently playing song status directly on your profile.
 
 ### UI & Customization
@@ -177,7 +179,7 @@ To get a local copy up and running, follow these steps.
 ### Prerequisites
 
 Ensure you have the following installed on your system:
-* **Node.js** (v18.0 or newer)
+* **Node.js** (v22.12 or newer for the frontend and CI tooling)
 * **Rust compiler** (latest stable release)
 * Platform-specific dependencies (such as C compilers and system toolchains). See the [Tauri Prerequisites Guide](https://tauri.app/start/prerequisites/) for your operating system.
 
@@ -212,7 +214,7 @@ sudo dnf5 install -y curl wget file pkgconf-pkg-config openssl-devel glib2-devel
 
 2. Install the frontend dependencies:
    ```bash
-   npm install
+   npm ci
    ```
 
 3. Launch the application in development mode (starts Vite server and the Tauri wrapper):
@@ -234,10 +236,13 @@ npm run tauri build
 
 This compiles both the React frontend and the Rust backend, bundling them into native installers depending on your platform:
 * **macOS:** `.app` bundle, `.dmg` installer
-* **Windows:** `.msi` installer, standalone `.exe` executable
-* **Linux:** `.deb` package, standalone `AppImage`
+* **Windows:** MSI (`.msi`) and NSIS (`.exe`) installers
+* **Linux:** DEB (`.deb`), RPM (`.rpm`), and AppImage (`.AppImage`)
 
 The generated installers will be located in: `src-tauri/target/release/bundle/`.
+
+See the [release guide](docs/releasing.md) for the publishing workflow and the
+[native smoke checklist](docs/native-smoke.md) for verifying release artifacts.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -260,10 +265,12 @@ cd src-tauri && cargo test
 
 ---
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Coding Standards](docs/coding-standards.md) before submitting changes.
+
 <!-- PROJECT STRUCTURE -->
 ## Project Structure
-
-Before submitting changes, read the [Coding Standards](docs/coding-standards.md).
 
 ```text
 viby/
@@ -320,9 +327,9 @@ Inside these directories, you will find:
 
 ### Optional network requests
 
-* **Discord Rich Presence** is off by default. If enabled, Viby shares the track title, artist, album, playback status and timing with Discord. You can optionally include audio quality. Discord may display this information on your profile.
-* **Discord artwork and links:** When Rich Presence needs an uncached lookup, Viby sends the artist and album names to Apple's iTunes Search API. Viby caches the results locally and can include artwork and music links in your presence. It does not upload your audio files or embedded artwork.
-* **Online EQ measurements:** When you choose to download the database, Viby fetches the PEQHUB Squig-Rank measurements and manifest from GitHub. Searches and EQ calculations run locally; the download does not send your library or headphone search terms.
+* **Discord Rich Presence** is off by default. If enabled, Viby sends track title, artist, album, playing/paused status, and timing while playing to the local Discord client. You can optionally include audio quality. Discord may display this information on your profile.
+* **Discord artwork and links:** With Rich Presence enabled, an uncached lookup can send artist and album names to Apple's iTunes Search API, even if the local Discord client is not connected. Viby caches results locally and can include the returned artwork URL and music links in your presence. It does not send audio files or embedded artwork for this lookup.
+* **Online EQ measurements:** If you choose to download the database, Viby fetches the PEQHUB Squig-Rank measurements and manifest from GitHub (`raw.githubusercontent.com`). Searches and EQ calculations run locally; the download does not send your library or headphone search terms.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
