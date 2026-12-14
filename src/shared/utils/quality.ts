@@ -3,7 +3,7 @@
 // Helper functions to format and label track quality
 // ============================================
 
-import type { AudioPathStatus } from '../types';
+import type { AudioPathStatus } from "../types";
 
 export interface QualityInfo {
   badge: string;
@@ -19,26 +19,27 @@ export interface QualityInfo {
 export function getPlaybackQualityInfo(
   sampleRate?: number,
   bitsPerSample?: number,
-  audioPath?: AudioPathStatus
+  audioPath?: AudioPathStatus,
 ): QualityInfo | null {
   if (!sampleRate) return null;
 
   // Hi-Res is typically > 48 kHz (e.g., 88.2, 96, 192 kHz) or > 16-bit depth
-  const isHiRes = sampleRate > 48000 || (bitsPerSample !== undefined && bitsPerSample > 16);
+  const isHiRes =
+    sampleRate > 48000 || (bitsPerSample !== undefined && bitsPerSample > 16);
   // Lossless is CD quality or standard lossless (>= 44.1 kHz, e.g., 44.1 kHz, 48 kHz)
   const isLossless = sampleRate >= 44100;
 
   const khz = (sampleRate / 1000).toFixed(sampleRate % 1000 === 0 ? 0 : 1);
-  const bitDepth = bitsPerSample ? `${bitsPerSample}-bit` : '';
+  const bitDepth = bitsPerSample ? `${bitsPerSample}-bit` : "";
   const sourceChannels = audioPath?.source_channels;
-  const channelSpec = sourceChannels ? ` • ${sourceChannels}ch` : '';
-  const specs = `${bitDepth ? `${bitDepth} • ` : ''}${khz} kHz${channelSpec}`;
+  const channelSpec = sourceChannels ? ` • ${sourceChannels}ch` : "";
+  const specs = `${bitDepth ? `${bitDepth} • ` : ""}${khz} kHz${channelSpec}`;
 
-  let badge = 'HQ';
+  let badge = "HQ";
   if (isHiRes) {
-    badge = 'Hi-Res';
+    badge = "Hi-Res";
   } else if (isLossless) {
-    badge = 'Lossless';
+    badge = "Lossless";
   }
 
   return {

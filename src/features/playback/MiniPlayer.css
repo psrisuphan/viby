@@ -15,14 +15,12 @@
     /* outer drop shadow */
     0 6px 24px hsla(0, 0%, 0%, 0.34),
     0 1px 5px hsla(0, 0%, 0%, 0.22),
-    /* outer glass rim — faint bright ring */
-    0 0 0 0.5px var(--surface-highlight),
-    /* inner top highlight (light refraction) */
-    inset 0 1px 0 hsla(0, 0%, 100%, 0.16),
-    /* inner bottom shadow */
-    inset 0 -1px 0 hsla(0, 0%, 0%, 0.22),
-    /* inner side highlights */
-    inset 1px 0 0 var(--surface-highlight-subtle),
+    /* outer glass rim — faint bright ring */ 0 0 0 0.5px
+    var(--surface-highlight),
+    /* inner top highlight (light refraction) */ inset 0 1px 0
+    hsla(0, 0%, 100%, 0.16),
+    /* inner bottom shadow */ inset 0 -1px 0 hsla(0, 0%, 0%, 0.22),
+    /* inner side highlights */ inset 1px 0 0 var(--surface-highlight-subtle),
     inset -1px 0 0 hsla(0, 0%, 0%, 0.14);
 }
 
@@ -184,9 +182,17 @@
 }
 
 @keyframes mini-artist-marquee {
-  0%, 16% { transform: translateX(0); }
-  84%, 99.99% { transform: translateX(var(--mini-artist-scroll)); }
-  100% { transform: translateX(0); }
+  0%,
+  16% {
+    transform: translateX(0);
+  }
+  84%,
+  99.99% {
+    transform: translateX(var(--mini-artist-scroll));
+  }
+  100% {
+    transform: translateX(0);
+  }
 }
 
 .mini-quality {
@@ -219,13 +225,17 @@
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--surface-highlight);
-  box-shadow: inset 0 1px 0 hsla(0, 0%, 100%, 0.16), 0 1px 6px hsla(0, 0%, 0%, 0.14);
+  box-shadow:
+    inset 0 1px 0 hsla(0, 0%, 100%, 0.16),
+    0 1px 6px hsla(0, 0%, 0%, 0.14);
   color: hsla(0, 0%, 100%, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .mini-wc-btn:hover {
@@ -326,13 +336,17 @@
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--surface-highlight);
-  box-shadow: inset 0 1px 0 hsla(0, 0%, 100%, 0.16), 0 1px 6px hsla(0, 0%, 0%, 0.14);
+  box-shadow:
+    inset 0 1px 0 hsla(0, 0%, 100%, 0.16),
+    0 1px 6px hsla(0, 0%, 0%, 0.14);
   color: hsla(0, 0%, 100%, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .mini-queue-btn:hover {
@@ -357,7 +371,9 @@
   border-radius: 50%;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .mini-icon-btn.active {
@@ -384,7 +400,9 @@
   align-items: center;
   cursor: pointer;
   touch-action: none;
-  transition: width 0.2s ease, opacity 0.2s ease;
+  transition:
+    width 0.2s ease,
+    opacity 0.2s ease;
   opacity: 0;
   padding-right: 5px;
 }

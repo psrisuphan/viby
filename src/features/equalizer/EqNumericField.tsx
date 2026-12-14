@@ -198,8 +198,7 @@ export function DragNumField({
     const initialDraft = initialValue.toFixed(decimals);
     draftRef.current = initialDraft;
     setDraft(initialDraft);
-    resetGestureArmedRef.current =
-      pointerInitiated && resetValue !== undefined;
+    resetGestureArmedRef.current = pointerInitiated && resetValue !== undefined;
     resetGestureDraftRef.current =
       pointerInitiated && resetValue !== undefined ? initialDraft : null;
     setEditing(true);
@@ -315,7 +314,8 @@ export function DragNumField({
   };
 
   return (
-    <div style={{ display: "contents" }}
+    <div
+      style={{ display: "contents" }}
       onClick={(event) => {
         const isInputClick = event.target instanceof HTMLInputElement;
         if (event.detail === 1) {

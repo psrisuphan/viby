@@ -29,17 +29,20 @@ afterEach(cleanup);
 it.each([
   ["selectedAlbum", AlbumDetails],
   ["selectedArtist", ArtistDetails],
-] as const)("can clear and restore %s without changing hook order", (key, Details) => {
-  const view = render(<Details />);
-  expect(view.getByRole("heading", { name: "Example" })).toBeTruthy();
-  const selected = ui[key];
-  try {
-    Object.assign(ui, { [key]: null });
+] as const)(
+  "can clear and restore %s without changing hook order",
+  (key, Details) => {
+    const view = render(<Details />);
+    expect(view.getByRole("heading", { name: "Example" })).toBeTruthy();
+    const selected = ui[key];
+    try {
+      Object.assign(ui, { [key]: null });
+      view.rerender(<Details />);
+      expect(view.container.childElementCount).toBe(0);
+    } finally {
+      ui[key] = selected;
+    }
     view.rerender(<Details />);
-    expect(view.container.childElementCount).toBe(0);
-  } finally {
-    ui[key] = selected;
-  }
-  view.rerender(<Details />);
-  expect(view.getByRole("heading", { name: "Example" })).toBeTruthy();
-});
+    expect(view.getByRole("heading", { name: "Example" })).toBeTruthy();
+  },
+);

@@ -61,10 +61,18 @@
   --color-info-subtle: color-mix(in srgb, var(--color-info) 12%, transparent);
 
   --color-success: hsl(142, 55%, 55%);
-  --color-success-subtle: color-mix(in srgb, var(--color-success) 12%, transparent);
+  --color-success-subtle: color-mix(
+    in srgb,
+    var(--color-success) 12%,
+    transparent
+  );
 
   --color-warning: hsl(38, 90%, 60%);
-  --color-warning-subtle: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  --color-warning-subtle: color-mix(
+    in srgb,
+    var(--color-warning) 12%,
+    transparent
+  );
 
   --color-error-subtle: color-mix(in srgb, var(--danger) 12%, transparent);
 
@@ -72,15 +80,15 @@
   --color-link-hover: hsl(210, 85%, 80%);
 
   /* ── Palette (spectrum of accent colors for tags, visualizations, EQ bands) ── */
-  --palette-red:      hsl(0,   70%, 65%);
-  --palette-orange:   hsl(25,  80%, 65%);
-  --palette-yellow:   hsl(45,  85%, 65%);
-  --palette-green:    hsl(125, 65%, 60%);
-  --palette-teal:     hsl(165, 55%, 58%);
-  --palette-cyan:     hsl(195, 70%, 62%);
-  --palette-blue:     hsl(210, 75%, 68%);
-  --palette-purple:   hsl(265, 65%, 70%);
-  --palette-pink:     hsl(325, 70%, 70%);
+  --palette-red: hsl(0, 70%, 65%);
+  --palette-orange: hsl(25, 80%, 65%);
+  --palette-yellow: hsl(45, 85%, 65%);
+  --palette-green: hsl(125, 65%, 60%);
+  --palette-teal: hsl(165, 55%, 58%);
+  --palette-cyan: hsl(195, 70%, 62%);
+  --palette-blue: hsl(210, 75%, 68%);
+  --palette-purple: hsl(265, 65%, 70%);
+  --palette-pink: hsl(325, 70%, 70%);
   --palette-lavender: hsl(250, 60%, 75%);
 
   /* ── Text on colored surfaces ── */
@@ -97,7 +105,8 @@
   --shadow-md: 0 4px 16px hsla(0, 0%, 0%, 0.45);
   --shadow-lg: 0 10px 40px hsla(0, 0%, 0%, 0.55);
   --shadow-glow: 0 0 20px var(--accent-glow);
-  --shadow-glow-strong: 0 0 30px var(--accent-glow), 0 0 60px var(--accent-glow-faint);
+  --shadow-glow-strong:
+    0 0 30px var(--accent-glow), 0 0 60px var(--accent-glow-faint);
   --shadow-artwork: 0 8px 32px hsla(0, 0%, 0%, 0.5);
 
   /* ── Spacing ── */
@@ -111,16 +120,19 @@
   --space-3xl: 48px;
 
   /* ── Typography ── */
-  --font-family: 'Avenir Next', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-wordmark: 'Arial Rounded MT Bold', Futura, 'Avenir Next', var(--font-family);
-  --font-size-xs: 0.75rem;     /* 12px; minimum text size for visible UI labels */
-  --font-size-sm: 0.8125rem;   /* 13px */
-  --font-size-base: 0.875rem;  /* 14px */
-  --font-size-md: 0.9375rem;   /* 15px */
-  --font-size-lg: 1.0625rem;   /* 17px */
-  --font-size-xl: 1.25rem;     /* 20px */
-  --font-size-2xl: 1.5rem;     /* 24px */
-  --font-size-3xl: 2rem;       /* 32px */
+  --font-family:
+    "Avenir Next", "Noto Sans Thai", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif;
+  --font-wordmark:
+    "Arial Rounded MT Bold", Futura, "Avenir Next", var(--font-family);
+  --font-size-xs: 0.75rem; /* 12px; minimum text size for visible UI labels */
+  --font-size-sm: 0.8125rem; /* 13px */
+  --font-size-base: 0.875rem; /* 14px */
+  --font-size-md: 0.9375rem; /* 15px */
+  --font-size-lg: 1.0625rem; /* 17px */
+  --font-size-xl: 1.25rem; /* 20px */
+  --font-size-2xl: 1.5rem; /* 24px */
+  --font-size-3xl: 2rem; /* 32px */
 
   --font-weight-light: 300;
   --font-weight-normal: 400;

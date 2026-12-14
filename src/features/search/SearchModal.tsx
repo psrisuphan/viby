@@ -21,7 +21,9 @@ import {
   searchLibrary,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
-import ContextMenu, { type ContextMenuItem } from "../../shared/components/ContextMenu";
+import ContextMenu, {
+  type ContextMenuItem,
+} from "../../shared/components/ContextMenu";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import {
   getKeyboardContextMenuAnchor,
@@ -55,10 +57,7 @@ function SearchTrackItem({
     track: Track,
   ) => void;
 }) {
-  const { artworkUrl } = useArtwork(
-    track.id,
-    { size: 128 },
-  );
+  const { artworkUrl } = useArtwork(track.id, { size: 128 });
 
   return (
     <div
@@ -74,7 +73,8 @@ function SearchTrackItem({
             <Music size={16} />
           </div>
         )}
-        <button type="button"
+        <button
+          type="button"
           className="search-item-play"
           aria-label={`Play ${track.title}`}
           onClick={() => onPlay(track.id)}
@@ -107,10 +107,7 @@ function SearchAlbumItem({
     album: Album,
   ) => void;
 }) {
-  const { artworkUrl } = useArtwork(
-    album.artwork_track_id,
-    { size: 128 },
-  );
+  const { artworkUrl } = useArtwork(album.artwork_track_id, { size: 128 });
 
   return (
     <button
@@ -208,7 +205,10 @@ export default function SearchModal() {
   const [metadataTrack, setMetadataTrack] = useState<Track | null>(null);
   const [infoAlbum, setInfoAlbum] = useState<Album | null>(null);
 
-  const openContextMenu = (target: SearchMenuTarget, anchor: ContextMenuAnchor) => {
+  const openContextMenu = (
+    target: SearchMenuTarget,
+    anchor: ContextMenuAnchor,
+  ) => {
     anchor.returnFocusTo.focus({ preventScroll: true });
     setContextMenu({ ...target, ...anchor });
   };
@@ -223,23 +223,28 @@ export default function SearchModal() {
 
   const handleTrackContextMenu = (e: React.MouseEvent, track: Track) => {
     e.preventDefault();
-    const trackPlayButton = e.currentTarget.querySelector<HTMLButtonElement>(
-      ".search-item-play",
+    const trackPlayButton =
+      e.currentTarget.querySelector<HTMLButtonElement>(".search-item-play");
+    openContextMenu(
+      { type: "track", item: track },
+      {
+        returnFocusTo: trackPlayButton ?? (e.currentTarget as HTMLElement),
+        x: e.clientX,
+        y: e.clientY,
+      },
     );
-    openContextMenu({ type: "track", item: track }, {
-      returnFocusTo: trackPlayButton ?? (e.currentTarget as HTMLElement),
-      x: e.clientX,
-      y: e.clientY,
-    });
   };
 
   const handleAlbumContextMenu = (e: React.MouseEvent, album: Album) => {
     e.preventDefault();
-    openContextMenu({ type: "album", item: album }, {
-      returnFocusTo: e.currentTarget as HTMLElement,
-      x: e.clientX,
-      y: e.clientY,
-    });
+    openContextMenu(
+      { type: "album", item: album },
+      {
+        returnFocusTo: e.currentTarget as HTMLElement,
+        x: e.clientX,
+        y: e.clientY,
+      },
+    );
   };
 
   const getTrackContextMenuItems = (track: Track): ContextMenuItem[] => [
@@ -439,7 +444,8 @@ export default function SearchModal() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button type="button"
+        <button
+          type="button"
           className="icon-btn"
           aria-label="Close search"
           onClick={() => setSearchOpen(false)}
@@ -482,7 +488,10 @@ export default function SearchModal() {
                         onPlay={handlePlaySong}
                         onContextMenu={handleTrackContextMenu}
                         onContextMenuKeyDown={(event, track) =>
-                          handleContextMenuKeyDown(event, { type: "track", item: track })
+                          handleContextMenuKeyDown(event, {
+                            type: "track",
+                            item: track,
+                          })
                         }
                       />
                     ))}
@@ -501,7 +510,10 @@ export default function SearchModal() {
                         onClick={() => handleAlbumClick(album)}
                         onContextMenu={handleAlbumContextMenu}
                         onContextMenuKeyDown={(event, album) =>
-                          handleContextMenuKeyDown(event, { type: "album", item: album })
+                          handleContextMenuKeyDown(event, {
+                            type: "album",
+                            item: album,
+                          })
                         }
                       />
                     ))}

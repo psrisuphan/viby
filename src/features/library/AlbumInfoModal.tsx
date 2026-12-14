@@ -1,13 +1,13 @@
-import { Disc, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { getAlbumTracks } from '../../infrastructure/ipc/tauri';
-import AccessibleDialog from '../../shared/components/AccessibleDialog';
-import { useArtwork } from '../../shared/hooks/useArtwork';
-import type { Album, Track } from '../../shared/types';
-import { notifyActionFailure } from '../../shared/utils/actionFeedback';
-import { formatTime } from '../../shared/utils/formatTime';
-import './TrackMetadataModal.css';
+import { Disc, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { getAlbumTracks } from "../../infrastructure/ipc/tauri";
+import AccessibleDialog from "../../shared/components/AccessibleDialog";
+import { useArtwork } from "../../shared/hooks/useArtwork";
+import type { Album, Track } from "../../shared/types";
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
+import { formatTime } from "../../shared/utils/formatTime";
+import "./TrackMetadataModal.css";
 
 interface Props {
   album: Album;
@@ -20,7 +20,7 @@ interface FieldProps {
 }
 
 function Field({ label, value }: FieldProps) {
-  if (value === null || value === undefined || value === '') return null;
+  if (value === null || value === undefined || value === "") return null;
   return (
     <div className="meta-field">
       <span className="meta-label">{label}</span>
@@ -41,7 +41,10 @@ export default function AlbumInfoModal({ album, onClose }: Props) {
       })
       .catch((error) => {
         if (active) {
-          notifyActionFailure(error, `Couldn't load tracks for "${album.name}".`);
+          notifyActionFailure(
+            error,
+            `Couldn't load tracks for "${album.name}".`,
+          );
         }
       });
     return () => {
@@ -51,11 +54,14 @@ export default function AlbumInfoModal({ album, onClose }: Props) {
 
   const totalDuration = tracks.reduce((sum, t) => sum + t.duration_secs, 0);
 
-  const genres = [...new Set(tracks.map(t => t.genre).filter(Boolean))].join(', ');
+  const genres = [...new Set(tracks.map((t) => t.genre).filter(Boolean))].join(
+    ", ",
+  );
 
-  const discCount = tracks.length > 0
-    ? Math.max(...tracks.map(t => t.disc_number ?? 1))
-    : null;
+  const discCount =
+    tracks.length > 0
+      ? Math.max(...tracks.map((t) => t.disc_number ?? 1))
+      : null;
 
   return createPortal(
     <AccessibleDialog
@@ -64,41 +70,50 @@ export default function AlbumInfoModal({ album, onClose }: Props) {
       contentClassName="modal-content meta-modal glass-panel-heavy"
       onClose={onClose}
     >
+      <button
+        type="button"
+        className="meta-close icon-btn"
+        onClick={onClose}
+        aria-label="Close album information"
+      >
+        <X size={18} />
+      </button>
 
-        <button type="button" className="meta-close icon-btn" onClick={onClose} aria-label="Close album information">
-          <X size={18} />
-        </button>
-
-        <div className="meta-top">
-          <div className="meta-artwork">
-            {artworkUrl ? (
-              <img src={artworkUrl} alt="" className="meta-artwork-img" />
-            ) : (
-              <div className="meta-artwork-placeholder">
-                <Disc size={40} />
-              </div>
-            )}
-          </div>
-
-          <div className="meta-primary">
-            <h2 className="meta-title">{album.name}</h2>
-            <p className="meta-artist">{album.artist}</p>
-            {album.year && <p className="meta-album">{album.year}</p>}
-          </div>
+      <div className="meta-top">
+        <div className="meta-artwork">
+          {artworkUrl ? (
+            <img src={artworkUrl} alt="" className="meta-artwork-img" />
+          ) : (
+            <div className="meta-artwork-placeholder">
+              <Disc size={40} />
+            </div>
+          )}
         </div>
 
-        <div className="meta-divider" />
-
-        <div className="meta-grid">
-          <Field label="Artist"     value={album.artist} />
-          <Field label="Year"       value={album.year} />
-          <Field label="Tracks"     value={album.track_count} />
-          <Field label="Discs"      value={discCount && discCount > 1 ? discCount : null} />
-          <Field label="Duration"   value={tracks.length > 0 ? formatTime(totalDuration) : null} />
-          <Field label="Genre"      value={genres || null} />
+        <div className="meta-primary">
+          <h2 className="meta-title">{album.name}</h2>
+          <p className="meta-artist">{album.artist}</p>
+          {album.year && <p className="meta-album">{album.year}</p>}
         </div>
+      </div>
 
+      <div className="meta-divider" />
+
+      <div className="meta-grid">
+        <Field label="Artist" value={album.artist} />
+        <Field label="Year" value={album.year} />
+        <Field label="Tracks" value={album.track_count} />
+        <Field
+          label="Discs"
+          value={discCount && discCount > 1 ? discCount : null}
+        />
+        <Field
+          label="Duration"
+          value={tracks.length > 0 ? formatTime(totalDuration) : null}
+        />
+        <Field label="Genre" value={genres || null} />
+      </div>
     </AccessibleDialog>,
-    document.body
+    document.body,
   );
 }

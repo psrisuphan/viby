@@ -1,11 +1,17 @@
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { Mic2 } from 'lucide-react';
-import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useUiStore } from '../../app/state/uiStore';
-import { useArtwork } from '../../shared/hooks/useArtwork';
-import type { Artist } from '../../shared/types';
-import { useLibraryStore } from './libraryStore';
-import './ArtistList.css';
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Mic2 } from "lucide-react";
+import {
+  type RefObject,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useUiStore } from "../../app/state/uiStore";
+import { useArtwork } from "../../shared/hooks/useArtwork";
+import type { Artist } from "../../shared/types";
+import { useLibraryStore } from "./libraryStore";
+import "./ArtistList.css";
 
 interface ArtistListProps {
   artists: Artist[];
@@ -45,7 +51,8 @@ function ArtistRow({
       <span className="artist-info">
         <span className="artist-name">{artist.name}</span>
         <span className="artist-stats">
-          {artist.album_count} {artist.album_count === 1 ? 'album' : 'albums'} • {artist.track_count} {artist.track_count === 1 ? 'song' : 'songs'}
+          {artist.album_count} {artist.album_count === 1 ? "album" : "albums"} •{" "}
+          {artist.track_count} {artist.track_count === 1 ? "song" : "songs"}
         </span>
       </span>
     </button>
@@ -110,7 +117,10 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
     <div
       className="artist-list"
       ref={listRef}
-      style={{ position: 'relative', height: `${rowVirtualizer.getTotalSize()}px` }}
+      style={{
+        position: "relative",
+        height: `${rowVirtualizer.getTotalSize()}px`,
+      }}
     >
       {rowVirtualizer.getVirtualItems().map((virtualRow) => {
         const artist = artists[virtualRow.index];
@@ -118,17 +128,19 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
           <div
             key={`${artist.name}-${virtualRow.index}`}
             style={{
-              position: 'absolute',
+              position: "absolute",
               top: 0,
               left: 0,
-              width: '100%',
+              width: "100%",
               height: `${virtualRow.size}px`,
               transform: `translateY(${virtualRow.start - (scrollRef ? scrollMargin : 0)}px)`,
             }}
           >
             <ArtistRow
               artist={artist}
-              artworkTrackId={artistArtworkByName.get(artist.name)?.artworkTrackId ?? null}
+              artworkTrackId={
+                artistArtworkByName.get(artist.name)?.artworkTrackId ?? null
+              }
               loadArtworkPaused={rowVirtualizer.isScrolling}
               onClick={() => setSelectedArtist(artist)}
             />

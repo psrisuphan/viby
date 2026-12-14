@@ -38,13 +38,25 @@
   opacity: 0.85;
 }
 
-.close-btn    { background-color: var(--color-window-close); }
-.minimize-btn { background-color: var(--color-window-minimize); }
-.maximize-btn { background-color: var(--color-window-maximize); }
+.close-btn {
+  background-color: var(--color-window-close);
+}
+.minimize-btn {
+  background-color: var(--color-window-minimize);
+}
+.maximize-btn {
+  background-color: var(--color-window-maximize);
+}
 
-.close-btn:active    { filter: brightness(0.85); }
-.minimize-btn:active { filter: brightness(0.85); }
-.maximize-btn:active { filter: brightness(0.85); }
+.close-btn:active {
+  filter: brightness(0.85);
+}
+.minimize-btn:active {
+  filter: brightness(0.85);
+}
+.maximize-btn:active {
+  filter: brightness(0.85);
+}
 
 /* Greyed out when sidebar area not hovered */
 .titlebar:not(:hover) .mac-btn {
@@ -96,7 +108,9 @@
   background: transparent;
   border: none;
   cursor: default;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .win-btn:hover {
@@ -132,7 +146,8 @@
   border-radius: 1px;
   background: var(--accent);
   height: 3px;
-  animation: titlebar-eq-bounce var(--eq-dur, 0.7s) ease-in-out infinite alternate;
+  animation: titlebar-eq-bounce var(--eq-dur, 0.7s) ease-in-out infinite
+    alternate;
   animation-play-state: paused;
 }
 
@@ -145,7 +160,7 @@
   animation-delay: 0s;
 }
 .titlebar-eq-bar:nth-child(2) {
-  --eq-dur: 0.80s;
+  --eq-dur: 0.8s;
   animation-delay: 0.18s;
 }
 .titlebar-eq-bar:nth-child(3) {

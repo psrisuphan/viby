@@ -16,7 +16,12 @@
   pointer-events: none;
   opacity: 0.24;
   mask-image: linear-gradient(to bottom, black 0%, black 35%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black 35%, transparent 100%);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black 35%,
+    transparent 100%
+  );
 }
 
 .album-backdrop-img {
@@ -137,7 +142,10 @@
   font-weight: var(--font-weight-bold);
 }
 
-.album-details-artist:hover { color: var(--accent-text); text-decoration: underline; }
+.album-details-artist:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
 
 .meta-separator {
   color: var(--text-tertiary);

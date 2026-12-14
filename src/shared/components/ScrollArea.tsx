@@ -93,7 +93,8 @@ export default function ScrollArea({
       </div>
       {controls ? (
         <div className="scroll-area__controls">
-          <button type="button"
+          <button
+            type="button"
             className="scroll-area__control"
             onClick={() => scroll(-1)}
             disabled={!canScrollBack}
@@ -101,7 +102,8 @@ export default function ScrollArea({
           >
             <ChevronLeft size={20} />
           </button>
-          <button type="button"
+          <button
+            type="button"
             className="scroll-area__control"
             onClick={() => scroll(1)}
             disabled={!canScrollForward}

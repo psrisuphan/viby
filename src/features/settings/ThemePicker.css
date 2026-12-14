@@ -51,12 +51,16 @@
   border-radius: var(--radius-sm);
   border: 2px solid var(--border);
   overflow: hidden;
-  transition: border-color var(--transition-base), box-shadow var(--transition-base);
+  transition:
+    border-color var(--transition-base),
+    box-shadow var(--transition-base);
 }
 
 .theme-swatch--active .theme-swatch-preview {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), var(--shadow-glow);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    var(--shadow-glow);
 }
 
 .theme-swatch-surface {

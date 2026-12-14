@@ -43,7 +43,9 @@ vi.mock("../../shared/utils/actionFeedback", () => ({
 vi.mock("../../shared/hooks/useArtwork", () => ({
   useArtwork: () => ({ artworkUrl: null }),
 }));
-vi.mock("../../shared/components/CustomScrollbar", () => ({ default: () => null }));
+vi.mock("../../shared/components/CustomScrollbar", () => ({
+  default: () => null,
+}));
 vi.mock("../library/SongTable", () => ({
   default: (props: unknown) => {
     mocks.table(props);

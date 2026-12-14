@@ -3,9 +3,14 @@
 // Manages playback state, volume, progress
 // ============================================
 
-import { create } from 'zustand';
-import type { AudioPathStatus, PlaybackState, RepeatMode, Track } from '../../shared/types';
-import { useSettingsStore } from '../settings/settingsStore';
+import { create } from "zustand";
+import type {
+  AudioPathStatus,
+  PlaybackState,
+  RepeatMode,
+  Track,
+} from "../../shared/types";
+import { useSettingsStore } from "../settings/settingsStore";
 
 interface PlayerState {
   // Playback state
@@ -37,8 +42,13 @@ function sameTrack(previous: Track | null, next: Track | null): boolean {
 
   const previousFields = previous as unknown as Record<string, unknown>;
   const nextFields = next as unknown as Record<string, unknown>;
-  const keys = new Set([...Object.keys(previousFields), ...Object.keys(nextFields)]);
-  return [...keys].every((key) => Object.is(previousFields[key], nextFields[key]));
+  const keys = new Set([
+    ...Object.keys(previousFields),
+    ...Object.keys(nextFields),
+  ]);
+  return [...keys].every((key) =>
+    Object.is(previousFields[key], nextFields[key]),
+  );
 }
 
 export const usePlayerStore = create<PlayerState>()((set, get) => ({
@@ -48,7 +58,7 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
   isMuted: false,
   previousVolume: 1.0,
   shuffle: false,
-  repeatMode: 'off',
+  repeatMode: "off",
   sampleRate: undefined,
   channels: undefined,
   bitsPerSample: undefined,
@@ -83,7 +93,9 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
       : normalizedPreviousVolume;
     set({
       isPlaying: is_playing,
-      currentTrack: sameTrack(previousTrack, current_track) ? previousTrack : current_track,
+      currentTrack: sameTrack(previousTrack, current_track)
+        ? previousTrack
+        : current_track,
       volume: Math.max(0, Math.min(1, displayVol)),
       isMuted: is_muted,
       previousVolume: Math.max(0, Math.min(1, displayPreviousVolume)),

@@ -1,39 +1,39 @@
 /* ── Responsive Layout & Sizing ── */
 
 @media (max-width: 1050px) {
-	.eq-peq-left {
-		min-width: 380px;
-		max-width: 420px;
-	}
+  .eq-peq-left {
+    min-width: 380px;
+    max-width: 420px;
+  }
 
-	.eq-peq-left-header {
-		padding: 0.6rem 0.75rem 0.4rem;
-	}
+  .eq-peq-left-header {
+    padding: 0.6rem 0.75rem 0.4rem;
+  }
 
-	.eq-peq-preamp-row {
-		padding: 0.5rem 0.75rem;
-	}
+  .eq-peq-preamp-row {
+    padding: 0.5rem 0.75rem;
+  }
 
-	.eq-peq-list-header {
-		padding: 0.4rem 0.75rem;
-	}
+  .eq-peq-list-header {
+    padding: 0.4rem 0.75rem;
+  }
 
-	.eq-peq-band-row {
-		padding: 0.25rem 0.75rem;
-	}
+  .eq-peq-band-row {
+    padding: 0.25rem 0.75rem;
+  }
 
-	.eq-peq-measurements-manager {
-		padding: 0.6rem 0.75rem;
-	}
+  .eq-peq-measurements-manager {
+    padding: 0.6rem 0.75rem;
+  }
 }
 
 @media (max-height: 750px) {
-	.eq-peq-measurements-manager {
-		max-height: 120px;
-		padding: 0.5rem 0.75rem;
-	}
-	.eq-target-selector-bar {
-		padding: 0.4rem 0.75rem 0.6rem;
-		min-height: 40px;
-	}
+  .eq-peq-measurements-manager {
+    max-height: 120px;
+    padding: 0.5rem 0.75rem;
+  }
+  .eq-target-selector-bar {
+    padding: 0.4rem 0.75rem 0.6rem;
+    min-height: 40px;
+  }
 }

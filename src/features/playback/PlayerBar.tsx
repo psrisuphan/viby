@@ -373,14 +373,16 @@ export default function PlayerBar({
         {/* ── Center: Playback Controls ── */}
         <div className="player-center">
           <div className="controls-row">
-            <button type="button"
+            <button
+              type="button"
               className={`icon-btn shuffle-btn ${shuffle ? "active" : ""}`}
               onClick={handleShuffle}
               title="Shuffle"
             >
               <Shuffle size={18} />
             </button>
-            <button type="button"
+            <button
+              type="button"
               className="icon-btn"
               title={`Restart / previous track (${modifierKey}+←)`}
               onClick={() => {
@@ -396,7 +398,8 @@ export default function PlayerBar({
             >
               <SkipBack size={20} />
             </button>
-            <button type="button"
+            <button
+              type="button"
               className={`play-pause-btn ${isPlaying ? "is-playing" : ""}`}
               onClick={handlePlayPause}
               disabled={!currentTrack}
@@ -409,7 +412,8 @@ export default function PlayerBar({
                 className={`vinyl-icon ${isPlaying ? "is-playing" : ""}`}
               />
             </button>
-            <button type="button"
+            <button
+              type="button"
               className="icon-btn"
               title={`Next track (${modifierKey}+→)`}
               onClick={() => {
@@ -420,7 +424,8 @@ export default function PlayerBar({
             >
               <SkipForward size={20} />
             </button>
-            <button type="button"
+            <button
+              type="button"
               className={`icon-btn repeat-btn ${repeatMode !== "off" ? "active" : ""}`}
               onClick={handleRepeat}
               title={`Repeat: ${repeatMode}`}
@@ -436,7 +441,8 @@ export default function PlayerBar({
 
         {/* ── Right: Extra Controls ── */}
         <div className="player-right">
-          <button type="button"
+          <button
+            type="button"
             className={`icon-btn track-eq-btn ${trackEqOverride ? "active" : ""}`}
             onClick={(event) => {
               if (!currentTrack) return;
@@ -448,7 +454,8 @@ export default function PlayerBar({
           >
             <SlidersHorizontal size={16} />
           </button>
-          <button type="button"
+          <button
+            type="button"
             className={`icon-btn queue-btn ${isQueueOpen ? "active" : ""}`}
             onClick={() => setQueueOpen(!isQueueOpen)}
             title="Queue"
@@ -457,7 +464,8 @@ export default function PlayerBar({
           </button>
 
           <div className="volume-control">
-            <button type="button"
+            <button
+              type="button"
               className="icon-btn"
               onClick={handleMuteToggle}
               title="Mute"
@@ -511,7 +519,8 @@ export default function PlayerBar({
           </div>
 
           {onMiniPlayer && (
-            <button type="button"
+            <button
+              type="button"
               className="icon-btn"
               onClick={onMiniPlayer}
               title="Mini Player"
@@ -519,7 +528,8 @@ export default function PlayerBar({
               <Minimize2 size={18} />
             </button>
           )}
-          <button type="button"
+          <button
+            type="button"
             className="icon-btn theater-btn"
             onClick={() => {
               if (onTheaterMode) onTheaterMode();

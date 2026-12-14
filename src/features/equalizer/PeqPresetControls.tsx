@@ -119,7 +119,8 @@ export default function PeqPresetControls() {
             }
           }}
         />
-        <button type="button"
+        <button
+          type="button"
           className="eq-peq-preset-btn eq-peq-preset-btn--save"
           onClick={confirmSaveAsPeqPreset}
           disabled={!peqPresetDraftName.trim()}
@@ -127,7 +128,8 @@ export default function PeqPresetControls() {
         >
           <Check size={12} />
         </button>
-        <button type="button"
+        <button
+          type="button"
           className="eq-peq-preset-btn"
           onClick={() => setSavingPeqPreset(false)}
           title="Cancel"
@@ -149,7 +151,8 @@ export default function PeqPresetControls() {
         onChange={handleLoadPreset}
       />
 
-      <button type="button"
+      <button
+        type="button"
         className="eq-peq-preset-btn eq-peq-preset-btn--save"
         disabled={!eqEnabled || !selectedPresetValue}
         onClick={handleSaveSelectedPreset}
@@ -158,7 +161,8 @@ export default function PeqPresetControls() {
         <Save size={13} />
       </button>
 
-      <button type="button"
+      <button
+        type="button"
         className="eq-peq-preset-btn eq-peq-preset-btn--add"
         disabled={!eqEnabled}
         onClick={() => {
@@ -173,7 +177,8 @@ export default function PeqPresetControls() {
       </button>
 
       {selectedPresetValue && (
-        <button type="button"
+        <button
+          type="button"
           className="eq-peq-preset-btn eq-peq-preset-btn--delete"
           disabled={!eqEnabled}
           onClick={() => handleDeletePreset(selectedPresetValue)}

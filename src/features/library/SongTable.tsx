@@ -26,7 +26,9 @@ import {
   playTrack,
   revealTrackInFolder,
 } from "../../infrastructure/ipc/tauri";
-import ContextMenu, { type ContextMenuItem } from "../../shared/components/ContextMenu";
+import ContextMenu, {
+  type ContextMenuItem,
+} from "../../shared/components/ContextMenu";
 import {
   getKeyboardContextMenuAnchor,
   type ContextMenuAnchor,
@@ -139,10 +141,10 @@ const SongRow = memo(
     onAlbumClick,
     onArtistClick,
   }: SongRowProps) => {
-    const { artworkUrl } = useArtwork(
-      !hideArtwork ? track.id : null,
-      { paused: loadArtworkPaused, size: 128 },
-    );
+    const { artworkUrl } = useArtwork(!hideArtwork ? track.id : null, {
+      paused: loadArtworkPaused,
+      size: 128,
+    });
 
     return (
       <li
@@ -206,7 +208,8 @@ const SongRow = memo(
           <span className="track-number">
             {track.track_number || virtualRow.index + 1}
           </span>
-          <button type="button"
+          <button
+            type="button"
             className="row-play-btn"
             onClick={() => onPlay(track)}
             aria-label={`Play ${track.title}`}

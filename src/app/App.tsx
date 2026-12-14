@@ -185,7 +185,8 @@ function WindowResizeHandles() {
   return (
     <>
       {resizeDirectionsForPlatform(resizeDirections).map((direction) => (
-        <button type="button"
+        <button
+          type="button"
           key={direction}
           className={`window-resize-handle window-resize-handle--${direction.toLowerCase()}`}
           onPointerDown={handlePointerDown(direction)}

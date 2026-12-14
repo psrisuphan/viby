@@ -243,7 +243,9 @@ describe("ContextMenu focus ownership", () => {
       screen.getByRole("menuitem", { name: "Open nested dialog" }),
     );
 
-    expect(screen.getByRole("dialog", { name: "Nested action" })).not.toBeNull();
+    expect(
+      screen.getByRole("dialog", { name: "Nested action" }),
+    ).not.toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: "Nested action" }), {
       key: "Escape",
     });
