@@ -73,6 +73,7 @@ assert.deepEqual(list(field(pullRequest, "types", 4)).sort(), [
   "unlabeled",
 ]);
 assert.deepEqual(list(field(push, "branches", 4)), ["main"]);
+assert.equal(field(push, "tags", 4), '["v*"]');
 assert.doesNotMatch(triggers, /^ {4}(?:paths(?:-ignore)?|branches-ignore):/m);
 assert.doesNotMatch(pullRequest, /^ {4}branches:/m);
 
@@ -296,6 +297,23 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
 
+assert.match(plan, /run: node scripts\/release-version\.mjs$/m);
+assert.match(
+  plan,
+  /if: github\.ref_type == 'tag'\s+shell: bash\s+run: node scripts\/release-version\.mjs "\$GITHUB_REF_NAME"/,
+);
+const upload = pinnedActionStep(packageBlock, "actions/upload-artifact");
+const buildIndex = packageBlock.indexOf("npm run tauri build -- --ci");
+const verifyIndex = packageBlock.search(
+  /node scripts\/release-bundles\.mjs "\$\{\{ runner\.os \}\}"/,
+);
+assert.ok(buildIndex >= 0 && buildIndex < verifyIndex);
+assert.ok(verifyIndex < packageBlock.indexOf(upload));
+const artifact = block(upload, "with", 8);
+assert.equal(field(artifact, "path", 10), "release-artifacts/");
+assert.equal(field(artifact, "if-no-files-found", 10), "error");
+assert.match(field(artifact, "name", 10), /runner\.os/);
+
 execFileSync(
   process.execPath,
   [
@@ -303,6 +321,8 @@ execFileSync(
     "scripts/ci-plan.test.mjs",
     "scripts/check-clippy-baseline.test.mjs",
     "scripts/biome-budget.test.mjs",
+    "scripts/release-version.test.mjs",
+    "scripts/release-bundles.test.mjs",
   ],
   { stdio: "inherit" },
 );
