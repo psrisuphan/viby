@@ -275,6 +275,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Coding Standards](docs/coding-st
 See the [desktop architecture](docs/architecture.md) for state ownership,
 command and event flows, playback ordering, and failure recovery.
 
+For diagrams, annotated screenshots, and acceptance scenarios, see the
+[System Design and Operations Specification (PDF, 56 pages)](docs/Viby-System-Design-and-Operations.pdf).
+
 ```text
 viby/
 ├── assets/                  # README screenshots
