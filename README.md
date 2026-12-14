@@ -272,6 +272,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Coding Standards](docs/coding-st
 <!-- PROJECT STRUCTURE -->
 ## Project Structure
 
+See the [desktop architecture](docs/architecture.md) for state ownership,
+command and event flows, playback ordering, and failure recovery.
+
 ```text
 viby/
 ├── assets/                  # README screenshots
