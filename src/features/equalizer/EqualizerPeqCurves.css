@@ -80,45 +80,45 @@
 
 /* Glow selection classes (matching screenshot's gradients and borders) */
 .eq-target-btn.is-selected {
-	color: var(--text-primary) !important;
+	color: var(--text-primary);
 }
 
 [data-color-scheme="light"] .eq-target-btn.is-selected {
-	color: var(--color-white) !important;
+	color: var(--color-white);
 }
 
 /* Harman IE / Purple Glow */
 .eq-target-btn.is-selected.tg-glow-purple {
-	background: hsla(280, 55%, 35%, 0.6) !important;
-	border-color: hsl(280, 60%, 55%) !important;
+	background: hsla(280, 55%, 35%, 0.6);
+	border-color: hsl(280, 60%, 55%);
 	box-shadow: 0 0 10px hsla(280, 60%, 50%, 0.35);
 }
 
 /* IEF Preference / Yellow Glow */
 .eq-target-btn.is-selected.tg-glow-yellow {
-	background: hsla(55, 60%, 30%, 0.5) !important;
-	border-color: hsl(55, 65%, 50%) !important;
+	background: hsla(55, 60%, 30%, 0.5);
+	border-color: hsl(55, 65%, 50%);
 	box-shadow: 0 0 10px hsla(55, 65%, 50%, 0.3);
 }
 
 /* Harman OE / Cyan Glow */
 .eq-target-btn.is-selected.tg-glow-cyan {
-	background: hsla(195, 65%, 30%, 0.5) !important;
-	border-color: hsl(195, 75%, 50%) !important;
+	background: hsla(195, 65%, 30%, 0.5);
+	border-color: hsl(195, 75%, 50%);
 	box-shadow: 0 0 10px hsla(195, 75%, 50%, 0.35);
 }
 
 /* PEQdB Diamond / Rose Glow */
 .eq-target-btn.is-selected.tg-glow-rose {
-	background: hsla(340, 65%, 35%, 0.5) !important;
-	border-color: hsl(340, 75%, 55%) !important;
+	background: hsla(340, 65%, 35%, 0.5);
+	border-color: hsl(340, 75%, 55%);
 	box-shadow: 0 0 10px hsla(340, 75%, 55%, 0.35);
 }
 
 /* Custom/Other / Green Glow */
 .eq-target-btn.is-selected.tg-glow-green {
-	background: hsla(145, 50%, 30%, 0.5) !important;
-	border-color: hsl(145, 60%, 50%) !important;
+	background: hsla(145, 50%, 30%, 0.5);
+	border-color: hsl(145, 60%, 50%);
 	box-shadow: 0 0 10px hsla(145, 60%, 50%, 0.3);
 }
 
@@ -213,16 +213,17 @@
 }
 
 /* Import curve button variant */
-.eq-target-btn--import {
-	color: var(--accent) !important;
-	background: var(--accent-subtle) !important;
-	border-color: color-mix(in srgb, var(--accent) 30%, transparent) !important;
+.eq-target-btn.eq-target-btn--import {
+	color: var(--accent);
+	background: var(--accent-subtle);
+	border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 	gap: 0.35rem;
 }
-.eq-target-btn--import:hover:not(:disabled) {
-	background: var(--accent-subtle-mid) !important;
-	border-color: var(--accent) !important;
-	box-shadow: 0 0 10px var(--accent-glow) !important;
+.eq-target-btn.eq-target-btn--import:hover:not(:disabled) {
+	color: var(--accent);
+	background: var(--accent-subtle-mid);
+	border-color: var(--accent);
+	box-shadow: 0 0 10px var(--accent-glow);
 }
 .eq-target-btn--import:disabled {
 	opacity: 0.35;
