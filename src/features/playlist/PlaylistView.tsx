@@ -255,7 +255,7 @@ export default function PlaylistView() {
           <div className="playlist-type">Playlist</div>
           <div className="playlist-title-row">
             <h1 className="playlist-name">{activePlaylist.name}</h1>
-            <button 
+            <button type="button"
               className="icon-btn" 
               title="Playlist Options"
               onClick={handleMenuClick}
@@ -274,11 +274,11 @@ export default function PlaylistView() {
             </span>
           </div>
           <div className="playlist-actions">
-            <button className="btn btn-primary" disabled={!canPlay} onClick={() => playTracks()}>
+            <button type="button" className="btn btn-primary" disabled={!canPlay} onClick={() => playTracks()}>
               <Play size={20} fill="currentColor" className="play-icon-offset" />
               Play
             </button>
-            <button className="btn btn-ghost" disabled={!canPlay} onClick={() => playTracks(true)}>
+            <button type="button" className="btn btn-ghost" disabled={!canPlay} onClick={() => playTracks(true)}>
               <Shuffle size={20} />
               Shuffle
             </button>

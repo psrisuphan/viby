@@ -266,7 +266,7 @@ function MiniVolumeControl({ volume, isMuted }: { volume: number; isMuted: boole
 
   return (
     <div className="mini-vol-area" onMouseEnter={showVol} onMouseLeave={hideVol}>
-      <button
+      <button type="button"
         className="mini-icon-btn"
         onClick={() => {
           void runActionWithFeedback(() => toggleMutePlayback(), {
@@ -416,7 +416,7 @@ export default function MiniPlayer({ onExpand }: Props) {
         </div>
 
         <div className="mini-wc" data-tauri-no-drag>
-          <button
+          <button type="button"
             className={`mini-wc-btn${miniPlayerAlwaysOnTop ? ' mini-wc-btn--pinned' : ''}`}
             onClick={() => {
               const next = !miniPlayerAlwaysOnTop;
@@ -429,10 +429,10 @@ export default function MiniPlayer({ onExpand }: Props) {
           >
             <Pin size={11} />
           </button>
-          <button className="mini-wc-btn" onClick={onExpand} title="Expand">
+          <button type="button" className="mini-wc-btn" onClick={onExpand} title="Expand">
             <Maximize2 size={11} />
           </button>
-          <button className="mini-wc-btn mini-wc-btn--close" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
+          <button type="button" className="mini-wc-btn mini-wc-btn--close" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
             <X size={11} />
           </button>
         </div>
@@ -453,14 +453,14 @@ export default function MiniPlayer({ onExpand }: Props) {
         </div>
 
         <div className="mini-controls-center">
-          <button
+          <button type="button"
             className={`mini-icon-btn${shuffle ? ' active' : ''}`}
             onClick={handleShuffle}
             title="Shuffle"
           >
             <Shuffle size={17} />
           </button>
-          <button className="mini-icon-btn" onClick={() => {
+          <button type="button" className="mini-icon-btn" onClick={() => {
             void runActionWithFeedback(async () => {
               if (usePlaybackProgressStore.getState().positionSecs > 3) await seekTo(0);
               else await previousTrack(true);
@@ -468,7 +468,7 @@ export default function MiniPlayer({ onExpand }: Props) {
           }} title={`Restart / previous track (${modifierKey}+←)`}>
             <SkipBack size={19} fill="currentColor" />
           </button>
-          <button
+          <button type="button"
             className={`play-pause-btn ${isPlaying ? 'is-playing' : ''}`}
             onClick={() => {
               void runActionWithFeedback(
@@ -482,14 +482,14 @@ export default function MiniPlayer({ onExpand }: Props) {
           >
             <Disc3 size={26} strokeWidth={1.5} className={`vinyl-icon ${isPlaying ? 'is-playing' : ''}`} />
           </button>
-          <button className="mini-icon-btn" onClick={() => {
+          <button type="button" className="mini-icon-btn" onClick={() => {
             void runActionWithFeedback(() => nextTrack(true), {
               failureMessage: 'Could not go to the next track.',
             });
           }} title={`Next track (${modifierKey}+→)`}>
             <SkipForward size={19} fill="currentColor" />
           </button>
-          <button
+          <button type="button"
             className={`mini-icon-btn${repeatMode !== 'off' ? ' active' : ''}`}
             onClick={handleRepeat}
             title={`Repeat: ${repeatMode}`}

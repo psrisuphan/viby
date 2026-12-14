@@ -128,7 +128,7 @@ export default function FolderManagementModal({ isOpen, onClose }: Props) {
     >
       <div className="folder-management-header">
         <h2>Music Folders</h2>
-        <button
+        <button type="button"
           className="icon-btn"
           aria-label="Close music folders"
           onClick={onClose}
@@ -156,7 +156,7 @@ export default function FolderManagementModal({ isOpen, onClose }: Props) {
                     {path}
                   </span>
                 </div>
-                <button
+                <button type="button"
                   className="icon-btn--sm folder-item-remove"
                   onClick={() => setFolderToRemove(path)}
                   disabled={isLoading}
@@ -176,7 +176,7 @@ export default function FolderManagementModal({ isOpen, onClose }: Props) {
         className="folder-management-footer"
         style={{ gap: "var(--space-md)" }}
       >
-        <button
+        <button type="button"
           className="btn btn-ghost"
           onClick={handleReloadNow}
           disabled={isLoading || folders.length === 0}
@@ -185,7 +185,7 @@ export default function FolderManagementModal({ isOpen, onClose }: Props) {
           <RefreshCw size={16} className={isLoading ? "spin-animation" : ""} />
           <span>Scan Now</span>
         </button>
-        <button
+        <button type="button"
           className="btn btn-primary"
           onClick={handleAddFolder}
           disabled={isLoading}

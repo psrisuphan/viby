@@ -531,7 +531,7 @@ export default function HomeView() {
 						<div>
 							<div className="home-eyebrow-row">
 								<div className="home-eyebrow">Your library</div>
-								<button
+								<button type="button"
 									className="home-search-trigger"
 									onClick={() => setSearchOpen(true)}
 									title={globalSearchTitle}
@@ -570,7 +570,7 @@ export default function HomeView() {
 							<div>
 								<div className="home-eyebrow-row">
 									<div className="home-eyebrow">Listen now</div>
-									<button
+									<button type="button"
 										className="home-search-trigger"
 										onClick={() => setSearchOpen(true)}
 										title={globalSearchTitle}
@@ -599,7 +599,7 @@ export default function HomeView() {
 
 				{/* Quick Actions */}
 				<div className="quick-actions-grid">
-					<button className="quick-action-card" onClick={handleShuffleAll}>
+					<button type="button" className="quick-action-card" onClick={handleShuffleAll}>
 						<div className="quick-action-icon">
 							<Shuffle size={22} />
 						</div>
@@ -608,7 +608,7 @@ export default function HomeView() {
 							<p>Play {tracks.length.toLocaleString()} tracks randomly</p>
 						</div>
 					</button>
-					<button
+					<button type="button"
 						className="quick-action-card"
 						onClick={() => {
 							setActiveSection("library");
@@ -623,7 +623,7 @@ export default function HomeView() {
 							<p>Browse your full library</p>
 						</div>
 					</button>
-					<button
+					<button type="button"
 						className="quick-action-card"
 						onClick={() => {
 							setActiveSection("library");
@@ -670,7 +670,7 @@ export default function HomeView() {
 					<div className="home-section home-section--top-artists">
 						<div className="home-section-header">
 							<h2 className="section-title">Top artists</h2>
-							<button
+							<button type="button"
 								className="home-see-all"
 								onClick={() => {
 									setActiveSection("library");
@@ -698,7 +698,7 @@ export default function HomeView() {
 					<div className="home-section home-section--recently-added">
 						<div className="home-section-header">
 							<h2 className="section-title">Recently added</h2>
-							<button
+							<button type="button"
 								className="home-see-all"
 								onClick={() => {
 									setActiveSection("library");
@@ -732,7 +732,7 @@ export default function HomeView() {
 					<div className="home-section home-section--recent-albums">
 						<div className="home-section-header">
 							<h2 className="section-title">Recent albums</h2>
-							<button
+							<button type="button"
 								className="home-see-all"
 								onClick={() => {
 									setActiveSection("library");
@@ -842,7 +842,7 @@ function SpotlightCard({
 					</div>
 					<div className="spotlight-meta">{album.track_count} tracks</div>
 					<div className="spotlight-actions">
-						<button
+						<button type="button"
 							className="spotlight-play-btn"
 							onClick={(e) => {
 								e.stopPropagation();
@@ -851,7 +851,7 @@ function SpotlightCard({
 						>
 							<Play size={16} fill="currentColor" /> Play Album
 						</button>
-						<button
+						<button type="button"
 							className="spotlight-browse-btn"
 							onClick={(e) => {
 								e.stopPropagation();

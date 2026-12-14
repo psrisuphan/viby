@@ -74,7 +74,7 @@ function SearchTrackItem({
             <Music size={16} />
           </div>
         )}
-        <button
+        <button type="button"
           className="search-item-play"
           aria-label={`Play ${track.title}`}
           onClick={() => onPlay(track.id)}
@@ -439,7 +439,7 @@ export default function SearchModal() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button
+        <button type="button"
           className="icon-btn"
           aria-label="Close search"
           onClick={() => setSearchOpen(false)}

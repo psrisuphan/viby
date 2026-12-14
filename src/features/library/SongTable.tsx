@@ -206,7 +206,7 @@ const SongRow = memo(
           <span className="track-number">
             {track.track_number || virtualRow.index + 1}
           </span>
-          <button
+          <button type="button"
             className="row-play-btn"
             onClick={() => onPlay(track)}
             aria-label={`Play ${track.title}`}

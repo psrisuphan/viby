@@ -77,7 +77,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
     >
       <div className="modal-header">
         <h2>Add to Playlist</h2>
-        <button
+        <button type="button"
           className="icon-btn"
           aria-label="Close add to playlist"
           onClick={onClose}
@@ -102,7 +102,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
       <div className="playlist-selection-wrapper scrollbar-host">
         <div className="playlist-selection-list" ref={playlistListRef}>
           {!isCreating && (
-            <button
+            <button type="button"
               className="playlist-list-item new-playlist-btn"
               onClick={() => setIsCreating(true)}
             >
@@ -143,7 +143,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
           )}
 
           {playlists.map((playlist) => (
-            <button
+            <button type="button"
               key={playlist.id}
               className="playlist-list-item"
               onClick={() => handleAddToPlaylist(playlist.id, playlist.name)}

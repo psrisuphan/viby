@@ -76,7 +76,7 @@ export default function AlbumDetails({ scrollRef }: { scrollRef?: RefObject<HTML
       )}
 
       <div className="album-content-wrapper">
-        <button className="back-btn" onClick={() => setSelectedAlbum(null)}>
+        <button type="button" className="back-btn" onClick={() => setSelectedAlbum(null)}>
           <ArrowLeft size={20} />
           <span>Back to Albums</span>
         </button>
@@ -115,11 +115,11 @@ export default function AlbumDetails({ scrollRef }: { scrollRef?: RefObject<HTML
             </div>
 
             <div className="album-details-actions">
-              <button className="btn btn-primary" onClick={handlePlayAll}>
+              <button type="button" className="btn btn-primary" onClick={handlePlayAll}>
                 <Play size={20} fill="currentColor" className="play-icon-offset" />
                 Play
               </button>
-              <button className="btn btn-ghost" onClick={handleShuffle}>
+              <button type="button" className="btn btn-ghost" onClick={handleShuffle}>
                 <Shuffle size={20} />
                 Shuffle
               </button>

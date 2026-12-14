@@ -99,7 +99,7 @@ function QueueItemRow({
 				) : (
 					<Music size={14} className="text-tertiary" />
 				)}
-				<button
+				<button type="button"
 					className="queue-item-play-btn"
 					onClick={onPlayClick}
 					aria-label={`Play ${track.title}`}
@@ -127,7 +127,7 @@ function QueueItemRow({
 					>
 						<GripVertical size={16} />
 					</div>
-					<button
+					<button type="button"
 						className="icon-btn--sm queue-item-remove"
 						onClick={onRemove}
 						title="Remove from queue"
@@ -326,14 +326,14 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
 					<h2>Play Queue</h2>
 				</div>
 				<div className="queue-actions">
-					<button
+					<button type="button"
 						className="icon-btn--sm queue-clear-btn"
 						onClick={handleClearAll}
 						title="Clear entire queue"
 					>
 						<span className="text-xs">Clear All</span>
 					</button>
-					<button
+					<button type="button"
 						className="icon-btn"
 						onClick={() => setQueueOpen(false)}
 						aria-label="Close play queue"
@@ -368,7 +368,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
 									)}
 									<span>Previously Played</span>
 								</div>
-								<button
+								<button type="button"
 									className="icon-btn--sm"
 									onClick={(e) => {
 										e.stopPropagation();
@@ -451,7 +451,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
 						>
 							<span>Up Next</span>
 							{upNextCount > 0 && (
-								<button
+								<button type="button"
 									className="icon-btn--sm"
 									onClick={handleClearUpNext}
 									title="Clear up next"

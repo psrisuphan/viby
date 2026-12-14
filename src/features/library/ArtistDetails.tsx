@@ -76,7 +76,7 @@ export default function ArtistDetails({ scrollRef }: { scrollRef?: RefObject<HTM
       )}
 
       <div className="artist-content-wrapper">
-        <button className="back-btn" onClick={() => setSelectedArtist(null)}>
+        <button type="button" className="back-btn" onClick={() => setSelectedArtist(null)}>
           <ArrowLeft size={20} />
           <span>Back to Artists</span>
         </button>
@@ -101,11 +101,11 @@ export default function ArtistDetails({ scrollRef }: { scrollRef?: RefObject<HTM
             </div>
 
             <div className="artist-details-actions">
-              <button className="btn btn-primary" onClick={handlePlayAll}>
+              <button type="button" className="btn btn-primary" onClick={handlePlayAll}>
                 <Play size={20} fill="currentColor" className="play-icon-offset" />
                 Play All
               </button>
-              <button className="btn btn-ghost" onClick={handleShuffle}>
+              <button type="button" className="btn btn-ghost" onClick={handleShuffle}>
                 <Shuffle size={20} />
                 Shuffle
               </button>

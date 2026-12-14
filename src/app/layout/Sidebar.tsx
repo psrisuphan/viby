@@ -158,7 +158,7 @@ export default function Sidebar() {
 						<span className="sidebar-app-name">VIBY</span>
 					</div>
 				)}
-				<button
+				<button type="button"
 					className="icon-btn sidebar-toggle-btn"
 					onClick={toggleSidebar}
 					onMouseEnter={() => setIsToggleHovered(true)}
@@ -189,7 +189,7 @@ export default function Sidebar() {
 				<div className="sidebar-scroll" ref={sidebarScrollRef}>
 					<nav className="sidebar-nav">
 						<div className="nav-section">
-							<button
+							<button type="button"
 								className={`nav-item ${activeSection === "home" ? "active" : ""}`}
 								onClick={() => setActiveSection("home")}
 							>
@@ -202,7 +202,7 @@ export default function Sidebar() {
 							<div className="section-header">
 								<h3 className="section-title">Library</h3>
 							</div>
-							<button
+							<button type="button"
 								className={`nav-item ${activeSection === "library" && activeLibraryView === "songs" ? "active" : ""}`}
 								onClick={() => {
 									setActiveSection("library");
@@ -212,7 +212,7 @@ export default function Sidebar() {
 								<Music size={20} />
 								<span>Songs</span>
 							</button>
-							<button
+							<button type="button"
 								className={`nav-item ${activeSection === "library" && activeLibraryView === "albums" ? "active" : ""}`}
 								onClick={() => {
 									setActiveSection("library");
@@ -222,7 +222,7 @@ export default function Sidebar() {
 								<Disc size={20} />
 								<span>Albums</span>
 							</button>
-							<button
+							<button type="button"
 								className={`nav-item ${activeSection === "library" && activeLibraryView === "artists" ? "active" : ""}`}
 								onClick={() => {
 									setActiveSection("library");
@@ -237,7 +237,7 @@ export default function Sidebar() {
 						<div className="nav-section">
 							<div className="section-header">
 								<h3 className="section-title">Playlists</h3>
-								<button
+								<button type="button"
 									className="icon-btn section-action"
 									onClick={() => setCreateModalOpen(true)}
 									title="New Playlist"
@@ -247,7 +247,7 @@ export default function Sidebar() {
 							</div>
 
 							{playlists.map((playlist) => (
-								<button
+								<button type="button"
 									key={playlist.id}
 									className={`nav-item ${activeSection === "playlist" && activePlaylist?.id === playlist.id ? "active" : ""}`}
 									onClick={() => {

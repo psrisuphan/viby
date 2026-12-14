@@ -83,15 +83,15 @@ export default function Titlebar() {
           onMouseEnter={() => setIsHoveringControls(true)}
           onMouseLeave={() => setIsHoveringControls(false)}
         >
-          <button className="mac-btn close-btn" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
+          <button type="button" className="mac-btn close-btn" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
             {isHoveringControls && <X size={10} />}
           </button>
-          <button className="mac-btn minimize-btn" onClick={() => {
+          <button type="button" className="mac-btn minimize-btn" onClick={() => {
             void runActionWithFeedback(() => appWindow.minimize(), { failureMessage: "Couldn't minimize Viby." });
           }} title="Minimize">
             {isHoveringControls && <Minus size={10} />}
           </button>
-          <button className="mac-btn maximize-btn" onClick={() => {
+          <button type="button" className="mac-btn maximize-btn" onClick={() => {
             void runActionWithFeedback(() => appWindow.toggleMaximize(), { failureMessage: "Couldn't resize Viby." });
           }} title={isMaximized ? 'Restore' : 'Maximize'}>
             {isHoveringControls && <Square size={8} />}
@@ -117,17 +117,17 @@ export default function Titlebar() {
       </div>
 
       <div className="titlebar-win-controls" data-tauri-no-drag>
-          <button className="win-btn minimize-win" onClick={() => {
+          <button type="button" className="win-btn minimize-win" onClick={() => {
             void runActionWithFeedback(() => appWindow.minimize(), { failureMessage: "Couldn't minimize Viby." });
           }} title="Minimize">
           <Minus size={14} />
         </button>
-        <button className="win-btn maximize-win" onClick={() => {
+        <button type="button" className="win-btn maximize-win" onClick={() => {
           void runActionWithFeedback(() => appWindow.toggleMaximize(), { failureMessage: "Couldn't resize Viby." });
         }} title={isMaximized ? 'Restore' : 'Maximize'}>
           <Square size={12} />
         </button>
-        <button className="win-btn close-win" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
+        <button type="button" className="win-btn close-win" onClick={handleClose} title={closeToTray ? backgroundCloseTitle : 'Close'}>
           <X size={14} />
         </button>
       </div>

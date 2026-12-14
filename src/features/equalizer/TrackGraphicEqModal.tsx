@@ -185,7 +185,7 @@ export default function TrackGraphicEqModal({
 			contentClassName="track-eq-popover"
 			contentStyle={{ left, bottom }}
 			overlayContent={(
-				<button
+				<button type="button"
 					className="track-eq-popover-scrim"
 					aria-label="Close Track EQ"
 					onClick={restoreAndClose}
@@ -217,7 +217,7 @@ export default function TrackGraphicEqModal({
 							</span>
 						</div>
 					</div>
-					<button
+					<button type="button"
 						className="icon-btn track-eq-close"
 						onClick={restoreAndClose}
 						title="Cancel"
@@ -252,7 +252,7 @@ export default function TrackGraphicEqModal({
 							<strong>Graphic EQ</strong>
 							<span>10 bands · ±12 dB</span>
 						</div>
-						<button className="track-eq-reset" onClick={resetFlat} title="Reset flat">
+						<button type="button" className="track-eq-reset" onClick={resetFlat} title="Reset flat">
 							<RotateCcw size={14} />
 							Reset
 						</button>
@@ -311,15 +311,15 @@ export default function TrackGraphicEqModal({
 				</div>}
 
 				<div className="track-eq-actions">
-					<button className="track-eq-settings-link" onClick={openGlobalEq}>
+					<button type="button" className="track-eq-settings-link" onClick={openGlobalEq}>
 						<SlidersHorizontal size={14} />
 						Global EQ settings
 					</button>
 					<div className="track-eq-action-group">
-						<button className="track-eq-secondary" onClick={restoreAndClose}>
+						<button type="button" className="track-eq-secondary" onClick={restoreAndClose}>
 							Cancel
 						</button>
-						<button className="track-eq-primary" onClick={save}>
+						<button type="button" className="track-eq-primary" onClick={save}>
 							{enabled ? "Save profile" : "Done"}
 						</button>
 					</div>

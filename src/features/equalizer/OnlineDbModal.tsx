@@ -143,7 +143,7 @@ export default function OnlineDbModal({ isOpen, onClose, onMeasurementAdded }: P
 							<span style={{ flex: 1, fontSize: "var(--font-size-md)", fontWeight: 500, color: "var(--text-primary)" }}>
 								Online Measurements Database
 							</span>
-							<button className="icon-btn" aria-label="Close online measurements database" onClick={onClose}>
+							<button type="button" className="icon-btn" aria-label="Close online measurements database" onClick={onClose}>
 								<X size={20} />
 							</button>
 						</>
@@ -157,7 +157,7 @@ export default function OnlineDbModal({ isOpen, onClose, onMeasurementAdded }: P
 								value={searchQuery}
 								onChange={(e) => setSearchQuery(e.target.value)}
 							/>
-							<button
+							<button type="button"
 								className="online-db-clear-cache-btn"
 								aria-label="Clear cached database"
 								onClick={() => setIsClearCacheConfirmOpen(true)}
@@ -166,7 +166,7 @@ export default function OnlineDbModal({ isOpen, onClose, onMeasurementAdded }: P
 							>
 								<Trash2 size={16} />
 							</button>
-							<button className="icon-btn" aria-label="Close online measurements database" onClick={onClose}>
+							<button type="button" className="icon-btn" aria-label="Close online measurements database" onClick={onClose}>
 								<X size={20} />
 							</button>
 						</>
@@ -192,7 +192,7 @@ export default function OnlineDbModal({ isOpen, onClose, onMeasurementAdded }: P
 									</span>
 								</div>
 							) : (
-								<button className="online-db-download-btn" onClick={handleDownload}>
+								<button type="button" className="online-db-download-btn" onClick={handleDownload}>
 									<Download size={16} />
 									<span>Download Database</span>
 								</button>
@@ -228,7 +228,7 @@ export default function OnlineDbModal({ isOpen, onClose, onMeasurementAdded }: P
 															{dev.source}{dev.price ? ` • $${dev.price}` : ""}
 														</div>
 													</div>
-													<button
+													<button type="button"
 														className="online-device-import-btn"
 														onClick={() => handleImport(dev)}
 														disabled={importingId !== null}

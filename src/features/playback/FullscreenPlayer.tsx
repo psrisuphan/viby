@@ -323,7 +323,7 @@ function FullscreenQueueItem({
 				) : (
 					<Music size={13} className="text-tertiary" />
 				)}
-				<button
+				<button type="button"
 					className="fs-queue-play-btn"
 					onClick={onPlay}
 					aria-label={`Play ${track.title}`}
@@ -351,7 +351,7 @@ function FullscreenQueueItem({
 						</div>
 					)}
 					{onRemove && (
-						<button
+						<button type="button"
 							className="fs-queue-remove"
 							onClick={(e) => {
 								e.stopPropagation();
@@ -580,7 +580,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 			</div>
 
 			{/* Close button */}
-			<button
+			<button type="button"
 				className="fs-close-btn"
 				onClick={() => {
 					if (onExit) onExit();
@@ -650,14 +650,14 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 
 					{/* Playback controls */}
 					<div className="fs-controls" data-tauri-no-drag>
-						<button
+						<button type="button"
 							className={`fs-ctrl-btn${shuffle ? " active" : ""}`}
 							onClick={handleShuffle}
 							title="Shuffle"
 						>
 							<Shuffle size={20} />
 						</button>
-						<button
+						<button type="button"
 							className="fs-ctrl-btn"
 							title={`Restart / previous track (${modifierKey}+←)`}
 							onClick={() => {
@@ -669,7 +669,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 						>
 							<SkipBack size={24} />
 						</button>
-						<button
+						<button type="button"
 							className="fs-play-btn"
 							onClick={handlePlayPause}
 							disabled={!currentTrack}
@@ -682,7 +682,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 								className={`vinyl-icon${isPlaying ? " is-playing" : ""}`}
 							/>
 						</button>
-						<button
+						<button type="button"
 							className="fs-ctrl-btn"
 							title={`Next track (${modifierKey}+→)`}
 							onClick={() => {
@@ -693,7 +693,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 						>
 							<SkipForward size={24} />
 						</button>
-						<button
+						<button type="button"
 							className={`fs-ctrl-btn${repeatMode !== "off" ? " active" : ""}`}
 							onClick={handleRepeat}
 							title={`Repeat: ${repeatMode}`}
@@ -707,7 +707,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 
 					{/* Volume */}
 					<div className="fs-volume" data-tauri-no-drag>
-						<button
+						<button type="button"
 							className="fs-ctrl-btn"
 							onClick={handleMute}
 							aria-label={displayVolume === 0 ? "Unmute" : "Mute"}
@@ -756,7 +756,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 											{showHistory ? "▾" : "▸"} Previously Played (
 											{previousCount})
 										</span>
-										<button
+										<button type="button"
 											className="fs-queue-action-btn"
 											onClick={(e) => {
 												e.stopPropagation();
@@ -803,7 +803,7 @@ export default function FullscreenPlayer({ onExit }: FullscreenPlayerProps = {})
 								<div className="fs-queue-section-label">
 									<span>Up Next</span>
 									{upNextCount > 0 && (
-										<button
+										<button type="button"
 											className="fs-queue-action-btn"
 							onClick={handleClearQueueUpNext}
 											title="Clear up next"

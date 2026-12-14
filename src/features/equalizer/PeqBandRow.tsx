@@ -121,7 +121,7 @@ export default function PeqBandRow({
       </div>
 
       {/* Remove */}
-      <button
+      <button type="button"
         className="eq-band-row-remove"
         disabled={disabled || !canRemove}
         onClick={onRemove}

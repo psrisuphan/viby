@@ -21,7 +21,7 @@ export default function TrackDetailsPanel({ track, onClose }: Props) {
         <div className="queue-title-group">
           <h2>Track Details</h2>
         </div>
-        <button
+        <button type="button"
           className="icon-btn"
           onClick={onClose}
           title="Close"

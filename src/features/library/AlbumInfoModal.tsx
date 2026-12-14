@@ -65,7 +65,7 @@ export default function AlbumInfoModal({ album, onClose }: Props) {
       onClose={onClose}
     >
 
-        <button className="meta-close icon-btn" onClick={onClose} aria-label="Close album information">
+        <button type="button" className="meta-close icon-btn" onClick={onClose} aria-label="Close album information">
           <X size={18} />
         </button>
 

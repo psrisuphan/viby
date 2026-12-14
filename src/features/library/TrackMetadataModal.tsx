@@ -78,7 +78,7 @@ export default function TrackMetadataModal({
 			<>
 				{/* Close */}
 				{!isPanel && (
-					<button className="meta-close icon-btn" onClick={onClose} aria-label="Close track details">
+					<button type="button" className="meta-close icon-btn" onClick={onClose} aria-label="Close track details">
 						<X size={18} />
 					</button>
 				)}
