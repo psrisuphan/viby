@@ -316,17 +316,20 @@ through `playback/advance.rs`.
 <!-- LOCAL DATA & LOGS -->
 ## Local Data & Logs
 
-Viby stores application databases, configuration files, and playback logs locally. Depending on your operating system, these files can be found in the following directories:
+See the [privacy notice](PRIVACY.md) for data retention, desktop integrations,
+optional network requests, and what the storage controls actually clear.
+The native application data directory is normally:
 
 * **macOS:** `~/Library/Application Support/com.viby.app/`
 * **Windows:** `%APPDATA%\com.viby.app\` (resolves to `C:\Users\<Username>\AppData\Roaming\com.viby.app\`)
 * **Linux:** `~/.local/share/com.viby.app/` or `$XDG_DATA_HOME/com.viby.app/`
 
-Inside these directories, you will find:
-* `viby.db` — SQLite database holding track metadata, playlists, and settings.
+Depending on the features used, this directory can contain:
+* `viby.db` — SQLite library, playlists, play history, and per-track EQ overrides.
+* `playback-preferences.json` — Volume, mute, shuffle, and repeat preferences.
 * `gpu_settings.json` — Hardware rendering configuration file.
 * `discord_artwork_cache.json` — Cached lookup file for Discord RPC rich presence artwork.
-* `logs/` — Directory containing runtime debug logs.
+* `viby_profiler.log` — Local diagnostics and panic reports.
 
 ### Optional network requests
 
