@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { getPlaybackQualityInfo } from "./quality";
 import type { AudioPathStatus } from "../types";
+import { getPlaybackQualityInfo } from "./quality";
 
 function audioPath(overrides: Partial<AudioPathStatus> = {}): AudioPathStatus {
   return {

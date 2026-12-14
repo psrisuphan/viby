@@ -1,7 +1,7 @@
+import { AlertCircle, CheckCircle, Info, X } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useToastStore } from "../state/toastStore";
-import { X, CheckCircle, Info, AlertCircle } from "lucide-react";
 import "./ToastContainer.css";
 
 function getLastFocusTarget() {

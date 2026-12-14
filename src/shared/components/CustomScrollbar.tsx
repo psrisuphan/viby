@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import "./CustomScrollbar.css";
 
 type ScrollbarOrientation = "vertical" | "horizontal";

@@ -37,6 +37,7 @@ import {
   readAutoScanTimestamp,
   writeAutoScanTimestamp,
 } from "../infrastructure/storage/autoScanTimestamp";
+import { invalidateArtwork } from "../shared/hooks/useArtwork";
 import {
   notifyActionFailure,
   runActionWithFeedback,
@@ -49,7 +50,6 @@ import { getPlatform } from "../shared/utils/platform";
 import { restoreBackendState } from "./initialization/initializeBackend";
 import { applyThemeRuntimeIcon } from "./lifecycle/runtimeIcon";
 import { useFrontendVisibility } from "./lifecycle/useFrontendVisibility";
-import { invalidateArtwork } from "../shared/hooks/useArtwork";
 import { useGlobalShortcuts } from "./lifecycle/useGlobalShortcuts";
 import { useUnhandledActionRejection } from "./lifecycle/useUnhandledActionRejection";
 import { useUiStore } from "./state/uiStore";

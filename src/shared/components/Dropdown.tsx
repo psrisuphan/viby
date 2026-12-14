@@ -1,11 +1,11 @@
+import { Check, ChevronDown } from "lucide-react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  useLayoutEffect,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Check, ChevronDown } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useDialogPortalOwner } from "./AccessibleDialog";
 import { handleMenuNavigation } from "./menuKeyboard";

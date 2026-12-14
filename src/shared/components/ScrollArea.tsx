@@ -1,12 +1,12 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
+  type HTMLAttributes,
+  type ReactNode,
   useCallback,
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
-  type HTMLAttributes,
 } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import CustomScrollbar from "./CustomScrollbar";
 
 export type ScrollAreaOrientation = "vertical" | "horizontal";

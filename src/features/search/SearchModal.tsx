@@ -26,8 +26,8 @@ import ContextMenu, {
 } from "../../shared/components/ContextMenu";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import {
-  getKeyboardContextMenuAnchor,
   type ContextMenuAnchor,
+  getKeyboardContextMenuAnchor,
 } from "../../shared/components/menuKeyboard";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Album, Artist, SearchResults, Track } from "../../shared/types";

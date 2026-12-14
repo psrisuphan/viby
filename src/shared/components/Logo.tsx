@@ -1,6 +1,6 @@
 import React from "react";
 import logoUrl from "../../../assets/logo.png";
-import { useThemeStore, THEMES } from "../../features/settings/themeStore";
+import { THEMES, useThemeStore } from "../../features/settings/themeStore";
 
 type LogoProps = Omit<
   React.ImgHTMLAttributes<HTMLImageElement>,
