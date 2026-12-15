@@ -236,6 +236,25 @@ public artwork and links independently of the local artwork protocol.
 A failed remote lookup is not a reason to reject a local playback request.
 For network recipients and stored results see the [local data guide](../README.md#local-data--logs).
 
+The [native metadata worker](../src-tauri/src/integrations/media.rs) is
+registered before system media controls become available and after the
+database and artwork cache are registered. Startup file playback is
+submitted after setup registers all three. The worker prepares one item
+at a time and retains only the latest pending request. It drops obsolete
+metadata before calling the native backend, but it does not cancel a
+read or file write already in progress. Title and cover are published
+together, so a slow read can delay metadata (including a queued clear).
+Cover preparation does not hold the media-controls lock. The final
+native call still shares that lock with playback status updates; the
+app-side bound does not cover work queued internally by the OS or backend.
+
+Linux MPRIS forwards metadata to its service thread. macOS calls
+Now Playing APIs and dispatches cover loading separately. Windows SMTC
+can wait for a local thumbnail file inside the native call. This remains
+a background-thread call, as it was on the audio command thread; static
+inspection does not verify macOS thread affinity, Windows apartment
+behavior, or how quickly the system UI displays or clears a cover.
+
 ## 7. Verification boundaries
 
 | Change                 | Minimum evidence to collect                                                                                                                                           |

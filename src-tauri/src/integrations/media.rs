@@ -7,7 +7,89 @@ use crate::ArtworkCache;
 use crate::library::database::Database;
 use crate::models::Track;
 
-pub(crate) fn mpris_cover_url(app_handle: &AppHandle, track: &Track) -> Option<String> {
+#[derive(Default)]
+pub(crate) struct NativeMetadataWorker(Mutex<MetadataQueue<Option<Track>>>);
+
+#[derive(Default)]
+struct MetadataQueue<T> {
+    generation: u64,
+    running: bool,
+    pending: Option<(u64, T)>,
+}
+
+impl<T> MetadataQueue<T> {
+    // At most one job is processing and one (replaceable) request is waiting.
+    fn submit(&mut self, metadata: T) -> bool {
+        self.generation += 1;
+        self.pending = Some((self.generation, metadata));
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    fn next(&mut self) -> Option<(u64, T)> {
+        let request = self.pending.take();
+        if request.is_none() {
+            self.running = false;
+        }
+        request
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+}
+
+/// Call with the native controls lock held, serializing submissions with
+/// the worker's final generation check and metadata publication.
+pub(crate) fn queue_metadata(app: &AppHandle, track: Option<Track>) {
+    let Some(worker) = app.try_state::<NativeMetadataWorker>() else {
+        return;
+    };
+    if worker.0.lock().unwrap().submit(track) {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || publish_metadata(&app));
+    }
+}
+
+fn publish_metadata(app: &AppHandle) {
+    let worker = app.state::<NativeMetadataWorker>();
+    loop {
+        let request = worker.0.lock().unwrap().next();
+        let Some((generation, track)) = request else {
+            break;
+        };
+        // DB, tag/artwork reads, image decoding and file writes happen off
+        // transport and without holding either the queue or controls lock.
+        let cover_url = track
+            .as_ref()
+            .and_then(|track| native_cover_url(app, track));
+        let Some(controls) = app.try_state::<Mutex<souvlaki::MediaControls>>() else {
+            continue;
+        };
+        if let Ok(mut controls) = controls.lock() {
+            if !worker.0.lock().unwrap().is_current(generation) {
+                continue;
+            }
+            let metadata = track
+                .as_ref()
+                .map_or_else(souvlaki::MediaMetadata::default, |track| {
+                    souvlaki::MediaMetadata {
+                        title: Some(&track.title),
+                        artist: Some(&track.artist),
+                        album: Some(&track.album),
+                        cover_url: cover_url.as_deref(),
+                        duration: Some(std::time::Duration::from_secs_f64(
+                            track.duration_secs.max(0.0),
+                        )),
+                    }
+                });
+            if let Err(error) = controls.set_metadata(metadata) {
+                eprintln!("[Viby] Failed to update system media metadata: {error}");
+            }
+        }
+    }
+}
+
+fn native_cover_url(app_handle: &AppHandle, track: &Track) -> Option<String> {
     let db = app_handle.state::<Database>();
     let artwork_cache = app_handle.state::<Mutex<ArtworkCache>>();
     let (artwork_bytes, mime_type) =
@@ -88,4 +170,41 @@ pub(crate) fn path_to_file_uri(path: &std::path::Path) -> String {
         .collect::<Vec<_>>()
         .join("/");
     format!("file:///{encoded}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MetadataQueue;
+
+    #[test]
+    fn slow_artwork_completion_cannot_publish_after_new_requests_or_clear() {
+        let queue = std::sync::Mutex::new(MetadataQueue::default());
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        assert!(queue.lock().unwrap().submit(Some("old track")));
+        std::thread::scope(|scope| {
+            let queue_ref = &queue;
+            let worker = scope.spawn(move || {
+                let (generation, track) = queue_ref.lock().unwrap().next().unwrap();
+                assert_eq!(track, Some("old track"));
+                started.send(()).unwrap();
+                paused.recv().unwrap();
+                let mut queue = queue_ref.lock().unwrap();
+                assert!(!queue.is_current(generation));
+                let (newest, clear) = queue.next().unwrap();
+                assert_eq!(newest, generation + 100);
+                assert!(clear.is_none());
+                assert!(queue.is_current(newest));
+                assert!(queue.next().is_none());
+            });
+            waiting.recv().unwrap();
+            for _ in 0..99 {
+                assert!(!queue.lock().unwrap().submit(Some("intermediate track")));
+            }
+            assert!(!queue.lock().unwrap().submit(None));
+            resume.send(()).unwrap();
+            worker.join().unwrap();
+        });
+        assert!(queue.lock().unwrap().submit(None));
+    }
 }

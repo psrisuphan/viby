@@ -152,6 +152,7 @@ pub fn run() {
 
             window_lifecycle::initialize_main_window(app);
             target_reference::install_missing(app, &app_data_dir);
+            app.manage(Mutex::new(ArtworkCache::new(128, 64 * 1024 * 1024)));
             runtime::initialize_playback(app, &app_data_dir)?;
             external_launch::start_worker(app);
             media_controls::initialize(app);
@@ -159,7 +160,6 @@ pub fn run() {
             app.manage(NormalizationAnalysisLock(AtomicBool::new(false)));
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
-            app.manage(Mutex::new(ArtworkCache::new(128, 64 * 1024 * 1024)));
 
             presence::initialize(app, &app_data_dir);
             let (_tray, play_pause) = tray::initialize(app)?;
