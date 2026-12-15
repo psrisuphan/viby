@@ -348,23 +348,23 @@ impl Database {
     /// Remove tracks absent from successfully walked, non-empty library roots.
     ///
     /// A root is represented by its path and the audio paths found during its
-    /// completed walk. Missing/unreadable roots are omitted by the caller, and
-    /// empty roots and audio-empty subtrees are protected because offline
-    /// volumes can appear as empty mount points below a populated root.
+    /// completed walk. The caller supplies failed roots and audio-empty subtrees
+    /// as exclusions, even when a completed walk covers an ancestor. Empty
+    /// roots are also protected because offline volumes can appear empty.
     /// Deletions run in one transaction so a failure cannot leave only part
     /// of a scan's removals applied.
     pub fn remove_missing_tracks_from_scanned_roots(
         &self,
         scanned_roots: &[(String, Vec<String>)],
-        audio_empty_subtrees: &[String],
+        excluded_subtrees: &[String],
     ) -> SqlResult<usize> {
         use std::path::Path;
 
         // Prepare scan scope indexes before taking the writer lock. Test file
         // paths by walking their ancestors so the work scales with path depth
-        // rather than tracks multiplied by every empty directory.
+        // rather than tracks multiplied by every protected directory.
         let mut protected_candidates: Vec<&Path> =
-            audio_empty_subtrees.iter().map(Path::new).collect();
+            excluded_subtrees.iter().map(Path::new).collect();
         protected_candidates.extend(
             scanned_roots
                 .iter()
@@ -413,12 +413,10 @@ impl Database {
                 let covered_by_scanned_root = file
                     .ancestors()
                     .any(|ancestor| scanned_root_paths.contains(ancestor));
-                let protected_by_empty_subtree = file
+                let protected = file
                     .ancestors()
                     .any(|ancestor| protected_subtrees.contains(ancestor));
-                covered_by_scanned_root
-                    && !protected_by_empty_subtree
-                    && !seen_paths.contains(file_path.as_str())
+                covered_by_scanned_root && !protected && !seen_paths.contains(file_path.as_str())
             })
             .map(|(id, _)| id)
             .collect();

@@ -619,7 +619,8 @@ where
 fn prune_scanned_roots(
     db: &Database,
     scanned_roots: &[(String, Vec<String>)],
-    audio_empty_subtrees: &[String],
+    mut protected_subtrees: Vec<String>,
+    folder_errors: &[ScanIssue],
     file_errors: &[ScanIssue],
 ) -> Result<usize, AppError> {
     let roots_without_file_errors: Vec<_> = scanned_roots
@@ -631,7 +632,9 @@ fn prune_scanned_roots(
         })
         .cloned()
         .collect();
-    db.remove_missing_tracks_from_scanned_roots(&roots_without_file_errors, audio_empty_subtrees)
+    // A successful ancestor does not override a nested root's failed walk.
+    protected_subtrees.extend(folder_errors.iter().map(|issue| issue.path.clone()));
+    db.remove_missing_tracks_from_scanned_roots(&roots_without_file_errors, &protected_subtrees)
         .map_err(AppError::from)
 }
 
@@ -654,7 +657,8 @@ fn prune_scanned_roots(
 ///   3. Extracts metadata from each file
 ///   4. Stores/updates tracks in the database
 ///   5. Removes missing tracks only under fully traversed roots without metadata
-///      failures. Existing subtrees with no supported audio remain protected,
+///      failures, excluding failed roots even beneath a successful ancestor.
+///      Existing subtrees with no supported audio remain protected,
 ///      since an empty directory can also be an offline mount. Removing the
 ///      last audio file from an existing directory therefore retains its prior
 ///      tracks until audio returns or the library folder is explicitly removed.
@@ -722,8 +726,8 @@ where
         .await
         .map_err(worker_error)?;
 
-    // Isolate root failures: successful folders remain usable and failed roots
-    // are omitted from pruning, while their paths/errors are reported.
+    // Successful folders remain usable, but failed roots are protected from
+    // pruning even when another walk covered their ancestor.
     let scanned_roots = discovery.scanned_roots;
     let audio_empty_subtrees = discovery.audio_empty_subtrees;
     summary.folder_errors = discovery.folder_errors;
@@ -854,7 +858,8 @@ where
     summary.removed_tracks = prune_scanned_roots(
         db,
         &scanned_roots,
-        &audio_empty_subtrees,
+        audio_empty_subtrees,
+        &summary.folder_errors,
         &summary.file_errors,
     )?;
 
@@ -1939,6 +1944,7 @@ mod tests {
             prune_scanned_roots(
                 &db,
                 &scanned_roots,
+                Vec::new(),
                 &[],
                 &[ScanIssue {
                     path: "/music/unreadable.mp3".to_string(),
@@ -2622,6 +2628,77 @@ mod tests {
     }
 
     #[test]
+    fn successful_parent_prunes_its_stale_tracks_but_protects_failed_nested_root() {
+        use crate::models::{Playlist, TrackEqOverride};
+
+        let base = std::env::temp_dir().join(format!("viby-scan-parent-{}", uuid::Uuid::new_v4()));
+        let nested = base.join("offline");
+        std::fs::create_dir_all(&base).unwrap();
+        write_valid_wav(&base.join("present.wav"));
+        let db = Database::open(":memory:").unwrap();
+        add_library_root(&db, &base);
+        // The nested root is configured but absent, so only the parent walk
+        // can complete. A similarly named sibling is not protected.
+        add_library_root(&db, &nested);
+        let stale = track_for_path("stale-sibling", &base.join("offline-other/removed.mp3"));
+        let retained = track_for_path("retained", &nested.join("previous.mp3"));
+        db.upsert_track(&stale).unwrap();
+        db.upsert_track(&retained).unwrap();
+        db.create_playlist(&Playlist {
+            id: "retained-list".into(),
+            name: "Retained list".into(),
+            track_count: 0,
+            created_at: retained.date_added.clone(),
+            updated_at: retained.date_added.clone(),
+        })
+        .unwrap();
+        db.add_tracks_to_playlist("retained-list", std::slice::from_ref(&retained.id))
+            .unwrap();
+        db.record_play(&retained.id).unwrap();
+        db.save_track_eq_override(&TrackEqOverride {
+            track_id: retained.id.clone(),
+            enabled: true,
+            preamp_db: -2.0,
+            gains: vec![0.0; 10],
+            updated_at: retained.date_added.clone(),
+        })
+        .unwrap();
+
+        let mut summary = ScanSummary::default();
+        let outcome =
+            tauri::async_runtime::block_on(scan_library_inner(&db, &mut summary, |_, _| {}));
+        let terminal = finish_scan(&summary, outcome, |_, _| {}).unwrap();
+        assert_eq!(terminal.status, ScanStatus::Complete);
+        assert!(terminal.partial_success);
+        assert_eq!(terminal.failed_folders, 1);
+        assert_eq!(
+            root_outcome(&terminal, &base.to_string_lossy()).status,
+            ScanRootStatus::Complete
+        );
+        assert_eq!(
+            root_outcome(&terminal, &nested.to_string_lossy()).status,
+            ScanRootStatus::Error
+        );
+        assert_eq!(terminal.new_tracks, 1);
+        assert_eq!(terminal.removed_tracks, 1);
+        assert!(db.get_track(&stale.id).unwrap().is_none());
+        assert!(db.get_track(&retained.id).unwrap().is_some());
+        assert_eq!(
+            db.get_playlist_tracks("retained-list").unwrap()[0].id,
+            retained.id
+        );
+        assert_eq!(db.get_recently_played(10).unwrap()[0].id, retained.id);
+        assert_eq!(
+            db.get_track_eq_override(&retained.id)
+                .unwrap()
+                .unwrap()
+                .preamp_db,
+            -2.0
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn partial_scan_prunes_healthy_roots_and_preserves_failed_root() {
         let db = Database::open(":memory:").unwrap();
         let healthy = crate::models::Track {
@@ -2664,6 +2741,7 @@ mod tests {
         let removed = prune_scanned_roots(
             &db,
             &roots,
+            Vec::new(),
             &[],
             &[ScanIssue {
                 path: "/failed/unreadable.mp3".to_string(),
