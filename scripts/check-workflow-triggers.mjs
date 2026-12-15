@@ -371,6 +371,7 @@ execFileSync(
     "scripts/biome-budget.test.mjs",
     "scripts/release-version.test.mjs",
     "scripts/release-bundles.test.mjs",
+    "scripts/sample-native-resources.test.mjs",
   ],
   { stdio: "inherit" },
 );
