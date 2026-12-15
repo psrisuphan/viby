@@ -318,10 +318,9 @@ assert.throws(
 
 function assertRustCacheWorkspace(jobBlock, jobName) {
   const cacheStep = pinnedActionStep(jobBlock, "Swatinem/rust-cache");
+  const verify = jobBlock.indexOf("run: bash scripts/check-rust-toolchain.sh");
   assert.ok(
-    jobBlock.indexOf("run: rustc --version --verbose") <
-      jobBlock.indexOf(cacheStep) &&
-      jobBlock.includes("run: rustc --version --verbose"),
+    verify >= 0 && verify < jobBlock.indexOf(cacheStep),
     `${jobName} must select the pinned compiler before caching`,
   );
   assert.equal(

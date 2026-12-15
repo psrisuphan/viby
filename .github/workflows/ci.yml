@@ -84,8 +84,9 @@ jobs:
             librsvg2-dev \
             patchelf \
             wget
-      # The rustup proxy installs/selects the toolchain from rust-toolchain.toml.
-      - run: rustc --version --verbose
+      - name: Verify active Rust compiler and Cargo
+        shell: bash
+        run: bash scripts/check-rust-toolchain.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
@@ -111,8 +112,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # The rustup proxy installs/selects the toolchain from rust-toolchain.toml.
-      - run: rustc --version --verbose
+      - name: Verify active Rust compiler and Cargo
+        shell: bash
+        run: bash scripts/check-rust-toolchain.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
