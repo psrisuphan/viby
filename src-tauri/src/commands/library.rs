@@ -477,10 +477,9 @@ fn scan_folders(folders: &[String]) -> ScanDiscovery {
             Ok(scan) => {
                 let discovered_files = scan.audio_files.len();
                 let pruning_skipped = scan.audio_files.is_empty();
-                // Registered folder paths are canonicalized when selected, so
-                // overlapping walks report the same scanner path. Keep one
-                // candidate per path before fingerprint lookup and ID creation,
-                // while retaining each root's full walk for pruning decisions.
+                // Deduplicate exact paths across overlapping walks only.
+                // A symlink spelling is a separate library identity: existing
+                // IDs, metadata updates and pruning all use the walked path.
                 for file_path in &scan.audio_files {
                     if seen_files.insert(file_path.clone()) {
                         discovery.files.push(file_path.clone());
@@ -2321,6 +2320,96 @@ mod tests {
 
         drop(database);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_spellings_keep_legacy_ids_across_scan_and_root_removal_orders() {
+        use std::os::unix::fs::symlink;
+
+        let parent = std::env::temp_dir().join(format!("viby-scan-alias-{}", uuid::Uuid::new_v4()));
+        let child = parent.join("child");
+        let alias = parent.join("alias");
+        std::fs::create_dir_all(&child).unwrap();
+        symlink(&child, &alias).unwrap();
+        let target_file = child.join("song.wav");
+        let alias_file = alias.join("song.wav");
+        write_valid_wav(&target_file);
+        assert_eq!(
+            alias_file.canonicalize().unwrap(),
+            target_file.canonicalize().unwrap()
+        );
+        let parent_root = parent.to_string_lossy().into_owned();
+        let child_root = child.to_string_lossy().into_owned();
+        let alias_root = alias.to_string_lossy().into_owned();
+
+        for parent_removed_first in [false, true] {
+            let db = Database::open(":memory:").unwrap();
+            for root in [&parent, &child, &alias] {
+                add_library_root(&db, root);
+            }
+            let mut target = track_for_path("legacy-target", &target_file);
+            let mut linked = track_for_path("legacy-alias", &alias_file);
+            // Force metadata refresh on both legacy entries on the first scan.
+            target.file_size = 0;
+            linked.file_size = 0;
+            db.upsert_track(&target).unwrap();
+            db.upsert_track(&linked).unwrap();
+            let assert_track = |track: &Track| {
+                let stored = db.get_track_by_path(&track.file_path).unwrap().unwrap();
+                assert_eq!(stored.id, track.id);
+                assert_eq!(stored.date_added, track.date_added);
+            };
+
+            for (first, second, first_path, changed) in [
+                (&alias_root, &child_root, &linked.file_path, 2),
+                (&child_root, &alias_root, &target.file_path, 0),
+            ] {
+                let roots = vec![first.clone(), second.clone(), parent_root.clone()];
+                assert_eq!(scan_folders(&roots).files.first(), Some(first_path));
+                let mut summary = ScanSummary::default();
+                let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders(
+                    &db,
+                    &mut summary,
+                    roots,
+                    |_, _| {},
+                ));
+                let terminal = finish_scan(&summary, outcome, |_, _| {}).unwrap();
+                assert_eq!(terminal.total_files, 2);
+                assert_eq!(terminal.new_tracks, 0);
+                assert_eq!(terminal.changed_tracks, changed);
+                assert_eq!(terminal.removed_tracks, 0);
+                assert_track(&target);
+                assert_track(&linked);
+            }
+
+            // Removing the legacy alias registration does not delete the alias
+            // entry while the parent still covers its spelling.
+            db.remove_library_folder(&alias_root).unwrap();
+            assert_track(&linked);
+            let (first, last) = if parent_removed_first {
+                (&parent_root, &child_root)
+            } else {
+                (&child_root, &parent_root)
+            };
+            db.remove_library_folder(first).unwrap();
+            let mut summary = ScanSummary::default();
+            let outcome =
+                tauri::async_runtime::block_on(scan_library_inner(&db, &mut summary, |_, _| {}));
+            let terminal = finish_scan(&summary, outcome, |_, _| {}).unwrap();
+            assert_eq!((terminal.new_tracks, terminal.removed_tracks), (0, 0));
+            assert_track(&target);
+            if parent_removed_first {
+                // No remaining root covers the alias spelling, despite the
+                // target file still being reachable by another spelling.
+                assert!(db.get_track(&linked.id).unwrap().is_none());
+            } else {
+                assert_track(&linked);
+            }
+            db.remove_library_folder(last).unwrap();
+            assert!(db.get_all_file_paths().unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
