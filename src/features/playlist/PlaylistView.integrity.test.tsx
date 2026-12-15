@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
@@ -52,7 +53,11 @@ vi.mock("../library/SongTable", () => ({
     return <div data-testid="song-table" />;
   },
 }));
+vi.mock("../library/FolderManagementModal", () => ({
+  default: () => null,
+}));
 
+import Sidebar from "../../app/layout/Sidebar";
 import { useUiStore } from "../../app/state/uiStore";
 import { useLibraryStore } from "../library/libraryStore";
 import PlaylistView from "./PlaylistView";
@@ -105,7 +110,45 @@ const expectDisabled = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useUiStore.getState().setActivePlaylist(null);
+  useUiStore.getState().setActiveSection("home");
+});
+
+describe("Sidebar playlist deletion", () => {
+  it.each([
+    { initial: "A", atCompletion: "B", section: "playlist", active: "B" },
+    { initial: "B", atCompletion: "A", section: "home", active: null },
+  ])(
+    "uses the selection at completion ($initial → $atCompletion)",
+    async ({ initial, atCompletion, section, active }) => {
+      const deleting = deferred<void>();
+      mocks.deletePlaylist.mockReturnValueOnce(deleting.promise);
+      useLibraryStore.getState().setPlaylists(["A", "B"].map(playlist));
+      const ui = useUiStore.getState();
+      ui.setActiveSection("playlist");
+      ui.setActivePlaylist(playlist(initial));
+      render(<Sidebar />);
+      fireEvent.contextMenu(screen.getByRole("button", { name: "A" }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Delete Playlist" }),
+      );
+      const dialog = screen.getByRole("dialog", { name: "Delete Playlist?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+      await act(async () => {});
+      expect(mocks.deletePlaylist).toHaveBeenCalledWith("A");
+
+      select(atCompletion);
+      await act(async () => deleting.resolve());
+
+      expect(useLibraryStore.getState().playlists.map(({ id }) => id)).toEqual([
+        "B",
+      ]);
+      expect(useUiStore.getState().activeSection).toBe(section);
+      expect(useUiStore.getState().activePlaylist?.id ?? null).toBe(active);
+      expect(
+        screen.queryByRole("dialog", { name: "Delete Playlist?" }),
+      ).toBeNull();
+    },
+  );
 });
 afterEach(cleanup);
 

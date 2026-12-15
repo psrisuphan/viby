@@ -91,7 +91,7 @@ describe("refreshLibrary ownership", () => {
     const kept = snapshot("kept").playlists[0];
     vi.mocked(getPlaylists).mockResolvedValueOnce([kept]);
     const refresh = refreshLibrary();
-    await deleteSavedPlaylist("deleted");
+    await deleteSavedPlaylist(older.data.playlists[0]);
 
     older.resolve();
     await refresh;
@@ -119,7 +119,7 @@ describe("refreshLibrary ownership", () => {
 
     const adding = addToSavedPlaylist(kept.id, ["song"]);
     await reading.promise;
-    await deleteSavedPlaylist(deleted.id);
+    await deleteSavedPlaylist(deleted);
     expect(useLibraryStore.getState().playlists).toEqual([kept]);
     stale.resolve([deleted, { ...kept, track_count: 2 }]);
     await adding;

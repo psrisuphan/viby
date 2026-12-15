@@ -168,8 +168,6 @@ function PlaylistArtwork({ tracks }: { tracks: Track[] }) {
 export default function PlaylistView() {
   const activePlaylist = useUiStore((s) => s.activePlaylist);
   const playlistId = activePlaylist?.id;
-  const setActiveSection = useUiStore((s) => s.setActiveSection);
-  const setActivePlaylist = useUiStore((s) => s.setActivePlaylist);
   const addToast = useToastStore((s) => s.addToast);
   const [load, setLoad] = useState<PlaylistLoad | null>(null);
   const [menuPos, setMenuPos] = useState<{
@@ -224,21 +222,8 @@ export default function PlaylistView() {
   const canPlay = currentLoad?.status === "ready" && tracks.length > 0;
 
   const handleDeletePlaylist = async () => {
-    if (!activePlaylist) return;
-
-    try {
-      await deleteSavedPlaylist(activePlaylist.id);
-      addToast(`Deleted playlist "${activePlaylist.name}"`, "success");
-
-      // Navigate away
-      if (useUiStore.getState().activePlaylist?.id === activePlaylist.id) {
-        setActivePlaylist(null);
-        setActiveSection("home");
-      }
+    if (activePlaylist && (await deleteSavedPlaylist(activePlaylist))) {
       setDeletePlaylistId((id) => (id === activePlaylist.id ? null : id));
-    } catch (err) {
-      console.error("Failed to delete playlist:", err);
-      notifyActionFailure(err, "Couldn't delete the playlist.");
     }
   };
 
