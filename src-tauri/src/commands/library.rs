@@ -844,23 +844,32 @@ where
 
     // Phase 3: Batch-insert all new/changed tracks in a single transaction
     if !upsert_tracks.is_empty() {
-        db.upsert_tracks_batch(&upsert_tracks)
-            .map_err(AppError::from)?;
+        let writer = db.clone();
+        tauri::async_runtime::spawn_blocking(move || writer.upsert_tracks_batch(&upsert_tracks))
+            .await
+            .map_err(|error| AppError::Other(format!("Scan upsert worker failed: {error}")))??;
         // Counts represent persisted changes. If the batch transaction fails,
         // finish_scan reports zero new/changed tracks in its terminal error.
         summary.new_tracks = extracted_new_tracks;
         summary.changed_tracks = extracted_changed_tracks;
     }
 
-    // Keep roots containing failed metadata files out of pruning, while other
-    // successfully completed roots can still reconcile their stale tracks.
-    summary.removed_tracks = prune_scanned_roots(
-        db,
-        &scanned_roots,
-        audio_empty_subtrees,
-        &summary.folder_errors,
-        &summary.file_errors,
-    )?;
+    // Run pruning separately so even a prune worker failure still reports
+    // the counts from the already committed upsert.
+    let writer = db.clone();
+    let folder_errors = summary.folder_errors.clone();
+    let file_errors = summary.file_errors.clone();
+    summary.removed_tracks = tauri::async_runtime::spawn_blocking(move || {
+        prune_scanned_roots(
+            &writer,
+            &scanned_roots,
+            audio_empty_subtrees,
+            &folder_errors,
+            &file_errors,
+        )
+    })
+    .await
+    .map_err(|error| AppError::Other(format!("Scan prune worker failed: {error}")))??;
 
     Ok(())
 }
@@ -2597,6 +2606,7 @@ mod tests {
         assert_eq!(terminal_payload.status, ScanStatus::Error);
         assert_eq!(terminal_payload.new_tracks, 0);
         assert_eq!(terminal_payload.changed_tracks, 0);
+        assert_eq!(terminal_payload.removed_tracks, 0);
         assert!(
             database_owner
                 .get_track_by_path(&wav.to_string_lossy())
@@ -2638,6 +2648,12 @@ mod tests {
         let terminal_payload = &events[1].1;
         assert_eq!(terminal_payload.status, ScanStatus::Error);
         assert_eq!(terminal_payload.new_tracks, 1);
+        assert_eq!(terminal_payload.changed_tracks, 0);
+        assert_eq!(terminal_payload.removed_tracks, 0);
+        assert_eq!(
+            root_outcome(terminal_payload, &root.to_string_lossy()).status,
+            ScanRootStatus::Aborted
+        );
         assert!(
             database_owner
                 .get_track_by_path(&wav.to_string_lossy())
