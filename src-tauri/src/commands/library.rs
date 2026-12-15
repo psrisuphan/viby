@@ -40,22 +40,34 @@ use tauri_specta::Event as _;
 const MAX_SCAN_ERROR_DETAILS: usize = 100;
 
 // Keep the scan's root snapshot valid until its track writes and pruning finish.
-struct ScanGuard<'a>(&'a ScanLock);
+struct ScanGuard(ScanLock);
 
-impl<'a> ScanGuard<'a> {
-    fn acquire(lock: &'a ScanLock) -> Result<Self, AppError> {
+impl ScanGuard {
+    fn acquire(lock: &ScanLock) -> Result<Self, AppError> {
         if lock.try_acquire() {
-            Ok(Self(lock))
+            Ok(Self(lock.clone()))
         } else {
             Err(AppError::ScanBusy)
         }
     }
 }
 
-impl Drop for ScanGuard<'_> {
+impl Drop for ScanGuard {
     fn drop(&mut self) {
         self.0.release();
     }
+}
+
+fn spawn_guarded_scan<T: Send + 'static>(
+    guard: ScanGuard,
+    scan: impl std::future::Future<Output = T> + Send + 'static,
+) -> tauri::async_runtime::JoinHandle<T> {
+    // Dropping the command's join handle detaches this task. Keep the guard
+    // here so root mutations cannot race a blocking SQLite write in flight.
+    tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        scan.await
+    })
 }
 
 // =============================================================================
@@ -681,11 +693,17 @@ pub async fn scan_library(
     scan_lock: State<'_, ScanLock>,
 ) -> Result<ScanPayload, AppError> {
     // A busy call must not emit events for a scan it did not start.
-    let _guard = ScanGuard::acquire(scan_lock.inner())?;
+    let guard = ScanGuard::acquire(scan_lock.inner())?;
+    let db = db.inner().clone();
+    spawn_guarded_scan(guard, run_guarded_library_scan(app, db))
+        .await
+        .map_err(|error| AppError::Other(format!("Library scan task failed: {error}")))?
+}
 
+async fn run_guarded_library_scan(app: AppHandle, db: Database) -> Result<ScanPayload, AppError> {
     let mut summary = ScanSummary::default();
     emit_scan_progress(&app, &summary, ScanStatus::Scanning);
-    let outcome = scan_library_inner(db.inner(), &mut summary, |summary, status| {
+    let outcome = scan_library_inner(&db, &mut summary, |summary, status| {
         emit_scan_progress(&app, summary, status);
     })
     .await;
@@ -1491,6 +1509,40 @@ mod tests {
     }
 
     #[test]
+    fn aborting_scan_caller_does_not_unlock_root_mutation_during_blocking_write() {
+        tauri::async_runtime::block_on(async {
+            let db = Database::open(":memory:").unwrap();
+            let lock = ScanLock::default();
+            let guard = ScanGuard::acquire(&lock).unwrap();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+            let caller = tauri::async_runtime::spawn(async move {
+                super::spawn_guarded_scan(guard, async move {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        started_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                    })
+                    .await
+                    .unwrap();
+                    finished_tx.send(()).unwrap();
+                })
+                .await
+            });
+
+            started_rx.await.unwrap();
+            caller.abort();
+            assert!(caller.await.is_err());
+            assert!(matches!(
+                register_library_folders(&db, &lock, &["/blocked".into()]),
+                Err(AppError::ScanBusy)
+            ));
+            release_tx.send(()).unwrap();
+            finished_rx.await.unwrap();
+        });
+    }
+
+    #[test]
     fn root_mutations_reject_a_busy_scan_and_succeed_after_it_finishes() {
         let base =
             std::env::temp_dir().join(format!("viby-scan-mutation-{}", uuid::Uuid::new_v4()));
@@ -1502,7 +1554,7 @@ mod tests {
         write_valid_wav(&wav);
 
         let db = Database::open(":memory:").unwrap();
-        let scan_lock = ScanLock(AtomicBool::new(false));
+        let scan_lock = ScanLock::default();
         let root = root.to_string_lossy().into_owned();
         let added_paths = [added_root.to_string_lossy().into_owned()];
         let wav = wav.to_string_lossy();

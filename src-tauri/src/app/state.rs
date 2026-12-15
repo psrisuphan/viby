@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::playback::transition::PlaybackTransitionTicket;
@@ -86,7 +87,8 @@ impl ArtworkCache {
     }
 }
 
-pub struct ScanLock(pub AtomicBool);
+#[derive(Clone, Default)]
+pub struct ScanLock(Arc<AtomicBool>);
 
 impl ScanLock {
     pub fn try_acquire(&self) -> bool {
