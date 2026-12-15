@@ -195,19 +195,19 @@ describe("PlaylistView loading integrity", () => {
     consoleError.mockRestore();
   });
 
-  it("passes duplicate tracks with distinct entry ids in order and plays them all", async () => {
+  it("passes ordered playlist rows with distinct entry IDs and plays both duplicates", async () => {
     const repeated = track("same");
-    mocks.getEntries.mockResolvedValue([
+    const entries = [
       { id: "first", track: repeated, position: 0 },
       { id: "second", track: repeated, position: 1 },
-    ]);
+    ];
+    mocks.getEntries.mockResolvedValue(entries);
     select("A");
     render(<PlaylistView />);
     await screen.findByTestId("song-table");
     expect(mocks.table).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        tracks: [repeated, repeated],
-        entryIds: ["first", "second"],
+        playlistRows: entries,
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Play" }));

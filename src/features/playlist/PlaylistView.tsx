@@ -218,7 +218,6 @@ export default function PlaylistView() {
   const entries =
     currentLoad?.status === "ready" ? currentLoad.entries : EMPTY_ENTRIES;
   const tracks = useMemo(() => entries.map((entry) => entry.track), [entries]);
-  const entryIds = useMemo(() => entries.map((entry) => entry.id), [entries]);
   const canPlay = currentLoad?.status === "ready" && tracks.length > 0;
 
   const handleDeletePlaylist = async () => {
@@ -373,11 +372,7 @@ export default function PlaylistView() {
             <p>Couldn't load songs in this playlist.</p>
           </div>
         ) : tracks.length > 0 ? (
-          <SongTable
-            tracks={tracks}
-            entryIds={entryIds}
-            scrollRef={viewContentRef}
-          />
+          <SongTable playlistRows={entries} scrollRef={viewContentRef} />
         ) : (
           <div className="empty-state">
             <Music
