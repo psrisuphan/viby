@@ -10,16 +10,12 @@ use super::events::{emit_queue_payload_changed, queue_changed_payload};
 use super::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
 use super::queue::QueueState;
 use super::transition::{
-    lock_playback_transition, request_playback_transition, run_latest_transition,
+    lock_playback_transition, request_playback_transition, run_stop_transition,
 };
 
 pub(crate) fn stop_playback(player: &AudioPlayer) -> Result<(), AppError> {
     let ticket = request_playback_transition();
-    let _ = run_latest_transition(ticket, || {
-        player.stop();
-        Ok(())
-    })?;
-    Ok(())
+    run_stop_transition(ticket, || player.stop())
 }
 
 pub(crate) fn set_volume(

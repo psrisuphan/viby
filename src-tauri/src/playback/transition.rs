@@ -113,6 +113,45 @@ pub(crate) fn run_latest_transition<T>(
     run_latest_transition_with_tickets(&PLAYBACK_TRANSITION_TICKETS, ticket, action)
 }
 
+/// A queue-only edit must not swallow an already requested Stop. A newer
+/// transport request can supersede it, as with any other transport command.
+pub(crate) fn run_stop_transition(
+    ticket: PlaybackTransitionTicket,
+    stop: impl FnOnce(),
+) -> Result<(), AppError> {
+    let _transition = lock_playback_transition()?;
+    apply_stop_if_owned(&PLAYBACK_TRANSITION_TICKETS, ticket, stop);
+    Ok(())
+}
+
+fn apply_stop_if_owned(
+    tickets: &PlaybackTransitionTickets,
+    ticket: PlaybackTransitionTicket,
+    stop: impl FnOnce(),
+) {
+    if tickets.for_source(ticket).is_some() {
+        stop();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn queue_clear_cannot_cancel_stop_but_new_transport_can() {
+    let tickets = PlaybackTransitionTickets::default();
+    let playing = tickets.issue();
+    let stop = tickets.issue();
+    tickets.issue_queue_edit();
+    assert!(tickets.for_source(playing).is_none());
+    let mut stopped = false;
+    apply_stop_if_owned(&tickets, stop, || stopped = true);
+    assert!(stopped);
+
+    tickets.issue();
+    apply_stop_if_owned(&tickets, stop, || {
+        panic!("Stop must not cancel newer transport")
+    });
+}
+
 pub(crate) fn playback_ipc_ingress_ticket(
     tickets: &PlaybackTransitionTickets,
     command: &str,
