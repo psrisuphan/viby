@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -31,6 +32,11 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: npm run check:workflow-triggers
+      - run: node scripts/release-version.mjs
+      - name: Match release tag to package version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: node scripts/release-version.mjs "$GITHUB_REF_NAME"
       - id: plan
         run: node scripts/ci-plan.mjs
 
@@ -132,11 +138,15 @@ jobs:
       - run: npm ci
       - name: Build release bundles
         run: npm run tauri build -- --ci
-      - name: Verify bundle output
-        shell: bash
-        run: |
-          test -d src-tauri/target/release/bundle
-          find src-tauri/target/release/bundle -type f -print -quit | grep -q .
+      - name: Verify installers and generate SHA-256 checksums
+        run: node scripts/release-bundles.mjs "${{ runner.os }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: viby-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   gate:
     name: CI gate${{ needs.plan.outputs.check-suffix }}
