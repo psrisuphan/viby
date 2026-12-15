@@ -87,7 +87,11 @@ export function usePlayerSync() {
           if (cancelled) return;
           applyInitialSnapshot(playback);
           if (queueSnapshotOrder.canApply(queueRequest)) {
-            setQueueState(queue);
+            setQueueState(
+              queueSnapshotOrder.hasNewerCursor(queueRequest)
+                ? { ...queue, current_index: useQueueStore.getState().currentIndex }
+                : queue,
+            );
           }
         } catch (err) {
           console.error("Failed to restore initial player sync state:", err);
@@ -161,7 +165,7 @@ export function usePlayerSync() {
         }),
         onQueuePositionChanged((payload) => {
           if (cancelled) return;
-          queueSnapshotOrder.noteQueueUpdate();
+          queueSnapshotOrder.noteCursorUpdate();
           const started = performance.now();
           setCurrentIndex(payload.current_index);
           if (debugPlayback) {

@@ -16,11 +16,13 @@ export interface PlaybackSnapshotOrderResult {
 export interface QueueSnapshotRequest {
   requestId: number;
   queueRevision: number;
+  cursorRevision: number;
 }
 
 /** Prevents stale backend queue pulls from replacing newer events or pulls. */
 export class QueueSnapshotOrder {
   private queueRevision = 0;
+  private cursorRevision = 0;
   private latestRequestId = 0;
 
   beginRequest(): QueueSnapshotRequest {
@@ -28,11 +30,20 @@ export class QueueSnapshotOrder {
     return {
       requestId: this.latestRequestId,
       queueRevision: this.queueRevision,
+      cursorRevision: this.cursorRevision,
     };
   }
 
   noteQueueUpdate(): void {
     this.queueRevision += 1;
+  }
+
+  noteCursorUpdate(): void {
+    this.cursorRevision += 1;
+  }
+
+  hasNewerCursor(request: QueueSnapshotRequest): boolean {
+    return request.cursorRevision !== this.cursorRevision;
   }
 
   canApply(request: QueueSnapshotRequest): boolean {
