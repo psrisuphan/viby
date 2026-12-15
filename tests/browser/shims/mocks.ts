@@ -4,7 +4,7 @@ import type {
   PlaybackState,
   QueuePayload,
   Track,
-} from "../../../shared/types";
+} from "../../../src/shared/types";
 
 export const mockTracks: Track[] = [
   {

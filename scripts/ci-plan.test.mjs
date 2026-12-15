@@ -48,6 +48,8 @@ describe("CI plan selection", () => {
     assert.deepEqual(
       plan("pull_request", { action: "opened" }, [
         "src/app/App.tsx",
+        "tests/browser/routes/routes.tsx",
+        "tests/browser/shims/core.ts",
         "index.html",
         "public/icon.svg",
       ]),

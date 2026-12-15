@@ -18,7 +18,7 @@
 <br />
 <div align="center">
   <a href="https://github.com/psrisuphan/viby">
-    <img src="assets/logo.png" alt="Viby Logo" width="120" height="120">
+    <img src="src-tauri/icons/icon.png" alt="Viby Logo" width="120" height="120">
   </a>
 
   <h3 align="center">Viby</h3>
@@ -267,7 +267,9 @@ Before submitting changes, read the [Coding Standards](docs/coding-standards.md)
 
 ```text
 viby/
-├── assets/                  # Public asset resources (branding/logos)
+├── assets/                  # README screenshots
+├── desktop/                 # Linux desktop, AppStream, and search integration
+├── tests/browser/           # Browser-only test routes and Tauri shims
 ├── src/                     # React frontend UI
 │   ├── app/                 # Entry points, shell, initialization, and lifecycle
 │   ├── features/            # Home, library, playback, playlist, EQ, search, and settings

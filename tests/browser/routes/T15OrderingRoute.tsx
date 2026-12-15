@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import SongTable from "../../features/library/SongTable";
-import { mockTracks } from "../../infrastructure/ipc/browser-shims/mocks";
-import type { Track } from "../../shared/types";
+import SongTable from "../../../src/features/library/SongTable";
+import type { Track } from "../../../src/shared/types";
+import { mockTracks } from "../shims/mocks";
 
 export default function T15OrderingRoute() {
   const tracks = useMemo<Track[]>(

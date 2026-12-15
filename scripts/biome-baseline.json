@@ -14,9 +14,6 @@
     ".github/workflows/security.yml": {
       "format": 1
     },
-    "public/tauri.svg": {
-      "lint/a11y/noSvgWithoutTitle": 1
-    },
     "README.md": {
       "format": 1
     },
@@ -37,7 +34,7 @@
     "src/app/App.tsx": {
       "lint/suspicious/useIterableCallbackReturn": 1
     },
-    "src/app/browser-test/T14KeyboardRoute.tsx": {
+    "tests/browser/routes/T14KeyboardRoute.tsx": {
       "lint/a11y/useSemanticElements": 1
     },
     "src/app/layout/Sidebar.css": {

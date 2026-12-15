@@ -19,7 +19,7 @@
       <li>Discord Rich Presence with live track status</li>
     </ul>
   </description>
-  <launchable type="desktop-id">com.viby.app.desktop</launchable>
+  <launchable type="desktop-id">viby.desktop</launchable>
   <url type="homepage">https://github.com/psrisuphan/viby</url>
   <url type="bugtracker">https://github.com/psrisuphan/viby/issues</url>
   <developer_name>Phuditsaphat Srisuphan</developer_name>

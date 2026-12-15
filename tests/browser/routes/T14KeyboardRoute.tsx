@@ -1,20 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLibraryStore } from "../../features/library/libraryStore";
-import SongTable from "../../features/library/SongTable";
-import { usePlayerStore } from "../../features/playback/playerStore";
+import { useUiStore } from "../../../src/app/state/uiStore";
+import { useLibraryStore } from "../../../src/features/library/libraryStore";
+import SongTable from "../../../src/features/library/SongTable";
+import { usePlayerStore } from "../../../src/features/playback/playerStore";
+import type { Track } from "../../../src/shared/types";
 import {
   clearBrowserInvokeLog,
   failNextBrowserInvoke,
   getBrowserInvokeLog,
-} from "../../infrastructure/ipc/browser-shims/core";
+} from "../shims/core";
 import {
   mockAlbums,
   mockArtists,
   mockPlaybackState,
   mockTracks,
-} from "../../infrastructure/ipc/browser-shims/mocks";
-import type { Track } from "../../shared/types";
-import { useUiStore } from "../state/uiStore";
+} from "../shims/mocks";
 
 function makeLongList(): Track[] {
   return Array.from({ length: 120 }, (_, index) => {

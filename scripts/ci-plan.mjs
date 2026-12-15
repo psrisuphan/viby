@@ -49,6 +49,7 @@ export function plan(eventName, event, paths) {
       frontend = rust = true;
     } else if (
       path.startsWith("src/") ||
+      path.startsWith("tests/browser/") ||
       path === "index.html" ||
       path.startsWith("public/")
     ) {
