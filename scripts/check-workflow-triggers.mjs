@@ -84,6 +84,29 @@ assert.equal(
 );
 assert.doesNotMatch(labelJob, /actions\/checkout@/);
 
+const security = readFileSync(".github/workflows/security.yml", "utf8");
+assert.equal(
+  field(block(block(security, "on", 0), "push", 2), "tags", 4),
+  '["v*"]',
+  "release tags must trigger the Security workflow",
+);
+const auditSteps = block(
+  block(block(security, "jobs", 0), "rustsec", 2),
+  "steps",
+  4,
+).split(/^ {6}- /m);
+for (const stepPrefix of [
+  "uses: taiki-e/install-action@",
+  "name: Audit Rust dependencies",
+]) {
+  const step = auditSteps.find((candidate) => candidate.startsWith(stepPrefix));
+  assert.match(
+    step ? (field(step, "if", 8) ?? "") : "",
+    /^github\.ref_type == 'tag' \|\| /,
+    "release tags must install and run cargo audit regardless of changed paths",
+  );
+}
+
 const triggers = block(workflow, "on", 0);
 const pullRequest = block(triggers, "pull_request", 2);
 const push = block(triggers, "push", 2);

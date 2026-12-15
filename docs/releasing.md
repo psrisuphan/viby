@@ -21,8 +21,12 @@ Release Drafter prepares notes, not approval to distribute.
 ## Verify the candidates
 
 A pushed `v*` tag must match the project version before the build starts.
-Confirm the tag's CI run passed for the expected commit. Download the three
-artifacts from that run within seven days, each into a separate directory.
+Confirm the tag's CI run, all three packaging jobs, and the tag's Security
+workflow (including a non-skipped RustSec audit) passed on the expected commit.
+Review audit warnings with the release owner and record their disposition.
+Failed or unavailable checks, unresolved vulnerabilities, and missing native
+evidence block publication. Download the three artifacts from the CI run
+within seven days, each into a separate directory.
 Do not publish artifacts from PR runs.
 
 | Runner  | Expected installers    |
