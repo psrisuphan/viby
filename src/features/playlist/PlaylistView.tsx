@@ -13,7 +13,6 @@ import { useUiStore } from "../../app/state/uiStore";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
 import {
   addTracksToQueue,
-  deletePlaylist,
   getPlaylistEntries,
   playTracks as playTracksAtomic,
 } from "../../infrastructure/ipc/tauri";
@@ -30,9 +29,9 @@ import {
   runActionWithFeedback,
 } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
-import { useLibraryStore } from "../library/libraryStore";
 import SongTable from "../library/SongTable";
 import { useSettingsStore } from "../settings/settingsStore";
+import { deleteSavedPlaylist } from "./playlistMutations";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
 import "./PlaylistView.css";
 
@@ -228,10 +227,7 @@ export default function PlaylistView() {
     if (!activePlaylist) return;
 
     try {
-      await deletePlaylist(activePlaylist.id);
-      useLibraryStore.setState(({ playlists }) => ({
-        playlists: playlists.filter(({ id }) => id !== activePlaylist.id),
-      }));
+      await deleteSavedPlaylist(activePlaylist.id);
       addToast(`Deleted playlist "${activePlaylist.name}"`, "success");
 
       // Navigate away

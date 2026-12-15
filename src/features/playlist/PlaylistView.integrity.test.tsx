@@ -218,12 +218,15 @@ describe("PlaylistView loading integrity", () => {
     select("C");
     openDeleteDialog();
 
-    await act(async () => b.resolve());
+    await act(async () => {});
+    expect(mocks.deletePlaylist.mock.calls).toEqual([["A"]]);
+    await act(async () => a.resolve());
+    expect(mocks.deletePlaylist.mock.calls).toEqual([["A"], ["B"]]);
     expect(useLibraryStore.getState().playlists.map(({ id }) => id)).toEqual([
-      "A",
+      "B",
       "C",
     ]);
-    await act(async () => a.resolve());
+    await act(async () => b.resolve());
     expect(useLibraryStore.getState().playlists.map(({ id }) => id)).toEqual([
       "C",
     ]);

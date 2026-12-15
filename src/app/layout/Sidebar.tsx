@@ -14,10 +14,11 @@ import { lazy, Suspense, useRef, useState } from "react";
 import FolderManagementModal from "../../features/library/FolderManagementModal";
 import { useLibraryStore } from "../../features/library/libraryStore";
 import {
+  createSavedPlaylist,
+  deleteSavedPlaylist,
+} from "../../features/playlist/playlistMutations";
+import {
   addTracksToQueue,
-  createPlaylist,
-  deletePlaylist,
-  getPlaylists,
   getPlaylistTracks,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
@@ -57,7 +58,6 @@ export default function Sidebar() {
 
   const isScanning = useLibraryStore((s) => s.isScanning);
   const playlists = useLibraryStore((s) => s.playlists);
-  const setPlaylists = useLibraryStore((s) => s.setPlaylists);
   const addToast = useToastStore((s) => s.addToast);
 
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
@@ -76,9 +76,7 @@ export default function Sidebar() {
     if (!newPlaylistName.trim()) return;
 
     try {
-      await createPlaylist(newPlaylistName.trim());
-      const updatedPlaylists = await getPlaylists();
-      setPlaylists(updatedPlaylists);
+      await createSavedPlaylist(newPlaylistName.trim());
       setCreateModalOpen(false);
       setNewPlaylistName("");
     } catch (error) {
@@ -112,9 +110,7 @@ export default function Sidebar() {
     if (!contextPlaylist) return;
 
     try {
-      await deletePlaylist(contextPlaylist.id);
-      const updatedPlaylists = await getPlaylists();
-      setPlaylists(updatedPlaylists);
+      await deleteSavedPlaylist(contextPlaylist.id);
       addToast(`Deleted playlist "${contextPlaylist.name}"`, "success");
 
       // Navigate away if it was the active one
