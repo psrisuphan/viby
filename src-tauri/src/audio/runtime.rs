@@ -20,7 +20,7 @@ use crate::library::database::Database;
 use crate::models::{PlaybackProgressPayload, TrackEqOverride};
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
-use crate::playback::queue::QueueState;
+use crate::playback::queue::{PlaybackQueue, QueueState};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, lock_playback_transition,
 };
@@ -38,6 +38,32 @@ mod load_queue;
 use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
 
 const PLAYBACK_STATE_MIN_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Called with both the queue and player state locked, after checking source
+/// ownership. An invalidated occurrence changes neither cursor nor player.
+fn commit_gapless_handoff(
+    queue: &mut PlaybackQueue,
+    state: &mut AudioPlayerInner,
+    revision: u64,
+    sink_pos: f64,
+) -> Option<String> {
+    let next = queue.commit_preloaded_next(revision)?.clone();
+    advance_progress_generation(state);
+    state.load_id = state.load_id.wrapping_add(1);
+    state.queued_track = None;
+    state.current_path = state.queued_path.take();
+    state.duration_secs = next.duration_secs;
+    let track_id = next.id.clone();
+    state.current_track = Some(next);
+    state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
+    state.channels = state.queued_channels.take().unwrap_or(2);
+    state.bits_per_sample = state.queued_bits_per_sample.take();
+    state.sink_baseline_secs = sink_pos;
+    state.position_secs = 0.0;
+    state.seek_position_offset = 0.0;
+    state.seek_guard_until = None;
+    Some(track_id)
+}
 
 fn pending_state_emit_due(pending: bool, last_emit: Instant, now: Instant) -> bool {
     pending && now.duration_since(last_emit) >= PLAYBACK_STATE_MIN_INTERVAL
@@ -1065,23 +1091,11 @@ impl AudioRuntime {
             }
             self.preload_revision = None;
             if PLAYBACK_TRANSITION_TICKETS.for_source(owner).is_some()
-                && let Some(next) = q.commit_preloaded_next(revision).cloned()
+                && let Some(track_id) =
+                    commit_gapless_handoff(&mut q, &mut state, revision, sink_pos)
             {
-                advance_progress_generation(&mut state);
-                state.load_id = state.load_id.wrapping_add(1);
                 self.source_load_id = Some(state.load_id);
-                state.queued_track = None;
-                state.current_path = state.queued_path.take();
-                state.duration_secs = next.duration_secs;
-                state.current_track = Some(next.clone());
-                state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
-                state.channels = state.queued_channels.take().unwrap_or(2);
-                state.bits_per_sample = state.queued_bits_per_sample.take();
-                state.sink_baseline_secs = sink_pos;
-                state.position_secs = 0.0;
-                state.seek_position_offset = 0.0;
-                state.seek_guard_until = None;
-                Some((next.id, queue_position_payload(&q)))
+                Some((track_id, queue_position_payload(&q)))
             } else {
                 active.sink.stop();
                 state.is_playing = false;
@@ -1352,10 +1366,55 @@ mod track_eq_load_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        pending_state_emit_due, progress_publication_due, refresh_state_progress_for_publication,
-        update_position_from_sink_fields,
+        commit_gapless_handoff, pending_state_emit_due, progress_publication_due,
+        refresh_state_progress_for_publication, update_position_from_sink_fields,
     };
+    use crate::audio::player::{initial_inner_state, test_track};
+    use crate::playback::preferences::PlaybackPreferences;
+    use crate::playback::queue::PlaybackQueue;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn gapless_handoff_moves_cursor_and_player_only_for_the_decoded_occurrence() {
+        let mut queue = PlaybackQueue::new();
+        let first = test_track("A", 10.0);
+        let second = test_track("B", 20.0);
+        queue.replace(vec![first.clone(), second.clone(), second.clone()]);
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.current_track = Some(first);
+        state.load_id = 10;
+        let stage_next =
+            |queue: &PlaybackQueue, state: &mut crate::audio::player::AudioPlayerInner| {
+                let (revision, track) = queue.preload_candidate().unwrap();
+                state.queued_track = Some(track.clone());
+                state.queued_path = Some(track.file_path.clone());
+                revision
+            };
+
+        let stale = stage_next(&queue, &mut state);
+        queue.remove(1); // The same track ID now refers to a different queue occurrence.
+        assert_eq!(
+            commit_gapless_handoff(&mut queue, &mut state, stale, 2.0),
+            None
+        );
+        assert_eq!(queue.get_current_index(), Some(0));
+        assert_eq!(state.current_track.as_ref().unwrap().id, "A");
+        assert_eq!(state.load_id, 10);
+
+        let fresh = stage_next(&queue, &mut state);
+        assert_eq!(
+            commit_gapless_handoff(&mut queue, &mut state, fresh, 2.0).as_deref(),
+            Some("B")
+        );
+        assert_eq!(queue.get_current_index(), Some(1));
+        assert_eq!(state.current_track.as_ref().unwrap().id, "B");
+        assert_eq!(
+            state.current_path.as_deref(),
+            Some(second.file_path.as_str())
+        );
+        assert_eq!(state.load_id, 11);
+        assert!(state.queued_track.is_none());
+    }
 
     #[test]
     fn queued_commands_cannot_starve_a_due_state_publication() {

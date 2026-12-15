@@ -955,7 +955,7 @@ pub(crate) fn apply_volume_transition(
     Some(volume)
 }
 
-fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
+pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
     AudioPlayerInner {
         load_id: 0,
         is_playing: false,
