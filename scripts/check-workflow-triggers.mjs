@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+
+const workflowDir = ".github/workflows";
+for (const file of readdirSync(workflowDir)) {
+  if (!/\.ya?ml$/.test(file)) continue;
+  const source = readFileSync(`${workflowDir}/${file}`, "utf8");
+  for (const [, rawTarget] of source.matchAll(
+    /^\s*(?:-\s+)?uses:\s*([^#\r\n]+)/gm,
+  )) {
+    const target = rawTarget.trim().replace(/^(['"])(.*)\1$/, "$2");
+    if (target.startsWith("./")) continue;
+    assert.match(
+      target,
+      /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/,
+      `${file}: external action ${target} must use a full commit SHA`,
+    );
+  }
+}
+assert.match(
+  readFileSync("rust-toolchain.toml", "utf8"),
+  /^channel = "\d+\.\d+\.\d+"$/m,
+  "Rust must use an exact compiler version",
+);
 
 const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
 
@@ -272,15 +294,12 @@ assert.throws(
 );
 
 function assertRustCacheWorkspace(jobBlock, jobName) {
-  const cacheUses = [
-    ...jobBlock.matchAll(/- uses:\s*Swatinem\/rust-cache@v2/g),
-  ];
-  assert.equal(cacheUses.length, 1, `${jobName} must configure one Rust cache`);
-  const cacheStart = cacheUses[0].index;
-  const nextStep = jobBlock.indexOf("\n      - ", cacheStart + 1);
-  const cacheStep = jobBlock.slice(
-    cacheStart,
-    nextStep < 0 ? undefined : nextStep,
+  const cacheStep = pinnedActionStep(jobBlock, "Swatinem/rust-cache");
+  assert.ok(
+    jobBlock.indexOf("run: rustc --version --verbose") <
+      jobBlock.indexOf(cacheStep) &&
+      jobBlock.includes("run: rustc --version --verbose"),
+    `${jobName} must select the pinned compiler before caching`,
   );
   assert.equal(
     field(block(cacheStep, "with", 8), "cache-on-failure", 10),
@@ -303,6 +322,12 @@ assert.match(
   /if: github\.ref_type == 'tag'\s+shell: bash\s+run: node scripts\/release-version\.mjs "\$GITHUB_REF_NAME"/,
 );
 const upload = pinnedActionStep(packageBlock, "actions/upload-artifact");
+assert.deepEqual(
+  list(
+    field(block(block(packageBlock, "strategy", 4), "matrix", 6), "os", 8),
+  ).sort(),
+  ["macos-latest", "ubuntu-22.04", "windows-latest"],
+);
 const buildIndex = packageBlock.indexOf("npm run tauri build -- --ci");
 const verifyIndex = packageBlock.search(
   /node scripts\/release-bundles\.mjs "\$\{\{ runner\.os \}\}"/,
