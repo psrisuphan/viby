@@ -248,6 +248,8 @@ mod tests {
                     'Legacy Artist', 'Rock', 180.0, '/music/legacy.mp3', 4096,
                     '2024-01-01T00:00:00Z'
                 );
+                INSERT INTO tracks (id, title, file_path, date_added)
+                VALUES ('second', 'Second Track', '/music/second.mp3', '2024-01-01T00:00:00Z');
                 INSERT INTO playlists (
                     id, name, created_at, updated_at
                 ) VALUES (
@@ -255,7 +257,9 @@ mod tests {
                     '2024-01-01T00:00:00Z'
                 );
                 INSERT INTO playlist_tracks (id, playlist_id, track_id, position)
-                VALUES ('legacy-entry', 'legacy-list', 'legacy', 0);
+                VALUES ('entry-a-repeat', 'legacy-list', 'legacy', 2),
+                       ('entry-z-first', 'legacy-list', 'legacy', 0),
+                       ('entry-m-middle', 'legacy-list', 'second', 1);
                 INSERT INTO library_folders (id, path)
                 VALUES ('legacy-folder', '/music');
                 PRAGMA user_version=1;
@@ -273,7 +277,19 @@ mod tests {
             db.get_track("legacy").unwrap().unwrap().title,
             "Legacy Track"
         );
-        assert_eq!(db.get_playlist_tracks("legacy-list").unwrap().len(), 1);
+        let expected_entries = [
+            ("entry-z-first", "legacy", 0),
+            ("entry-m-middle", "second", 1),
+            ("entry-a-repeat", "legacy", 2),
+        ]
+        .map(|(id, track, position)| (id.to_string(), track.to_string(), position));
+        let entries = db
+            .get_playlist_entries("legacy-list")
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.id, entry.track.id, entry.position))
+            .collect::<Vec<_>>();
+        assert_eq!(entries, expected_entries);
         assert_eq!(db.get_library_folders().unwrap(), vec!["/music"]);
         assert_eq!(db.search_tracks("Legacy").unwrap().len(), 1);
 
@@ -292,13 +308,17 @@ mod tests {
                 .unwrap(),
             "Legacy Track"
         );
-        assert_eq!(
-            backup
-                .query_row("SELECT COUNT(*) FROM playlist_tracks", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
+        let backup_entries = backup
+            .prepare(
+                "SELECT id, track_id, position FROM playlist_tracks
+                 WHERE playlist_id='legacy-list' ORDER BY position, id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<SqlResult<Vec<(String, String, u32)>>>()
+            .unwrap();
+        assert_eq!(backup_entries, expected_entries);
 
         drop(backup);
         drop(db);
