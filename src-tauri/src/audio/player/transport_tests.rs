@@ -95,6 +95,37 @@ fn load_rejected_by_disconnected_channel_preserves_current_snapshot() {
 }
 
 #[test]
+fn queued_stop_and_late_failure_do_not_erase_a_new_load_of_the_same_track() {
+    let (player, commands) = AudioPlayer::new_for_test();
+    let selected = track("same", 15.0);
+    player
+        .load_track(&selected.file_path, selected.clone())
+        .unwrap();
+    player.stop();
+    player
+        .load_track(&selected.file_path, selected.clone())
+        .unwrap();
+
+    let Ok(AudioCommand::LoadTrack(first)) = commands.try_recv() else {
+        panic!("expected first load");
+    };
+    let Ok(AudioCommand::Stop(stop)) = commands.try_recv() else {
+        panic!("expected stop");
+    };
+    let Ok(AudioCommand::LoadTrack(latest)) = commands.try_recv() else {
+        panic!("expected replacement");
+    };
+
+    let mut state = player.inner.lock().unwrap();
+    assert_ne!(first.load_id, latest.load_id);
+    assert!(!clear_playback_if_owned(&mut state, first.load_id));
+    assert!(!clear_playback_if_owned(&mut state, stop));
+    assert_eq!(state.current_track.as_ref().unwrap().id, "same");
+    assert!(clear_playback_if_owned(&mut state, latest.load_id));
+    assert!(state.current_track.is_none());
+}
+
+#[test]
 fn seek_forwards_requested_position_without_updating_snapshot() {
     let (player, commands) = player_with_current_track();
     // Only the worker bounds the request to the track duration.
@@ -129,7 +160,7 @@ fn pause_resume_and_stop_dispatch_in_order_without_updating_snapshot() {
 
     assert!(matches!(commands.try_recv(), Ok(AudioCommand::Pause)));
     assert!(matches!(commands.try_recv(), Ok(AudioCommand::Resume)));
-    assert!(matches!(commands.try_recv(), Ok(AudioCommand::Stop)));
+    assert!(matches!(commands.try_recv(), Ok(AudioCommand::Stop(_))));
     assert!(matches!(
         commands.try_recv(),
         Err(mpsc::TryRecvError::Empty)

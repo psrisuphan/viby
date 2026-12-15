@@ -572,7 +572,7 @@ mod play_tracks_tests {
             .try_iter()
             .map(|command| match command {
                 AudioCommand::LoadTrack(request) => request.track.id.to_string(),
-                AudioCommand::Stop => "stop".to_string(),
+                AudioCommand::Stop(_) => "stop".to_string(),
                 _ => "other".to_string(),
             })
             .collect::<Vec<_>>();
@@ -1248,6 +1248,7 @@ mod play_tracks_tests {
         let original_current = queue.current().map(|track| track.id.clone());
         let old_track = sample_track("old-b");
         let mut player_state = AudioPlayerInner {
+            load_id: 0,
             is_playing: true,
             current_track: Some(old_track.clone()),
             current_path: Some(old_track.file_path.clone()),

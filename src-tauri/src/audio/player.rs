@@ -93,7 +93,16 @@ pub(crate) fn record_play(app: &AppHandle, track_id: &str) {
 }
 
 /// Clear the shared playback state when the requested track cannot be loaded.
-pub(crate) fn apply_failed_load(state: &mut AudioPlayerInner) {
+pub(crate) fn clear_playback_if_owned(state: &mut AudioPlayerInner, load_id: u64) -> bool {
+    if state.load_id != load_id {
+        return false;
+    }
+    advance_progress_generation(state);
+    clear_playback(state);
+    true
+}
+
+fn clear_playback(state: &mut AudioPlayerInner) {
     state.is_playing = false;
     state.current_track = None;
     state.current_path = None;
@@ -106,6 +115,14 @@ pub(crate) fn apply_failed_load(state: &mut AudioPlayerInner) {
     state.bits_per_sample = None;
     state.seek_position_offset = 0.0;
     state.seek_guard_until = None;
+    state.sink_baseline_secs = 0.0;
+    state.queued_sample_rate = None;
+    state.queued_channels = None;
+    state.queued_bits_per_sample = None;
+    state.output_sample_rate = None;
+    state.output_channels = None;
+    state.output_sample_format = None;
+    state.output_fallback_reason = None;
 }
 // =============================================================================
 // AudioCommand — messages we send to the audio thread
@@ -113,6 +130,7 @@ pub(crate) fn apply_failed_load(state: &mut AudioPlayerInner) {
 
 /// Commands that can be sent to the audio thread.
 pub(crate) struct LoadTrackRequest {
+    pub(crate) load_id: u64,
     pub(crate) ticket: PlaybackTransitionTicket,
     pub(crate) path: String,
     pub(crate) track: Box<Track>,
@@ -124,7 +142,7 @@ pub(crate) enum AudioCommand {
     LoadTrack(LoadTrackRequest),
     Pause,
     Resume,
-    Stop,
+    Stop(u64),
     Seek(f64),
     SetVolume(f32),
     ToggleMute,
@@ -142,6 +160,8 @@ pub(crate) enum AudioCommand {
 /// (A Mutex is like a lock — only one thread can access the data at a time.)
 #[derive(Debug)]
 pub(crate) struct AudioPlayerInner {
+    // Transport ownership is independent of progress publication and seeks.
+    pub(crate) load_id: u64,
     /// Whether we're currently playing
     pub(crate) is_playing: bool,
     /// The currently loaded track (if any)
@@ -533,6 +553,7 @@ impl AudioPlayer {
     /// # Arguments
     /// * `path` — absolute path to the audio file
     /// * `track` — the Track metadata (so we can track what's playing)
+    #[cfg(test)]
     pub fn load_track(&self, path: &str, track: Track) -> Result<(), String> {
         self.enqueue_track(path, track, None, None, PlaybackTransitionTicket::INITIAL)
     }
@@ -592,6 +613,7 @@ impl AudioPlayer {
         self.track_eq_override_active
             .store(track_eq_override.is_some(), Ordering::SeqCst);
         let request = LoadTrackRequest {
+            load_id: state.load_id.wrapping_add(1),
             ticket,
             path: path.to_string(),
             track: Box::new(track),
@@ -616,7 +638,13 @@ impl AudioPlayer {
     }
 
     pub fn stop(&self) {
-        self.send(AudioCommand::Stop);
+        if let Ok(mut state) = self.inner.lock() {
+            let load_id = state.load_id.wrapping_add(1);
+            match self.try_send(AudioCommand::Stop(load_id)) {
+                Ok(()) => state.load_id = load_id,
+                Err(error) => eprintln!("[AudioPlayer] {error}"),
+            }
+        }
     }
 
     pub fn seek(&self, position_secs: f64) {
@@ -838,17 +866,17 @@ fn enqueue_track_request(
     tx: &Sender<AudioCommand>,
     request: LoadTrackRequest,
 ) -> Result<(), String> {
+    let load_id = request.load_id;
     let current_track = (*request.track).clone();
     tx.send(AudioCommand::LoadTrack(request)).map_err(|_| {
         "Audio thread is no longer running; track load was not accepted".to_string()
     })?;
 
+    state.load_id = load_id;
     advance_progress_generation(state);
-    state.current_track = Some(current_track.clone());
+    clear_playback(state);
     state.duration_secs = current_track.duration_secs;
-    state.position_secs = 0.0;
-    state.queued_track = None;
-    state.queued_path = None;
+    state.current_track = Some(current_track);
     Ok(())
 }
 
@@ -921,6 +949,7 @@ pub(crate) fn apply_volume_transition(
 
 fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
     AudioPlayerInner {
+        load_id: 0,
         is_playing: false,
         current_track: None,
         current_path: None,
@@ -1029,10 +1058,10 @@ mod tests {
 
     use super::playback_progress_due;
     use super::{
-        AudioCommand, AudioPlayer, AudioPlayerInner, PAUSED_AUDIO_RELEASE_DELAY, apply_failed_load,
+        AudioCommand, AudioPlayer, AudioPlayerInner, PAUSED_AUDIO_RELEASE_DELAY,
         apply_volume_command, apply_volume_transition, audio_command_timeout,
-        audio_output_should_release, media_progress_due, refresh_track_metadata_in_state,
-        toggle_mute_state,
+        audio_output_should_release, clear_playback_if_owned, media_progress_due,
+        refresh_track_metadata_in_state, toggle_mute_state,
     };
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -1147,6 +1176,7 @@ mod tests {
     #[test]
     fn failed_load_resets_player_state_to_stopped() {
         let mut state = AudioPlayerInner {
+            load_id: 0,
             is_playing: true,
             current_track: None,
             current_path: Some("/music/broken.flac".into()),
@@ -1174,7 +1204,10 @@ mod tests {
             seek_guard_until: Some(Instant::now()),
         };
 
-        apply_failed_load(&mut state);
+        assert!(!clear_playback_if_owned(&mut state, 1));
+        assert_eq!(state.current_path.as_deref(), Some("/music/broken.flac"));
+        assert!(state.is_playing);
+        assert!(clear_playback_if_owned(&mut state, 0));
 
         assert!(!state.is_playing);
         assert!(state.current_track.is_none());
@@ -1188,13 +1221,20 @@ mod tests {
         assert_eq!(state.bits_per_sample, None);
         assert_eq!(state.seek_position_offset, 0.0);
         assert!(state.seek_guard_until.is_none());
+        assert_eq!(state.sink_baseline_secs, 0.0);
+        assert_eq!(state.queued_sample_rate, None);
+        assert_eq!(state.queued_channels, None);
+        assert_eq!(state.queued_bits_per_sample, None);
+        assert_eq!(state.output_sample_rate, None);
+        assert_eq!(state.output_channels, None);
+        assert_eq!(state.output_sample_format, None);
         assert_eq!(state.volume, 0.5);
-        assert_eq!(state.output_sample_rate, Some(48_000));
     }
 
     #[test]
     fn volume_state_preserves_previous_level_and_restores_after_mute() {
         let mut state = AudioPlayerInner {
+            load_id: 0,
             is_playing: false,
             current_track: None,
             current_path: None,
@@ -1306,6 +1346,7 @@ mod tests {
     #[test]
     fn metadata_refresh_updates_current_and_preloaded_tracks_without_resetting_progress() {
         let mut state = AudioPlayerInner {
+            load_id: 0,
             is_playing: true,
             current_track: Some(make_track("current", "Old current")),
             current_path: Some("/music/current.mp3".into()),

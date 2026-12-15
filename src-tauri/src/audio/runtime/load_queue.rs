@@ -10,7 +10,7 @@ pub(super) struct LoadIntent {
 
 #[derive(Debug)]
 pub(super) enum LoadInterrupted {
-    Stop,
+    Stop(u64),
     Shutdown(Sender<()>),
     Disconnected,
 }
@@ -41,7 +41,7 @@ pub(super) fn drain_load_commands(
                 | AudioCommand::ToggleMute
                 | AudioCommand::RestoreVolumePreferences(..)),
             ) => apply_volume(command),
-            Ok(AudioCommand::Stop) => return Err(LoadInterrupted::Stop),
+            Ok(AudioCommand::Stop(id)) => return Err(LoadInterrupted::Stop(id)),
             Ok(AudioCommand::Shutdown(done)) => return Err(LoadInterrupted::Shutdown(done)),
             Err(TryRecvError::Empty) => return Ok(intent),
             Err(TryRecvError::Disconnected) => return Err(LoadInterrupted::Disconnected),
@@ -58,6 +58,7 @@ mod tests {
     fn load(id: &str) -> LoadTrackRequest {
         let track = test_track(id, 90.0);
         LoadTrackRequest {
+            load_id: 0,
             ticket: crate::playback::transition::PlaybackTransitionTicket::INITIAL,
             path: track.file_path.clone(),
             track: Box::new(track),
@@ -93,11 +94,11 @@ mod tests {
     #[test]
     fn stop_leaves_the_next_load_for_the_worker() {
         let (tx, rx) = mpsc::channel();
-        tx.send(AudioCommand::Stop).unwrap();
+        tx.send(AudioCommand::Stop(1)).unwrap();
         tx.send(AudioCommand::LoadTrack(load("next"))).unwrap();
         assert!(matches!(
             drain_load_commands(&rx, &mut load("first"), |_| unreachable!()),
-            Err(LoadInterrupted::Stop)
+            Err(LoadInterrupted::Stop(1))
         ));
         assert!(
             matches!(rx.try_recv(), Ok(AudioCommand::LoadTrack(next)) if next.track.id == "next")

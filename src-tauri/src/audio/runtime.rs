@@ -27,8 +27,8 @@ use crate::playback::transition::{
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
-    advance_progress_generation, advance_progress_sequence, apply_failed_load,
-    apply_volume_transition, audio_command_timeout, audio_output_should_release, debug_log_event,
+    advance_progress_generation, advance_progress_sequence, apply_volume_transition,
+    audio_command_timeout, audio_output_should_release, clear_playback_if_owned, debug_log_event,
     emit_playback_state, media_progress_due, playback_debug_enabled, playback_progress_due,
     playback_signature, playback_state_from_inner, publish_command_state, record_play,
     restore_volume_state, update_output_state,
@@ -139,6 +139,7 @@ struct AudioRuntime {
     release_after_track_end: bool,
     // The loaded source owns automatic transitions; never borrow an ingress ticket.
     source_ticket: Option<PlaybackTransitionTicket>,
+    source_load_id: Option<u64>,
     preload_revision: Option<u64>,
     paused_since: Option<Instant>,
     last_emit_sig: Option<PlaybackSignature>,
@@ -173,6 +174,7 @@ pub(crate) fn run_audio_thread(
         session: None,
         release_after_track_end: false,
         source_ticket: None,
+        source_load_id: None,
         preload_revision: None,
         paused_since: None,
         last_emit_sig: None,
@@ -185,11 +187,6 @@ pub(crate) fn run_audio_thread(
         last_recovery_attempt: None,
     }
     .run();
-}
-
-enum StopContext {
-    Standalone,
-    DuringLoad,
 }
 
 impl AudioRuntime {
@@ -246,6 +243,7 @@ impl AudioRuntime {
     fn release_output(&mut self) {
         if self.session.take().is_some()
             && let Ok(mut state) = self.inner.lock()
+            && self.source_load_id == Some(state.load_id)
         {
             state.output_sample_rate = None;
             state.output_channels = None;
@@ -269,7 +267,7 @@ impl AudioRuntime {
             let pending = self.inner.lock().ok().map(|mut state| {
                 refresh_state_progress_for_publication(
                     state.is_playing,
-                    sink_position,
+                    sink_position.filter(|_| self.source_load_id == Some(state.load_id)),
                     &mut self.last_progress_event,
                     state_emit_now,
                     |sink_position| {
@@ -302,7 +300,7 @@ impl AudioRuntime {
         ) && let Some(active) = self.session.as_ref()
         {
             let progress = self.inner.lock().ok().and_then(|mut state| {
-                if !state.is_playing {
+                if !state.is_playing || self.source_load_id != Some(state.load_id) {
                     return None;
                 }
                 update_position_from_sink(&mut state, active.sink.get_pos().as_secs_f64(), now);
@@ -331,7 +329,7 @@ impl AudioRuntime {
             AudioCommand::LoadTrack(request) => return self.handle_load(request),
             AudioCommand::Pause => self.handle_pause(),
             AudioCommand::Resume => self.handle_resume(),
-            AudioCommand::Stop => self.handle_stop(StopContext::Standalone),
+            AudioCommand::Stop(id) => self.end_session(id),
             AudioCommand::Seek(position_secs) => self.handle_seek(position_secs),
             command @ (AudioCommand::SetVolume(_) | AudioCommand::ToggleMute) => {
                 if let Ok(mut state) = self.inner.lock()
@@ -418,20 +416,28 @@ impl AudioRuntime {
             skipped_loads,
         } = match intent {
             Ok(intent) => intent,
-            Err(LoadInterrupted::Stop) => {
-                self.handle_stop(StopContext::DuringLoad);
+            Err(LoadInterrupted::Stop(id)) => {
+                self.end_session(id);
                 return ControlFlow::Continue(());
             }
             Err(LoadInterrupted::Shutdown(done)) => return self.shutdown(done),
             Err(LoadInterrupted::Disconnected) => return ControlFlow::Break(()),
         };
         let LoadTrackRequest {
+            load_id,
             ticket,
             path,
             track,
             mut prepared_source,
             track_eq_override,
         } = request;
+        if !self
+            .inner
+            .lock()
+            .is_ok_and(|state| state.load_id == load_id)
+        {
+            return ControlFlow::Continue(());
+        }
         if skipped_loads > 0 && playback_debug_enabled() {
             debug_log_event(
                 "audio_thread",
@@ -451,12 +457,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to open audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to open audio source.");
-                    stop_audio_session(&mut self.session);
-                    self.paused_since = None;
-                    let failed_state = self.inner.lock().ok().map(|mut state| {
-                        apply_failed_load(&mut state);
-                    });
-                    self.pending_state_emit |= failed_state.is_some();
+                    self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
             };
@@ -470,12 +471,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to decode audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to decode audio source.");
-                    stop_audio_session(&mut self.session);
-                    self.paused_since = None;
-                    let failed_state = self.inner.lock().ok().map(|mut state| {
-                        apply_failed_load(&mut state);
-                    });
-                    self.pending_state_emit |= failed_state.is_some();
+                    self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
             }
@@ -513,6 +509,7 @@ impl AudioRuntime {
                     }
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to open audio output.");
+                        self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
                 }
@@ -547,6 +544,7 @@ impl AudioRuntime {
             Err(_error) => {
                 debug_log_event("audio_thread", "Failed to create audio sink.");
                 eprintln!("[AudioPlayer][ERROR] Failed to create audio sink.");
+                self.end_session(load_id);
                 return ControlFlow::Continue(());
             }
         };
@@ -612,14 +610,6 @@ impl AudioRuntime {
                 }
             }
         }
-        if play_after_load {
-            debug_log_event("audio_thread", "Playing sink");
-            sink.play();
-        } else {
-            debug_log_event("audio_thread", "Pausing sink");
-            sink.pause();
-        }
-
         // Capture the cumulative sink position for a normally queued track.
         // A seeked source reports an absolute track position, so its baseline
         // must stay at zero.
@@ -629,8 +619,16 @@ impl AudioRuntime {
             sink.get_pos().as_secs_f64()
         };
 
-        // Update shared state
-        if let Ok(mut state) = self.inner.lock() {
+        {
+            let Ok(mut state) = self.inner.lock() else {
+                return ControlFlow::Break(());
+            };
+            if state.load_id != load_id {
+                return ControlFlow::Continue(());
+            }
+            if play_after_load {
+                sink.play();
+            }
             state.is_playing = play_after_load;
             state.current_track = Some(track.as_ref().clone());
             state.duration_secs = track.duration_secs;
@@ -660,6 +658,7 @@ impl AudioRuntime {
 
         self.session = Some(AudioSession { output, sink });
         self.source_ticket = Some(ticket);
+        self.source_load_id = Some(load_id);
         self.preload_next();
         self.paused_since = (!play_after_load).then(Instant::now);
         self.pending_state_emit = true;
@@ -672,7 +671,9 @@ impl AudioRuntime {
             self.paused_since = Some(Instant::now());
             active.sink.get_pos().as_secs_f64()
         });
-        let command_update = if let Ok(mut state) = self.inner.lock() {
+        let command_update = if let Ok(mut state) = self.inner.lock()
+            && self.source_load_id == Some(state.load_id)
+        {
             state.is_playing = false;
             if let Some(sink_position) = paused_sink_position {
                 state.position_secs =
@@ -688,10 +689,16 @@ impl AudioRuntime {
     }
 
     fn handle_resume(&mut self) {
+        let Some(load_id) = self.source_load_id else {
+            return;
+        };
         self.paused_since = None;
         let mut restored_session = false;
         if self.session.is_none() {
             let resume_request = self.inner.lock().ok().and_then(|state| {
+                if state.load_id != load_id {
+                    return None;
+                }
                 let track = state.current_track.as_ref()?;
                 Some((
                     state.current_path.clone()?,
@@ -712,7 +719,13 @@ impl AudioRuntime {
                     peak,
                 ) {
                     Ok((new_session, spec, output_summary, used_fallback)) => {
-                        if let Ok(mut state) = self.inner.lock() {
+                        {
+                            let Ok(mut state) = self.inner.lock() else {
+                                return;
+                            };
+                            if state.load_id != load_id {
+                                return;
+                            }
                             state.position_secs = position;
                             state.sink_baseline_secs = 0.0;
                             state.seek_position_offset = if used_fallback { position } else { 0.0 };
@@ -733,6 +746,8 @@ impl AudioRuntime {
                     }
                     Err(_) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to restore playback session.");
+                        self.end_session(load_id);
+                        return;
                     }
                 }
             }
@@ -740,44 +755,30 @@ impl AudioRuntime {
         if restored_session {
             self.preload_next();
         }
-        if let Some(active) = self.session.as_mut() {
+        if let Some(active) = self.session.as_mut()
+            && let Ok(mut state) = self.inner.lock()
+            && state.load_id == load_id
+        {
             active.sink.play();
-            if let Ok(mut state) = self.inner.lock() {
-                state.is_playing = true;
-            }
+            state.is_playing = true;
             self.pending_state_emit = true;
         }
     }
 
-    fn handle_stop(&mut self, context: StopContext) {
+    fn end_session(&mut self, load_id: u64) {
+        if let Some(active) = self.session.take() {
+            active.sink.stop();
+        }
         self.source_ticket = None;
-        if matches!(context, StopContext::Standalone) {
-            self.paused_since = None;
-        }
-        if let Some(active) = self.session.as_mut() {
-            active.sink.pause();
-            active.sink.clear();
-        }
+        self.source_load_id = None;
+        self.preload_revision = None;
+        self.release_after_track_end = false;
+        self.paused_since = None;
+        self.last_sink_pos = 0.0;
+        self.stalled_since = None;
+        self.last_recovery_attempt = None;
         if let Ok(mut state) = self.inner.lock() {
-            advance_progress_generation(&mut state);
-            state.is_playing = false;
-            state.current_track = None;
-            state.current_path = None;
-            state.queued_track = None;
-            state.queued_path = None;
-            state.position_secs = 0.0;
-            state.duration_secs = 0.0;
-            state.sample_rate = 48_000;
-            state.channels = 2;
-            state.bits_per_sample = None;
-            state.seek_position_offset = 0.0;
-            state.seek_guard_until = None;
-            if matches!(context, StopContext::Standalone) {
-                state.sink_baseline_secs = 0.0;
-            }
-            self.pending_state_emit = true;
-        } else if matches!(context, StopContext::DuringLoad) {
-            self.pending_state_emit = true;
+            self.pending_state_emit |= clear_playback_if_owned(&mut state, load_id);
         }
     }
 
@@ -911,6 +912,9 @@ impl AudioRuntime {
     }
 
     fn recover_stalled_output(&mut self, sink_pos: f64) {
+        let Some(load_id) = self.source_load_id else {
+            return;
+        };
         let Some(AudioSession { output, sink }) = self.session.as_mut() else {
             return;
         };
@@ -919,7 +923,8 @@ impl AudioRuntime {
         let now = Instant::now();
 
         if let Ok(state) = self.inner.lock() {
-            let stuck = state.is_playing
+            let stuck = state.load_id == load_id
+                && state.is_playing
                 && state.current_path.is_some()
                 && !sink.empty()
                 && sink_pos + 0.001 >= self.last_sink_pos
@@ -970,7 +975,9 @@ impl AudioRuntime {
                     }
                     self.last_sink_pos = if used_fallback { 0.0 } else { position_secs };
                     self.stalled_since = None;
-                    if let Ok(mut state) = self.inner.lock() {
+                    if let Ok(mut state) = self.inner.lock()
+                        && state.load_id == load_id
+                    {
                         state.is_playing = true;
                         state.position_secs = position_secs;
                         state.sink_baseline_secs = 0.0;
@@ -988,6 +995,7 @@ impl AudioRuntime {
                 }
                 Err(_) => {
                     eprintln!("[AudioPlayer][ERROR] Failed to recover stalled audio output.");
+                    self.end_session(load_id);
                 }
             }
         }
@@ -1004,6 +1012,9 @@ impl AudioRuntime {
         let Some((revision, next_track, generation)) = queue.0.lock().ok().and_then(|q| {
             let (revision, candidate) = q.preload_candidate()?;
             let state = self.inner.lock().ok()?;
+            if self.source_load_id != Some(state.load_id) {
+                return None;
+            }
             let current = state.current_track.as_ref()?;
             let cursor = q.current()?;
             (cursor.id == current.id && cursor.file_path == current.file_path)
@@ -1059,7 +1070,10 @@ impl AudioRuntime {
             let (Ok(mut q), Ok(mut state)) = (queue.0.lock(), self.inner.lock()) else {
                 return false;
             };
-            if !state.is_playing || state.queued_track.is_none() {
+            if self.source_load_id != Some(state.load_id)
+                || !state.is_playing
+                || state.queued_track.is_none()
+            {
                 return false;
             }
             self.preload_revision = None;
@@ -1067,6 +1081,8 @@ impl AudioRuntime {
                 && let Some(next) = q.commit_preloaded_next(revision).cloned()
             {
                 advance_progress_generation(&mut state);
+                state.load_id = state.load_id.wrapping_add(1);
+                self.source_load_id = Some(state.load_id);
                 state.queued_track = None;
                 state.current_path = state.queued_path.take();
                 state.duration_secs = next.duration_secs;
@@ -1113,6 +1129,7 @@ impl AudioRuntime {
 
         // Failsafe: if rodio doesn't report empty, but we've exceeded duration by 1s
         if let Ok(state) = self.inner.lock()
+            && self.source_load_id == Some(state.load_id)
             && !track_ended
             && state.is_playing
             && state.duration_secs > 0.0
@@ -1123,6 +1140,7 @@ impl AudioRuntime {
 
         if track_ended {
             if let Ok(mut state) = self.inner.lock()
+                && self.source_load_id == Some(state.load_id)
                 && state.is_playing
             {
                 state.is_playing = false;
@@ -1130,12 +1148,18 @@ impl AudioRuntime {
                 should_emit_ended = true;
             }
         } else if let Ok(mut state) = self.inner.lock()
+            && self.source_load_id == Some(state.load_id)
             && state.is_playing
         {
             update_position_from_sink(&mut state, sink.get_pos().as_secs_f64(), Instant::now());
         }
 
-        if should_emit_ended {
+        if should_emit_ended
+            && self
+                .inner
+                .lock()
+                .is_ok_and(|state| self.source_load_id == Some(state.load_id))
+        {
             self.release_after_track_end = true;
             if let (Some(player), Some(queue), Some(db), Some(ticket)) = (
                 self.app_handle.try_state::<AudioPlayer>(),
