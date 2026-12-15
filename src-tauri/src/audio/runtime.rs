@@ -13,7 +13,7 @@ use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::AudioOutput;
 use crate::audio::session::{
     AudioSession, DecodedTrackSpec, PreloadOutcome, TRACK_START_FADE, append_decoded_track,
-    normalized_seek_position, open_session_at, reopen_sink_at, stop_audio_session,
+    normalized_seek_position, open_session_at, stop_audio_session,
 };
 use crate::integrations::media::mpris_cover_url;
 use crate::library::database::Database;
@@ -330,7 +330,10 @@ impl AudioRuntime {
             AudioCommand::Pause => self.handle_pause(),
             AudioCommand::Resume => self.handle_resume(),
             AudioCommand::Stop(id) => self.end_session(id),
-            AudioCommand::Seek(position_secs) => self.handle_seek(position_secs),
+            AudioCommand::Seek {
+                load_id,
+                position_secs,
+            } => self.handle_seek(load_id, position_secs),
             command @ (AudioCommand::SetVolume(_) | AudioCommand::ToggleMute) => {
                 if let Ok(mut state) = self.inner.lock()
                     && let Some(volume) =
@@ -577,7 +580,7 @@ impl AudioRuntime {
 
         let mut seek_used_fallback = false;
         if let Some(position_secs) = seek_after_load {
-            let duration = Duration::from_secs_f64(position_secs.max(0.0));
+            let duration = Duration::from_secs_f64(position_secs);
             debug_log_event(
                 "audio_thread",
                 &format!("Performing initial seek to {}s", position_secs),
@@ -782,103 +785,83 @@ impl AudioRuntime {
         }
     }
 
-    fn handle_seek(&mut self, position_secs: f64) {
-        let Some((duration_secs, was_playing, fallback_request)) =
-            self.inner.lock().ok().map(|state| {
-                (
-                    state.duration_secs,
+    fn handle_seek(&mut self, load_id: u64, position_secs: f64) {
+        let Some((position, was_playing, path, volume, gain, peak)) =
+            self.inner.lock().ok().and_then(|state| {
+                if state.load_id != load_id || self.source_load_id != Some(load_id) {
+                    return None;
+                }
+                let track = state.current_track.as_ref()?;
+                Some((
+                    normalized_seek_position(position_secs, state.duration_secs)?,
                     state.is_playing,
-                    state.current_path.clone().map(|path| {
-                        let track = state.current_track.as_ref();
-                        (
-                            path,
-                            state.volume,
-                            track.and_then(|track| track.replaygain_track_gain),
-                            track.and_then(|track| track.replaygain_track_peak),
-                        )
-                    }),
-                )
+                    state.current_path.clone()?,
+                    state.volume,
+                    track.replaygain_track_gain,
+                    track.replaygain_track_peak,
+                ))
             })
         else {
             return;
         };
 
-        let Some(position_secs) = normalized_seek_position(position_secs, duration_secs) else {
-            return;
+        let reopened = if let Some(active) = self.session.as_ref()
+            && active
+                .sink
+                .try_seek(Duration::from_secs_f64(position))
+                .is_err()
+        {
+            eprintln!("[AudioPlayer][WARN] Fast seek failed; using fallback.");
+            match open_session_at(
+                &path,
+                position,
+                volume,
+                &self.eq_params,
+                &self.normalization_params,
+                gain,
+                peak,
+            ) {
+                Ok(session) => Some(session),
+                Err(_) => {
+                    // The existing sink is still owned and has not been replaced.
+                    eprintln!("[AudioPlayer][ERROR] Fallback seek failed.");
+                    return;
+                }
+            }
+        } else {
+            None
         };
 
-        let had_session = self.session.is_some();
-        let mut seek_applied = false;
-        if let Some(active) = self.session.as_mut() {
-            if let Err(_error) = active.sink.try_seek(Duration::from_secs_f64(position_secs)) {
-                eprintln!("[AudioPlayer][WARN] Fast seek failed; using fallback.");
-                if let Some((path, volume, gain_db, peak)) = fallback_request {
-                    match reopen_sink_at(
-                        &mut active.output,
-                        &mut active.sink,
-                        &path,
-                        position_secs,
-                        volume,
-                        &self.eq_params,
-                        &self.normalization_params,
-                        gain_db,
-                        peak,
-                    ) {
-                        Ok((spec, output_summary, used_fallback)) => {
-                            if !was_playing {
-                                active.sink.pause();
-                            }
-                            if let Ok(mut state) = self.inner.lock() {
-                                state.position_secs = position_secs;
-                                state.sink_baseline_secs = 0.0;
-                                state.seek_position_offset =
-                                    if used_fallback { position_secs } else { 0.0 };
-                                state.seek_guard_until = (was_playing && !used_fallback)
-                                    .then(|| Instant::now() + Duration::from_millis(50));
-                                state.sample_rate = spec.sample_rate;
-                                state.channels = spec.channels;
-                                state.bits_per_sample = spec.bits_per_sample;
-                                state.queued_track = None;
-                                state.queued_path = None;
-                                state.queued_sample_rate = None;
-                                state.queued_channels = None;
-                                state.queued_bits_per_sample = None;
-                                update_output_state(&mut state, &output_summary);
-                            }
-                            seek_applied = true;
-                        }
-                        Err(_) => {
-                            eprintln!("[AudioPlayer][ERROR] Fallback seek failed.");
-                        }
-                    }
-                }
-            } else {
-                if let Ok(mut state) = self.inner.lock() {
-                    state.position_secs = position_secs;
-                    state.seek_position_offset = 0.0;
-                    state.seek_guard_until =
-                        was_playing.then(|| Instant::now() + Duration::from_millis(50));
-                }
-                seek_applied = true;
-            }
-        }
-
-        // When the output was released during a long pause, keep the new
-        // position in shared state. Resume will reopen the decoder there.
-        if !had_session
-            && let Ok(mut state) = self.inner.lock()
-            && state.current_track.is_some()
+        if let Ok(mut state) = self.inner.lock()
+            && state.load_id == load_id
         {
-            state.position_secs = position_secs;
-            state.seek_position_offset = 0.0;
-            state.seek_guard_until = None;
-            seek_applied = true;
-        }
-
-        if seek_applied {
-            if let Ok(mut state) = self.inner.lock() {
-                advance_progress_generation(&mut state);
+            let mut used_fallback = false;
+            if let Some((session, spec, output_summary, skipped)) = reopened {
+                used_fallback = skipped;
+                if let Some(previous) = self.session.replace(session) {
+                    previous.sink.stop();
+                }
+                if was_playing && let Some(active) = self.session.as_ref() {
+                    active.sink.play();
+                }
+                state.sample_rate = spec.sample_rate;
+                state.channels = spec.channels;
+                state.bits_per_sample = spec.bits_per_sample;
+                state.queued_track = None;
+                state.queued_path = None;
+                state.queued_sample_rate = None;
+                state.queued_channels = None;
+                state.queued_bits_per_sample = None;
+                update_output_state(&mut state, &output_summary);
+                self.preload_revision = None;
             }
+
+            state.position_secs = position;
+            state.sink_baseline_secs = 0.0;
+            state.seek_position_offset = if used_fallback { position } else { 0.0 };
+            state.seek_guard_until =
+                (was_playing && !used_fallback).then(|| Instant::now() + Duration::from_millis(50));
+            advance_progress_generation(&mut state);
             self.pending_state_emit = true;
         }
     }
@@ -915,7 +898,7 @@ impl AudioRuntime {
         let Some(load_id) = self.source_load_id else {
             return;
         };
-        let Some(AudioSession { output, sink }) = self.session.as_mut() else {
+        let Some(AudioSession { sink, .. }) = self.session.as_ref() else {
             return;
         };
 
@@ -958,9 +941,7 @@ impl AudioRuntime {
 
         if let Some((path, position_secs, volume, gain_db, peak)) = recovery_request {
             // ponytail: watchdog-based recovery; replace with cpal device events if rodio exposes them here.
-            match reopen_sink_at(
-                output,
-                sink,
+            match open_session_at(
                 &path,
                 position_secs,
                 volume,
@@ -969,7 +950,7 @@ impl AudioRuntime {
                 gain_db,
                 peak,
             ) {
-                Ok((spec, output_summary, used_fallback)) => {
+                Ok((session, spec, output_summary, used_fallback)) => {
                     if playback_debug_enabled() {
                         debug_log_event("audio_thread", "Recovered stalled audio output.");
                     }
@@ -978,6 +959,12 @@ impl AudioRuntime {
                     if let Ok(mut state) = self.inner.lock()
                         && state.load_id == load_id
                     {
+                        if let Some(previous) = self.session.replace(session) {
+                            previous.sink.stop();
+                        }
+                        if let Some(active) = self.session.as_ref() {
+                            active.sink.play();
+                        }
                         state.is_playing = true;
                         state.position_secs = position_secs;
                         state.sink_baseline_secs = 0.0;

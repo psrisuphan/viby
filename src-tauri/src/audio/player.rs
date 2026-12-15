@@ -143,7 +143,10 @@ pub(crate) enum AudioCommand {
     Pause,
     Resume,
     Stop(u64),
-    Seek(f64),
+    Seek {
+        load_id: u64,
+        position_secs: f64,
+    },
     SetVolume(f32),
     ToggleMute,
     RestoreVolumePreferences(PlaybackPreferences, Sender<Result<(), String>>),
@@ -648,7 +651,12 @@ impl AudioPlayer {
     }
 
     pub fn seek(&self, position_secs: f64) {
-        self.send(AudioCommand::Seek(position_secs));
+        if let Ok(state) = self.inner.lock() {
+            self.send(AudioCommand::Seek {
+                load_id: state.load_id,
+                position_secs,
+            });
+        }
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -1171,6 +1179,9 @@ mod tests {
         assert_eq!(normalized_seek_position(42.0, 120.0), Some(42.0));
         assert_eq!(normalized_seek_position(180.0, 120.0), Some(120.0));
         assert_eq!(normalized_seek_position(f64::NAN, 120.0), None);
+        assert_eq!(normalized_seek_position(f64::MAX, 120.0), Some(120.0));
+        assert_eq!(normalized_seek_position(f64::MAX, f64::MAX), None);
+        assert_eq!(normalized_seek_position(1.0, f64::INFINITY), None);
     }
 
     #[test]

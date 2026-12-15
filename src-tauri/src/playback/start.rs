@@ -1608,7 +1608,7 @@ mod playback_start_contention_tests {
         });
         let seek_was_sent = commands
             .iter()
-            .any(|command| matches!(command, AudioCommand::Seek(position) if *position == 37.0));
+            .any(|command| matches!(command, AudioCommand::Seek { position_secs, .. } if *position_secs == 37.0));
 
         release_writer_tx.send(()).unwrap();
         scan_writer.join().unwrap();
