@@ -530,26 +530,38 @@ fn collect_scan_candidates(
 ) -> Vec<ScanCandidate> {
     let date_added = crate::utils::current_timestamp();
     let mut candidates = Vec::new();
-    for file_path in files {
-        let file_meta = std::fs::metadata(&file_path).ok();
+    let walked_paths: HashSet<&Path> = files.iter().map(Path::new).collect();
+    for file_path in &files {
+        let existing = existing_by_path.get(file_path);
+        let path = Path::new(file_path);
+        // Canonical paths only guide admission of new aliases. Do not use
+        // them for track identity, fingerprint lookup or root membership.
+        if existing.is_none()
+            && let Ok(target) = path.canonicalize()
+            && target != path
+            && walked_paths.contains(target.as_path())
+        {
+            continue;
+        }
+        let file_meta = std::fs::metadata(path).ok();
         let file_size = file_meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
         let file_modified_unix = file_meta
             .and_then(|m| m.modified().ok())
             .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_secs() as i64);
 
-        match existing_by_path.get(&file_path) {
+        match existing {
             Some(existing)
                 if existing.file_size == file_size
                     && existing.file_modified_unix == file_modified_unix => {}
             Some(existing) => candidates.push(ScanCandidate {
-                path: file_path,
+                path: file_path.clone(),
                 id: existing.id.clone(),
                 date_added: existing.date_added.clone(),
                 is_changed: true,
             }),
             None => candidates.push(ScanCandidate {
-                path: file_path,
+                path: file_path.clone(),
                 id: uuid::Uuid::new_v4().to_string(),
                 date_added: date_added.clone(),
                 is_changed: false,
@@ -761,8 +773,8 @@ where
     .map_err(worker_error)??;
     let candidate_count = candidates.len();
 
-    // Unchanged tracks are already accounted for; `skipped_files` is reserved
-    // for files whose metadata failed and which could not be imported.
+    // Account for unchanged tracks and redundant new aliases; `skipped_files`
+    // is reserved for files whose metadata failed.
     summary.processed_files = summary.total_files.saturating_sub(candidate_count);
     emit_progress(
         summary,
@@ -2328,6 +2340,65 @@ mod tests {
         assert!(!imported.id.is_empty());
 
         drop(database);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_alias_is_admitted_only_when_its_direct_target_was_not_walked() {
+        use std::os::unix::fs::symlink;
+
+        let base =
+            std::env::temp_dir().join(format!("viby-scan-new-alias-{}", uuid::Uuid::new_v4()));
+        let alias_root = base.join("alias-root");
+        let target_root = base.join("target-root");
+        std::fs::create_dir_all(&alias_root).unwrap();
+        std::fs::create_dir_all(&target_root).unwrap();
+        let alias_root = alias_root.canonicalize().unwrap();
+        let target_root = target_root.canonicalize().unwrap();
+        let alias = alias_root.join("song.wav");
+        let target = target_root.join("song.wav");
+        write_valid_wav(&target);
+        symlink(&target, &alias).unwrap();
+
+        let scan = |db: &Database, roots: &[&Path]| {
+            let mut summary = ScanSummary::default();
+            let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders(
+                db,
+                &mut summary,
+                roots
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+                |_, _| {},
+            ));
+            finish_scan(&summary, outcome, |_, _| {}).unwrap()
+        };
+
+        for roots in [
+            [alias_root.as_path(), target_root.as_path()],
+            [target_root.as_path(), alias_root.as_path()],
+        ] {
+            let db = Database::open(":memory:").unwrap();
+            let terminal = scan(&db, &roots);
+            assert_eq!((terminal.total_files, terminal.processed_files), (2, 2));
+            assert_eq!(terminal.new_tracks, 1);
+            assert_eq!(
+                db.get_all_file_paths().unwrap(),
+                vec![target.to_string_lossy()]
+            );
+        }
+
+        let db = Database::open(":memory:").unwrap();
+        assert_eq!(scan(&db, &[&alias_root]).new_tracks, 1);
+        let alias_id = db
+            .get_track_by_path(&alias.to_string_lossy())
+            .unwrap()
+            .unwrap()
+            .id;
+        let terminal = scan(&db, &[&target_root, &alias_root]);
+        assert_eq!((terminal.new_tracks, terminal.removed_tracks), (1, 0));
+        assert!(db.get_track(&alias_id).unwrap().is_some());
         std::fs::remove_dir_all(base).unwrap();
     }
 
