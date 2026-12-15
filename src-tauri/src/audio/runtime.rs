@@ -21,6 +21,7 @@ use crate::models::{PlaybackProgressPayload, TrackEqOverride};
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::playback::queue::QueueState;
+use crate::playback::transition::{PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket};
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
@@ -134,6 +135,8 @@ struct AudioRuntime {
     preferences: PlaybackPreferencesStore,
     session: Option<AudioSession>,
     release_after_track_end: bool,
+    // The loaded source owns automatic transitions; never borrow an ingress ticket.
+    source_ticket: Option<PlaybackTransitionTicket>,
     paused_since: Option<Instant>,
     last_emit_sig: Option<PlaybackSignature>,
     last_progress_emit: Instant,
@@ -166,6 +169,7 @@ pub(crate) fn run_audio_thread(
         preferences,
         session: None,
         release_after_track_end: false,
+        source_ticket: None,
         paused_since: None,
         last_emit_sig: None,
         last_progress_emit: Instant::now(),
@@ -418,6 +422,7 @@ impl AudioRuntime {
             Err(LoadInterrupted::Disconnected) => return ControlFlow::Break(()),
         };
         let LoadTrackRequest {
+            ticket,
             path,
             track,
             mut prepared_source,
@@ -692,6 +697,7 @@ impl AudioRuntime {
             }
         }
         self.session = Some(AudioSession { output, sink });
+        self.source_ticket = Some(ticket);
         self.paused_since = (!play_after_load).then(Instant::now);
         self.pending_state_emit = true;
         ControlFlow::Continue(())
@@ -800,6 +806,7 @@ impl AudioRuntime {
     }
 
     fn handle_stop(&mut self, context: StopContext) {
+        self.source_ticket = None;
         if matches!(context, StopContext::Standalone) {
             self.paused_since = None;
         }
@@ -1048,7 +1055,11 @@ impl AudioRuntime {
         };
         let mut should_preload_after_promotion = false;
         let mut promoted_track_id: Option<String> = None;
-        let queued_track_at_handoff = if sink.len() == 1 {
+        let queued_track_at_handoff = if sink.len() == 1
+            && self
+                .source_ticket
+                .is_some_and(|ticket| PLAYBACK_TRANSITION_TICKETS.for_source(ticket).is_some())
+        {
             self.inner
                 .lock()
                 .ok()
@@ -1218,17 +1229,19 @@ impl AudioRuntime {
 
         if should_emit_ended {
             self.release_after_track_end = true;
-            if let (Some(player), Some(queue), Some(db)) = (
+            if let (Some(player), Some(queue), Some(db), Some(ticket)) = (
                 self.app_handle.try_state::<AudioPlayer>(),
                 self.app_handle.try_state::<QueueState>(),
                 self.app_handle.try_state::<Database>(),
+                self.source_ticket
+                    .and_then(|owner| PLAYBACK_TRANSITION_TICKETS.for_source(owner)),
             ) && let Err(_err) = crate::playback::advance::advance_to_next(
                 &self.app_handle,
                 false,
                 &player,
                 &queue,
                 &db,
-                crate::playback::transition::current_playback_transition(),
+                ticket,
             ) {
                 eprintln!("[AudioPlayer][ERROR] Automatic track advance failed.");
             }

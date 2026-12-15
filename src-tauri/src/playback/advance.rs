@@ -35,9 +35,12 @@ pub(crate) fn advance_to_next(
                     *q = previous_queue;
                     return Ok(());
                 }
-                if let Err(error) =
-                    player.load_track_with_eq_override(&path, track.clone(), track_eq_override)
-                {
+                if let Err(error) = player.load_track_with_eq_override(
+                    &path,
+                    track.clone(),
+                    track_eq_override,
+                    ticket,
+                ) {
                     *q = previous_queue;
                     return Err(AppError::Other(error));
                 }
@@ -96,9 +99,12 @@ pub(crate) fn previous_track(
                     *q = previous_queue;
                     return Ok(());
                 }
-                if let Err(error) =
-                    player.load_track_with_eq_override(&path, track.clone(), track_eq_override)
-                {
+                if let Err(error) = player.load_track_with_eq_override(
+                    &path,
+                    track.clone(),
+                    track_eq_override,
+                    ticket,
+                ) {
                     *q = previous_queue;
                     return Err(AppError::Other(error));
                 }
@@ -185,9 +191,12 @@ pub(crate) fn skip_tracks(
                     *q = previous_queue;
                     return Ok(());
                 }
-                if let Err(error) =
-                    player.load_track_with_eq_override(&path, track.clone(), track_eq_override)
-                {
+                if let Err(error) = player.load_track_with_eq_override(
+                    &path,
+                    track.clone(),
+                    track_eq_override,
+                    ticket,
+                ) {
                     *q = previous_queue;
                     return Err(AppError::Other(error));
                 }
@@ -249,9 +258,12 @@ pub(crate) fn play_queue_index(
                     *q = previous_queue;
                     return Ok(());
                 }
-                if let Err(error) =
-                    player.load_track_with_eq_override(&path, track.clone(), track_eq_override)
-                {
+                if let Err(error) = player.load_track_with_eq_override(
+                    &path,
+                    track.clone(),
+                    track_eq_override,
+                    ticket,
+                ) {
                     *q = previous_queue;
                     return Err(AppError::Other(error));
                 }

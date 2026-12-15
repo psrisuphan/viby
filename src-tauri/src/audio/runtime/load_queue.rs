@@ -58,6 +58,7 @@ mod tests {
     fn load(id: &str) -> LoadTrackRequest {
         let track = test_track(id, 90.0);
         LoadTrackRequest {
+            ticket: crate::playback::transition::PlaybackTransitionTicket::INITIAL,
             path: track.file_path.clone(),
             track: Box::new(track),
             prepared_source: None,

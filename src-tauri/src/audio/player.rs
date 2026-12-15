@@ -45,6 +45,7 @@ use crate::models::{
 };
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
 use crate::playback::queue::QueueState;
+use crate::playback::transition::PlaybackTransitionTicket;
 
 pub(crate) fn playback_debug_enabled() -> bool {
     std::env::var("VIBY_PLAYBACK_DEBUG")
@@ -118,6 +119,7 @@ pub(crate) fn apply_failed_load(state: &mut AudioPlayerInner) {
 
 /// Commands that can be sent to the audio thread.
 pub(crate) struct LoadTrackRequest {
+    pub(crate) ticket: PlaybackTransitionTicket,
     pub(crate) path: String,
     pub(crate) track: Box<Track>,
     pub(crate) prepared_source: Option<Box<SymphoniaDecoder>>,
@@ -538,7 +540,7 @@ impl AudioPlayer {
     /// * `path` — absolute path to the audio file
     /// * `track` — the Track metadata (so we can track what's playing)
     pub fn load_track(&self, path: &str, track: Track) -> Result<(), String> {
-        self.enqueue_track(path, track, None, None)
+        self.enqueue_track(path, track, None, None, PlaybackTransitionTicket::INITIAL)
     }
 
     pub(crate) fn load_track_with_eq_override(
@@ -546,8 +548,9 @@ impl AudioPlayer {
         path: &str,
         track: Track,
         track_eq_override: Option<TrackEqOverride>,
+        ticket: PlaybackTransitionTicket,
     ) -> Result<(), String> {
-        self.enqueue_track(path, track, None, track_eq_override)
+        self.enqueue_track(path, track, None, track_eq_override, ticket)
     }
 
     pub(crate) fn load_prepared_track(
@@ -556,12 +559,14 @@ impl AudioPlayer {
         track: Track,
         prepared_source: SymphoniaDecoder,
         track_eq_override: Option<TrackEqOverride>,
+        ticket: PlaybackTransitionTicket,
     ) -> Result<(), String> {
         self.enqueue_track(
             path,
             track,
             Some(Box::new(prepared_source)),
             track_eq_override,
+            ticket,
         )
     }
 
@@ -571,6 +576,7 @@ impl AudioPlayer {
         track: Track,
         prepared_source: Option<Box<SymphoniaDecoder>>,
         track_eq_override: Option<TrackEqOverride>,
+        ticket: PlaybackTransitionTicket,
     ) -> Result<(), String> {
         let _eq_mode = self
             .eq_mode_lock
@@ -592,6 +598,7 @@ impl AudioPlayer {
         self.track_eq_override_active
             .store(track_eq_override.is_some(), Ordering::SeqCst);
         let request = LoadTrackRequest {
+            ticket,
             path: path.to_string(),
             track: Box::new(track),
             prepared_source,
