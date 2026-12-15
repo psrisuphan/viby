@@ -50,9 +50,11 @@ not clear them.
   send local file paths, audio files, or embedded artwork.
   Returned artwork URLs and track, album or artist links may be included
   in Discord activity. Discord may load the artwork, and following a link
-  opens a third-party page. Turning off Rich Presence stops new lookups
-  and asks the Discord client to clear the activity; it does not erase
-  local lookup results or recall data already shared.
+  opens a third-party page. Turning off Rich Presence prevents further
+  lookup attempts, including the album fallback after a song lookup, and
+  asks the Discord client to clear the activity. It cannot recall a
+  request already started or data already shared, and it does not erase
+  local lookup results.
 - **Online EQ measurements.** Only when you choose **Download Database**
   does Viby fetch the public curves and manifest from
   `raw.githubusercontent.com`. The requests do not include your music

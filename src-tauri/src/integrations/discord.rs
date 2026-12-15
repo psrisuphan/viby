@@ -15,6 +15,7 @@ const CONNECT_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 struct PendingPresence {
+    generation: u64,
     state: PlaybackState,
     artwork: Option<ArtworkInfo>,
 }
@@ -216,17 +217,24 @@ fn send_presence(
     artwork: Option<&ArtworkInfo>,
     show_quality: bool,
     now: Instant,
-) -> Result<(), Duration> {
+    is_current: &impl Fn() -> bool,
+) -> Result<(), SendFailure> {
     if guard.client.is_none() {
         if let Some(last_attempt) = guard.last_connect_attempt
             && now.duration_since(last_attempt) < CONNECT_RETRY_INTERVAL
         {
-            return Err(connection_retry_delay(Some(last_attempt), now));
+            return Err(SendFailure::Retry(connection_retry_delay(
+                Some(last_attempt),
+                now,
+            )));
         }
         guard.last_connect_attempt = Some(now);
         guard.client = try_connect();
     }
 
+    if !is_current() {
+        return Err(SendFailure::Stale);
+    }
     let mut sent = guard
         .client
         .as_mut()
@@ -236,13 +244,22 @@ fn send_presence(
         guard.client = None;
         guard.last_connect_attempt = Some(now);
         guard.client = try_connect();
+        if !is_current() {
+            return Err(SendFailure::Stale);
+        }
         sent = guard
             .client
             .as_mut()
             .is_some_and(|client| send_activity(client, state, artwork, show_quality));
     }
 
-    sent.then_some(()).ok_or(CONNECT_RETRY_INTERVAL)
+    sent.then_some(())
+        .ok_or(SendFailure::Retry(CONNECT_RETRY_INTERVAL))
+}
+
+enum SendFailure {
+    Stale,
+    Retry(Duration),
 }
 
 fn record_activity(
@@ -298,7 +315,8 @@ fn should_update(
 /// Returns the delay a caller should schedule for `flush_pending_presence`.
 pub fn update_presence(
     rpc: &DiscordRpcState,
-    enabled: &AtomicBool,
+    generation: u64,
+    is_current: impl Fn() -> bool,
     quality: &AtomicBool,
     state: &PlaybackState,
     artwork: Option<&ArtworkInfo>,
@@ -306,7 +324,8 @@ pub fn update_presence(
     let Ok(mut guard) = rpc.0.lock() else {
         return None;
     };
-    if !enabled.load(Ordering::SeqCst) {
+    // Recheck after waiting for the IPC lock, at the publication boundary.
+    if !is_current() {
         return None;
     }
     let show_quality = quality.load(Ordering::SeqCst);
@@ -317,20 +336,23 @@ pub fn update_presence(
     let now = Instant::now();
     if guard.client.is_some() && !activity_update_due(guard.last_activity_update, now) {
         guard.pending = Some(PendingPresence {
+            generation,
             state: state.clone(),
             artwork: artwork.cloned(),
         });
         return Some(activity_update_delay(guard.last_activity_update, now));
     }
 
-    match send_presence(&mut guard, state, artwork, show_quality, now) {
+    match send_presence(&mut guard, state, artwork, show_quality, now, &is_current) {
         Ok(()) => {
             record_activity(&mut guard, state, artwork, show_quality, now);
             guard.pending = None;
             None
         }
-        Err(delay) => {
+        Err(SendFailure::Stale) => None,
+        Err(SendFailure::Retry(delay)) => {
             guard.pending = Some(PendingPresence {
+                generation,
                 state: state.clone(),
                 artwork: artwork.cloned(),
             });
@@ -342,20 +364,19 @@ pub fn update_presence(
 /// Flushes the newest rate-limited presence update, if any.
 pub fn flush_pending_presence(
     rpc: &DiscordRpcState,
-    enabled: &AtomicBool,
+    is_current: impl Fn(u64) -> bool,
     quality: &AtomicBool,
 ) -> Option<Duration> {
     let Ok(mut guard) = rpc.0.lock() else {
         return None;
     };
-    if !enabled.load(Ordering::SeqCst) {
-        guard.pending = None;
-        return None;
-    }
-
     let Some(pending) = guard.pending.clone() else {
         return None;
     };
+    if !is_current(pending.generation) {
+        guard.pending = None;
+        return None;
+    }
     let now = Instant::now();
     if !activity_update_due(guard.last_activity_update, now) {
         return Some(activity_update_delay(guard.last_activity_update, now));
@@ -368,6 +389,7 @@ pub fn flush_pending_presence(
         pending.artwork.as_ref(),
         show_quality,
         now,
+        &|| is_current(pending.generation),
     ) {
         Ok(()) => {
             record_activity(
@@ -380,12 +402,19 @@ pub fn flush_pending_presence(
             guard.pending = None;
             None
         }
-        Err(delay) => Some(delay),
+        Err(SendFailure::Stale) => {
+            guard.pending = None;
+            None
+        }
+        Err(SendFailure::Retry(delay)) => Some(delay),
     }
 }
 
-pub fn clear_presence(rpc: &DiscordRpcState) {
+pub fn clear_disabled_presence(rpc: &DiscordRpcState, is_disabled: impl FnOnce() -> bool) {
     let Ok(mut guard) = rpc.0.lock() else { return };
+    if !is_disabled() {
+        return;
+    }
     if let Some(client) = guard.client.as_mut() {
         let _ = client.clear_activity();
     }
@@ -529,16 +558,35 @@ mod tests {
     }
 
     #[test]
-    fn disabled_rpc_ignores_queued_updates() {
+    fn rejected_publication_does_not_start_ipc_or_queue_a_retry() {
         let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
-        let enabled = AtomicBool::new(false);
         let quality = AtomicBool::new(true);
 
-        update_presence(&rpc, &enabled, &quality, &playback_state(true), None);
+        assert_eq!(
+            update_presence(&rpc, 1, || false, &quality, &playback_state(true), None),
+            None
+        );
 
         let guard = rpc.0.lock().expect("rpc lock");
         assert!(guard.client.is_none());
         assert!(guard.last_track_id.is_none());
+        assert!(guard.pending.is_none());
+        assert!(guard.last_connect_attempt.is_none());
+    }
+
+    #[test]
+    fn timed_flush_drops_obsolete_generation_without_ipc() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        rpc.0.lock().unwrap().pending = Some(PendingPresence {
+            generation: 4,
+            state: playback_state(true),
+            artwork: None,
+        });
+        assert_eq!(flush_pending_presence(&rpc, |id| id == 5, &quality), None);
+        let guard = rpc.0.lock().unwrap();
+        assert!(guard.pending.is_none());
+        assert!(guard.last_connect_attempt.is_none());
     }
 
     #[test]

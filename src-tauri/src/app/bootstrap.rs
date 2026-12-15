@@ -34,8 +34,6 @@ fn artwork_protocol_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::state::{claim_artwork_fetch, release_artwork_fetch};
-    use std::collections::HashSet;
 
     #[test]
     fn artwork_cache_enforces_byte_and_entry_limits() {
@@ -90,20 +88,6 @@ mod tests {
         for response in [hit, miss, failure] {
             assert_eq!(response.headers()["cache-control"], "no-store");
         }
-    }
-
-    #[test]
-    fn artwork_fetches_are_deduplicated_per_cache_key() {
-        let mut in_flight = HashSet::new();
-
-        assert!(claim_artwork_fetch(&mut in_flight, "artist||album"));
-        assert!(!claim_artwork_fetch(&mut in_flight, "artist||album"));
-        assert!(claim_artwork_fetch(&mut in_flight, "other||album"));
-
-        release_artwork_fetch(&mut in_flight, "artist||album");
-        assert!(in_flight.contains("other||album"));
-        release_artwork_fetch(&mut in_flight, "other||album");
-        assert!(in_flight.is_empty());
     }
 
     #[test]

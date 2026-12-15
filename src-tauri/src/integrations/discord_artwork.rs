@@ -385,8 +385,12 @@ fn merge_itunes_results(
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("iTunes artwork lookup failed")]
-pub struct ArtworkFetchError;
+pub enum ArtworkFetchError {
+    #[error("iTunes artwork lookup failed")]
+    Failed,
+    #[error("iTunes artwork lookup no longer authorized")]
+    Cancelled,
+}
 
 async fn search_itunes(
     client: &reqwest::Client,
@@ -398,16 +402,16 @@ async fn search_itunes(
         .query(&[("term", term), ("entity", entity), ("limit", "1")])
         .send()
         .await
-        .map_err(|_| ArtworkFetchError)?;
+        .map_err(|_| ArtworkFetchError::Failed)?;
 
     if !resp.status().is_success() {
-        return Err(ArtworkFetchError);
+        return Err(ArtworkFetchError::Failed);
     }
 
     Ok(resp
         .json::<ItunesResponse>()
         .await
-        .map_err(|_| ArtworkFetchError)?
+        .map_err(|_| ArtworkFetchError::Failed)?
         .results
         .into_iter()
         .next())
@@ -419,6 +423,7 @@ async fn search_itunes(
 pub async fn fetch_itunes_info(
     artist: &str,
     album: &str,
+    is_authorized: impl Fn() -> bool,
 ) -> Result<Option<ArtworkInfo>, ArtworkFetchError> {
     if artist.is_empty() && album.is_empty() {
         return Ok(None);
@@ -427,18 +432,40 @@ pub async fn fetch_itunes_info(
     let term = format!("{} {}", artist.trim(), album.trim());
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .build()
-        .map_err(|_| ArtworkFetchError)?;
+        .map_err(|_| ArtworkFetchError::Failed)?;
 
-    let song = search_itunes(&client, &term, "song").await?;
+    fetch_itunes_attempts(!album.trim().is_empty(), is_authorized, |entity| {
+        search_itunes(&client, &term, entity)
+    })
+    .await
+}
+
+async fn fetch_itunes_attempts<F>(
+    has_album: bool,
+    is_authorized: impl Fn() -> bool,
+    mut search: impl FnMut(&'static str) -> F,
+) -> Result<Option<ArtworkInfo>, ArtworkFetchError>
+where
+    F: Future<Output = Result<Option<ItunesResult>, ArtworkFetchError>>,
+{
+    if !is_authorized() {
+        return Err(ArtworkFetchError::Cancelled);
+    }
+    let song = search("song").await?;
     let song_has_artwork = song
         .as_ref()
         .and_then(|result| result.artwork_url_100.as_ref())
         .is_some();
-    let album_result = if song_has_artwork || album.trim().is_empty() {
+    let album_result = if song_has_artwork || !has_album {
         None
     } else {
-        search_itunes(&client, &term, "album").await?
+        if !is_authorized() {
+            return Err(ArtworkFetchError::Cancelled);
+        }
+        search("album").await?
     };
 
     Ok(merge_itunes_results(song, album_result))
@@ -446,7 +473,56 @@ pub async fn fetch_itunes_info(
 
 #[cfg(test)]
 mod itunes_tests {
-    use super::{ItunesResult, merge_itunes_results};
+    use super::{ArtworkFetchError, ItunesResult, fetch_itunes_attempts, merge_itunes_results};
+    use std::cell::{Cell, RefCell};
+    use std::future::ready;
+
+    #[test]
+    fn revoked_before_lookup_never_calls_the_transport() {
+        let called = Cell::new(false);
+        let result = tauri::async_runtime::block_on(fetch_itunes_attempts(
+            true,
+            || false,
+            |_| {
+                called.set(true);
+                ready(Ok(None))
+            },
+        ));
+        assert!(!called.get());
+        assert!(matches!(result, Err(ArtworkFetchError::Cancelled)));
+    }
+
+    #[test]
+    fn revoked_after_song_never_attempts_the_album_fallback() {
+        let consent = Cell::new(true);
+        let calls = RefCell::new(Vec::new());
+        let result = tauri::async_runtime::block_on(fetch_itunes_attempts(
+            true,
+            || consent.get(),
+            |entity| {
+                calls.borrow_mut().push(entity);
+                consent.set(false);
+                ready(Ok(None))
+            },
+        ));
+        assert_eq!(*calls.borrow(), ["song"]);
+        assert!(matches!(result, Err(ArtworkFetchError::Cancelled)));
+    }
+
+    #[test]
+    fn current_consent_allows_both_attempts() {
+        let mut calls = Vec::new();
+        let result = tauri::async_runtime::block_on(fetch_itunes_attempts(
+            true,
+            || true,
+            |entity| {
+                calls.push(entity);
+                ready(Ok(None))
+            },
+        ));
+        assert_eq!(calls, ["song", "album"]);
+        assert!(matches!(result, Ok(None)));
+    }
 
     fn result(artwork_url_100: Option<&str>) -> ItunesResult {
         ItunesResult {
