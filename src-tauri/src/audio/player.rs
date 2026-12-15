@@ -92,12 +92,6 @@ pub(crate) fn record_play(app: &AppHandle, track_id: &str) {
     queue_play_history(app, track_id, "gapless_promotion");
 }
 
-pub(crate) fn next_preload_candidate(app: &AppHandle) -> Option<Track> {
-    let queue = app.try_state::<QueueState>()?;
-    let q = queue.0.lock().ok()?;
-    q.peek_next(false).cloned()
-}
-
 /// Clear the shared playback state when the requested track cannot be loaded.
 pub(crate) fn apply_failed_load(state: &mut AudioPlayerInner) {
     state.is_playing = false;

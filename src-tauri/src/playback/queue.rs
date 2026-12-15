@@ -30,6 +30,8 @@ use crate::models::{RepeatMode, Track};
 /// so the original order is preserved and can be restored.
 #[derive(Clone, Debug)]
 pub struct PlaybackQueue {
+    // Invalidate a decoded occurrence on any edit that can change its identity.
+    order_revision: u64,
     /// The actual list of tracks in their "natural" (user-added) order
     tracks: Vec<Track>,
 
@@ -55,6 +57,7 @@ impl PlaybackQueue {
     /// Create a new empty queue.
     pub fn new() -> Self {
         PlaybackQueue {
+            order_revision: 0,
             tracks: Vec::new(),
             current_index: None,
             shuffle_indices: Vec::new(),
@@ -69,6 +72,7 @@ impl PlaybackQueue {
 
     /// Add a track to the end of the queue.
     pub fn add(&mut self, track: Track) {
+        self.invalidate_preload();
         let was_empty = self.tracks.is_empty();
         let new_index = self.tracks.len();
         self.tracks.push(track);
@@ -122,6 +126,7 @@ impl PlaybackQueue {
     /// Remove a track at the given index (in the natural order).
     /// Returns the removed track, or None if the index is out of bounds.
     pub fn remove(&mut self, index: usize) -> Option<Track> {
+        self.invalidate_preload();
         if index >= self.tracks.len() {
             return None;
         }
@@ -168,6 +173,7 @@ impl PlaybackQueue {
 
     /// Clear the entire queue (completely empty it).
     pub fn clear(&mut self) {
+        self.invalidate_preload();
         self.tracks.clear();
         self.shuffle_indices.clear();
         self.current_index = None;
@@ -175,6 +181,7 @@ impl PlaybackQueue {
 
     /// Clear history and up-next but keep the currently playing track.
     pub fn clear_keeping_current(&mut self) {
+        self.invalidate_preload();
         if let Some(curr) = self.current_index {
             let current_track = self.tracks[curr].clone();
             self.tracks.clear();
@@ -188,6 +195,7 @@ impl PlaybackQueue {
 
     /// Clear only the upcoming tracks, leaving history and current track.
     pub fn clear_up_next(&mut self) {
+        self.invalidate_preload();
         match self.current_index {
             Some(curr) if self.shuffle => {
                 // Keep the history prefix plus the current track of the
@@ -215,6 +223,7 @@ impl PlaybackQueue {
 
     /// Clear the previously played tracks.
     pub fn clear_history(&mut self) {
+        self.invalidate_preload();
         match self.current_index {
             Some(curr) if self.shuffle => {
                 // Keep the current track and everything after it in play order.
@@ -251,6 +260,7 @@ impl PlaybackQueue {
 
     /// Move a track from one position to another in the play order (for drag-and-drop reordering).
     pub fn move_item(&mut self, from: usize, to: usize) {
+        self.invalidate_preload();
         if from >= self.tracks.len() || to >= self.tracks.len() {
             return;
         }
@@ -280,6 +290,7 @@ impl PlaybackQueue {
 
     /// Replace the entire queue with new tracks and reset to the beginning.
     pub fn replace(&mut self, tracks: Vec<Track>) {
+        self.invalidate_preload();
         self.tracks = tracks;
         self.current_index = if self.tracks.is_empty() {
             None
@@ -306,6 +317,7 @@ impl PlaybackQueue {
     /// Move to the next track and return it.
     /// If `user_initiated` is true, we bypass RepeatMode::One and skip to the next track.
     pub fn next(&mut self, user_initiated: bool) -> Option<&Track> {
+        self.invalidate_preload();
         if self.tracks.is_empty() {
             return None;
         }
@@ -367,9 +379,27 @@ impl PlaybackQueue {
         self.tracks.get(actual_idx)
     }
 
+    fn invalidate_preload(&mut self) {
+        self.order_revision = self.order_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn preload_candidate(&self) -> Option<(u64, &Track)> {
+        Some((self.order_revision, self.peek_next(false)?))
+    }
+
+    /// Check and consume the exact next occurrence while holding the queue lock.
+    /// Track IDs alone cannot distinguish repeated entries or repeat-one.
+    pub(crate) fn commit_preloaded_next(&mut self, revision: u64) -> Option<&Track> {
+        if revision != self.order_revision || self.peek_next(false).is_none() {
+            return None;
+        }
+        self.next(false)
+    }
+
     /// Move to the previous track and return it.
     /// If `user_initiated` is true, we bypass RepeatMode::One and skip to the previous track.
     pub fn previous(&mut self, user_initiated: bool) -> Option<&Track> {
+        self.invalidate_preload();
         if self.tracks.is_empty() {
             return None;
         }
@@ -404,6 +434,7 @@ impl PlaybackQueue {
 
     /// Jump to a specific index in the queue.
     pub fn jump_to(&mut self, index: usize) -> Option<&Track> {
+        self.invalidate_preload();
         if index < self.tracks.len() {
             self.current_index = Some(index);
             self.current()
@@ -418,6 +449,7 @@ impl PlaybackQueue {
 
     /// Enable or disable shuffle mode.
     pub fn set_shuffle(&mut self, enabled: bool) {
+        self.invalidate_preload();
         // Resolve current track before shuffling so we know what is playing NOW
         let actual_current = self.current_index.and_then(|idx| self.resolve_index(idx));
 
@@ -443,6 +475,7 @@ impl PlaybackQueue {
     /// This is used when replacing a queue for Shuffle All, where tracks before
     /// the selected start item have not been played and must not become history.
     pub fn shuffle_upcoming_from_current(&mut self) {
+        self.invalidate_preload();
         let Some(current_track_index) = self.current_index.and_then(|idx| self.resolve_index(idx))
         else {
             self.set_shuffle(true);
@@ -468,6 +501,7 @@ impl PlaybackQueue {
 
     /// Set the repeat mode.
     pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
+        self.invalidate_preload();
         self.repeat_mode = mode;
     }
 
@@ -513,6 +547,9 @@ impl PlaybackQueue {
                 changed = true;
             }
         }
+        if changed {
+            self.invalidate_preload();
+        }
         changed
     }
 
@@ -557,6 +594,7 @@ impl PlaybackQueue {
     /// Insert a track at the given play-order position and return the inserted index.
     /// When shuffle is on, we append to the natural track list and update the play order.
     fn insert_at_play_order(&mut self, order_index: usize, track: Track) -> usize {
+        self.invalidate_preload();
         if self.shuffle {
             let actual_idx = self.tracks.len();
             let insert_at = order_index.min(self.shuffle_indices.len());
@@ -873,6 +911,38 @@ mod tests {
         q.repeat_mode = RepeatMode::Off;
         let next = q.next(false);
         assert!(next.is_none());
+    }
+
+    #[test]
+    fn preload_cannot_commit_another_occurrence_of_the_same_track() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![
+            make_track("A", "A"),
+            make_track("B", "B"),
+            make_track("B", "B"),
+        ]);
+        let (old, candidate) = q.preload_candidate().unwrap();
+        assert_eq!(candidate.id, "B");
+        q.remove(1);
+        assert_eq!(q.peek_next(false).unwrap().id, "B");
+        assert!(q.commit_preloaded_next(old).is_none());
+        assert_eq!(q.get_current_index(), Some(0));
+
+        let (new, _) = q.preload_candidate().unwrap();
+        assert_eq!(q.commit_preloaded_next(new).unwrap().id, "B");
+        assert_eq!(q.get_current_index(), Some(1));
+    }
+
+    #[test]
+    fn changing_repeat_mode_rejects_the_same_id_at_a_different_cursor() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![make_track("A", "A"), make_track("A", "A")]);
+        let (old, _) = q.preload_candidate().unwrap();
+        q.set_repeat_mode(RepeatMode::One);
+        assert!(q.commit_preloaded_next(old).is_none());
+        let (new, _) = q.preload_candidate().unwrap();
+        assert_eq!(q.commit_preloaded_next(new).unwrap().id, "A");
+        assert_eq!(q.get_current_index(), Some(0));
     }
 
     #[test]

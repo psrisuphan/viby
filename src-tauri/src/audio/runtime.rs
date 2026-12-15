@@ -21,15 +21,17 @@ use crate::models::{PlaybackProgressPayload, TrackEqOverride};
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::playback::queue::QueueState;
-use crate::playback::transition::{PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket};
+use crate::playback::transition::{
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, lock_playback_transition,
+};
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
     advance_progress_generation, advance_progress_sequence, apply_failed_load,
     apply_volume_transition, audio_command_timeout, audio_output_should_release, debug_log_event,
-    emit_playback_state, media_progress_due, next_preload_candidate, playback_debug_enabled,
-    playback_progress_due, playback_signature, playback_state_from_inner, publish_command_state,
-    record_play, restore_volume_state, update_output_state,
+    emit_playback_state, media_progress_due, playback_debug_enabled, playback_progress_due,
+    playback_signature, playback_state_from_inner, publish_command_state, record_play,
+    restore_volume_state, update_output_state,
 };
 
 mod load_queue;
@@ -137,6 +139,7 @@ struct AudioRuntime {
     release_after_track_end: bool,
     // The loaded source owns automatic transitions; never borrow an ingress ticket.
     source_ticket: Option<PlaybackTransitionTicket>,
+    preload_revision: Option<u64>,
     paused_since: Option<Instant>,
     last_emit_sig: Option<PlaybackSignature>,
     last_progress_emit: Instant,
@@ -170,6 +173,7 @@ pub(crate) fn run_audio_thread(
         session: None,
         release_after_track_end: false,
         source_ticket: None,
+        preload_revision: None,
         paused_since: None,
         last_emit_sig: None,
         last_progress_emit: Instant::now(),
@@ -654,50 +658,9 @@ impl AudioRuntime {
             );
         }
 
-        if let Some(next_track) = next_preload_candidate(&self.app_handle) {
-            let preload_start = Instant::now();
-            let next_path = next_track.file_path.clone();
-            match append_decoded_track(
-                &sink,
-                &next_track,
-                &self.eq_params,
-                &self.normalization_params,
-                &output_summary,
-            ) {
-                Ok(PreloadOutcome::Appended(spec)) => {
-                    if let Ok(mut state) = self.inner.lock() {
-                        state.queued_path = Some(next_path);
-                        state.queued_track = Some(next_track);
-                        state.queued_sample_rate = Some(spec.sample_rate);
-                        state.queued_channels = Some(spec.channels);
-                        state.queued_bits_per_sample = spec.bits_per_sample;
-                    }
-                    if playback_debug_enabled() {
-                        debug_log_event(
-                            "audio_thread",
-                            &format!("Preloaded next track in {:?}.", preload_start.elapsed()),
-                        );
-                    }
-                }
-                Ok(PreloadOutcome::Skipped { spec, reason }) => {
-                    debug_log_event(
-                        "audio_thread",
-                        &format!(
-                            "Preload skipped: {reason}; next specs={} Hz/{} ch/{:?}",
-                            spec.sample_rate, spec.channels, spec.bits_per_sample
-                        ),
-                    );
-                    if playback_debug_enabled() {
-                        debug_log_event("audio_thread", "Preload skipped.");
-                    }
-                }
-                Err(_) => {
-                    eprintln!("[AudioPlayer][ERROR] Failed to preload next track.");
-                }
-            }
-        }
         self.session = Some(AudioSession { output, sink });
         self.source_ticket = Some(ticket);
+        self.preload_next();
         self.paused_since = (!play_after_load).then(Instant::now);
         self.pending_state_emit = true;
         ControlFlow::Continue(())
@@ -774,27 +737,8 @@ impl AudioRuntime {
                 }
             }
         }
-        if restored_session
-            && let (Some(active), Some(next_track)) = (
-                self.session.as_ref(),
-                next_preload_candidate(&self.app_handle),
-            )
-        {
-            let next_path = next_track.file_path.clone();
-            if let Ok(PreloadOutcome::Appended(spec)) = append_decoded_track(
-                &active.sink,
-                &next_track,
-                &self.eq_params,
-                &self.normalization_params,
-                active.output.summary(),
-            ) && let Ok(mut state) = self.inner.lock()
-            {
-                state.queued_path = Some(next_path);
-                state.queued_track = Some(next_track);
-                state.queued_sample_rate = Some(spec.sample_rate);
-                state.queued_channels = Some(spec.channels);
-                state.queued_bits_per_sample = spec.bits_per_sample;
-            }
+        if restored_session {
+            self.preload_next();
         }
         if let Some(active) = self.session.as_mut() {
             active.sink.play();
@@ -1049,150 +993,114 @@ impl AudioRuntime {
         }
     }
 
+    fn preload_next(&mut self) {
+        self.preload_revision = None;
+        let Some(active) = self.session.as_ref() else {
+            return;
+        };
+        let Some(queue) = self.app_handle.try_state::<QueueState>() else {
+            return;
+        };
+        let Some((revision, next_track, generation)) = queue.0.lock().ok().and_then(|q| {
+            let (revision, candidate) = q.preload_candidate()?;
+            let state = self.inner.lock().ok()?;
+            let current = state.current_track.as_ref()?;
+            let cursor = q.current()?;
+            (cursor.id == current.id && cursor.file_path == current.file_path)
+                .then(|| (revision, candidate.clone(), state.progress_generation))
+        }) else {
+            return;
+        };
+        match append_decoded_track(
+            &active.sink,
+            &next_track,
+            &self.eq_params,
+            &self.normalization_params,
+            active.output.summary(),
+        ) {
+            Ok(PreloadOutcome::Appended(spec)) => {
+                if let Ok(mut state) = self.inner.lock()
+                    && state.progress_generation == generation
+                {
+                    state.queued_path = Some(next_track.file_path.clone());
+                    state.queued_track = Some(next_track);
+                    state.queued_sample_rate = Some(spec.sample_rate);
+                    state.queued_channels = Some(spec.channels);
+                    state.queued_bits_per_sample = spec.bits_per_sample;
+                    self.preload_revision = Some(revision);
+                }
+            }
+            Ok(PreloadOutcome::Skipped { spec, reason }) => debug_log_event(
+                "audio_thread",
+                &format!("Preload skipped: {reason}; next spec={spec:?}"),
+            ),
+            Err(_) => eprintln!("[AudioPlayer][ERROR] Failed to preload next track."),
+        }
+    }
+
     fn promote_and_preload(&mut self, sink_pos: f64) -> bool {
-        let Some(AudioSession { output, sink }) = self.session.as_mut() else {
+        let (Some(active), Some(revision), Some(owner)) = (
+            self.session.as_ref(),
+            self.preload_revision,
+            self.source_ticket,
+        ) else {
             return false;
         };
-        let mut should_preload_after_promotion = false;
-        let mut promoted_track_id: Option<String> = None;
-        let queued_track_at_handoff = if sink.len() == 1
-            && self
-                .source_ticket
-                .is_some_and(|ticket| PLAYBACK_TRANSITION_TICKETS.for_source(ticket).is_some())
-        {
-            self.inner
-                .lock()
-                .ok()
-                .and_then(|state| state.is_playing.then(|| state.queued_track.clone()))
-                .flatten()
-        } else {
-            None
+        if active.sink.len() != 1 {
+            return false;
+        }
+        let Some(queue) = self.app_handle.try_state::<QueueState>() else {
+            return false;
+        };
+        let Ok(transition) = lock_playback_transition() else {
+            return false;
+        };
+        let promoted = {
+            let (Ok(mut q), Ok(mut state)) = (queue.0.lock(), self.inner.lock()) else {
+                return false;
+            };
+            if !state.is_playing || state.queued_track.is_none() {
+                return false;
+            }
+            self.preload_revision = None;
+            if PLAYBACK_TRANSITION_TICKETS.for_source(owner).is_some()
+                && let Some(next) = q.commit_preloaded_next(revision).cloned()
+            {
+                advance_progress_generation(&mut state);
+                state.queued_track = None;
+                state.current_path = state.queued_path.take();
+                state.duration_secs = next.duration_secs;
+                state.current_track = Some(next.clone());
+                state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
+                state.channels = state.queued_channels.take().unwrap_or(2);
+                state.bits_per_sample = state.queued_bits_per_sample.take();
+                state.sink_baseline_secs = sink_pos;
+                state.position_secs = 0.0;
+                state.seek_position_offset = 0.0;
+                state.seek_guard_until = None;
+                Some((next.id, queue_position_payload(&q)))
+            } else {
+                active.sink.stop();
+                state.is_playing = false;
+                state.position_secs = state.duration_secs;
+                state.queued_track = None;
+                state.queued_path = None;
+                state.queued_sample_rate = None;
+                state.queued_channels = None;
+                state.queued_bits_per_sample = None;
+                None
+            }
         };
 
-        if let Some(queued_track) = queued_track_at_handoff {
-            let expected_track = next_preload_candidate(&self.app_handle);
-            let queued_still_matches = expected_track
-                .as_ref()
-                .is_some_and(|expected| expected.id == queued_track.id);
-
-            if queued_still_matches {
-                if let Ok(mut state) = self.inner.lock()
-                    && state.is_playing
-                    && state
-                        .queued_track
-                        .as_ref()
-                        .is_some_and(|track| track.id == queued_track.id)
-                    && let Some(next_track) = state.queued_track.take()
-                {
-                    advance_progress_generation(&mut state);
-                    let next_path = state.queued_path.take();
-                    state.current_path = next_path;
-                    state.duration_secs = next_track.duration_secs;
-                    state.current_track = Some(next_track.clone());
-                    state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
-                    state.channels = state.queued_channels.take().unwrap_or(2);
-                    state.bits_per_sample = state.queued_bits_per_sample.take();
-
-                    // Capture exact sink position at promotion.
-                    // sink.get_pos() is cumulative; this baseline is subtracted
-                    // from future sink.get_pos() calls to get relative position.
-                    state.sink_baseline_secs = sink_pos;
-                    state.position_secs = 0.0;
-                    state.seek_position_offset = 0.0;
-                    state.seek_guard_until = None;
-
-                    if playback_debug_enabled() {
-                        debug_log_event(
-                            "audio_thread",
-                            &format!(
-                                "Gapless promotion (baseline={:.3}s, sink_len={}).",
-                                state.sink_baseline_secs,
-                                sink.len()
-                            ),
-                        );
-                    }
-
-                    promoted_track_id = Some(next_track.id);
-                    should_preload_after_promotion = true;
-
-                    self.pending_state_emit = true;
-                }
-            } else {
-                if playback_debug_enabled() {
-                    debug_log_event(
-                        "audio_thread",
-                        "Discarding stale preload after queue mode change.",
-                    );
-                }
-                sink.stop();
-                if let Ok(mut state) = self.inner.lock()
-                    && state.is_playing
-                    && state
-                        .queued_track
-                        .as_ref()
-                        .is_some_and(|track| track.id == queued_track.id)
-                {
-                    state.is_playing = false;
-                    state.position_secs = state.duration_secs;
-                    state.queued_track = None;
-                    state.queued_path = None;
-                    state.queued_sample_rate = None;
-                    state.queued_channels = None;
-                    state.queued_bits_per_sample = None;
-                    // A stale queued source was stopped. Let completion advance
-                    // the current queue even though is_playing is now false.
-                    return true;
-                }
-            }
-        }
-
-        if let Some(track_id) = promoted_track_id {
-            record_play(&self.app_handle, &track_id);
-            let queue_position = self.app_handle.try_state::<QueueState>().and_then(|queue| {
-                queue.0.lock().ok().map(|mut q| {
-                    let _ = q.next(false);
-                    queue_position_payload(&q)
-                })
-            });
-            if let Some(payload) = queue_position {
-                emit_queue_position_changed(&self.app_handle, &payload);
-            }
-        }
-
-        if should_preload_after_promotion
-            && let Some(next_track) = next_preload_candidate(&self.app_handle)
-        {
-            let next_path = next_track.file_path.clone();
-            match append_decoded_track(
-                sink,
-                &next_track,
-                &self.eq_params,
-                &self.normalization_params,
-                output.summary(),
-            ) {
-                Ok(PreloadOutcome::Appended(spec)) => {
-                    if let Ok(mut state) = self.inner.lock() {
-                        state.queued_path = Some(next_path);
-                        state.queued_track = Some(next_track);
-                        state.queued_sample_rate = Some(spec.sample_rate);
-                        state.queued_channels = Some(spec.channels);
-                        state.queued_bits_per_sample = spec.bits_per_sample;
-                    }
-                }
-                Ok(PreloadOutcome::Skipped { spec, reason }) => {
-                    debug_log_event(
-                        "audio_thread",
-                        &format!(
-                            "Preload skipped: {reason}; next specs={} Hz/{} ch/{:?}",
-                            spec.sample_rate, spec.channels, spec.bits_per_sample
-                        ),
-                    );
-                }
-                Err(_) => {
-                    eprintln!("[AudioPlayer][ERROR] Failed to preload after track promotion.");
-                }
-            }
-        }
+        let Some((track_id, payload)) = promoted else {
+            // Stale append was stopped; retry via the normal EOF path.
+            return true;
+        };
+        emit_queue_position_changed(&self.app_handle, &payload);
+        drop(transition);
+        record_play(&self.app_handle, &track_id);
+        self.pending_state_emit = true;
+        self.preload_next();
         false
     }
 
