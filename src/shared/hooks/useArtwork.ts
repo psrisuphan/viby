@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getTrackArtwork } from "../../infrastructure/ipc/tauri";
 import { getPlatform } from "../utils/platform";
 import { createTaskQueue } from "../utils/taskQueue";
@@ -77,6 +78,31 @@ const artworkInvalidationChannel =
 artworkInvalidationChannel?.addEventListener("message", (event) => {
   if (event.data === "invalidate") invalidateLocalArtwork();
 });
+
+let backendRevision: string | undefined;
+let revisionRequest = 0;
+async function reconcileArtworkRevision() {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  const request = ++revisionRequest;
+  try {
+    const latest = await invoke<string>("get_artwork_cache_revision");
+    if (request !== revisionRequest) return;
+    if (backendRevision !== latest) {
+      invalidateLocalArtwork();
+    }
+    backendRevision = latest;
+  } catch (error) {
+    console.error("Failed to reconcile artwork revision:", error);
+  }
+}
+
+if (typeof window !== "undefined") {
+  void reconcileArtworkRevision();
+  window.addEventListener("focus", () => void reconcileArtworkRevision());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void reconcileArtworkRevision();
+  });
+}
 
 // Unlike memory eviction on hide, a rescan must refresh mounted images.
 export function invalidateArtwork() {

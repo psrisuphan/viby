@@ -3,6 +3,9 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearArtworkCache, invalidateArtwork, useArtwork } from "./useArtwork";
 
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
 const requests: HTMLImageElement[] = [];
 
 beforeEach(() => {
@@ -81,4 +84,27 @@ it("refreshes mounted covers when another webview invalidates artwork", async ()
   expect(result.current.artworkUrl).not.toBe(oldUrl);
   observer.close();
   channel.close();
+});
+
+it("reconciles a missed invalidation when the webview regains focus", async () => {
+  invoke.mockResolvedValue("10");
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
+  });
+  const { result } = renderHook(() => useArtwork("resumed-id"));
+  await flush();
+  requests[0].onload?.(new Event("load"));
+  await flush();
+  const oldUrl = result.current.artworkUrl;
+  invoke.mockResolvedValue("11");
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    await Promise.resolve();
+  });
+  await flush();
+  expect(requests).toHaveLength(2);
+  requests[1].onload?.(new Event("load"));
+  await flush();
+  expect(result.current.artworkUrl).not.toBe(oldUrl);
 });

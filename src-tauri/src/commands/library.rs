@@ -1336,6 +1336,17 @@ pub fn clear_artwork_cache(artwork_cache: State<'_, Mutex<ArtworkCache>>) -> Res
     Ok(())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn get_artwork_cache_revision(
+    artwork_cache: State<'_, Mutex<ArtworkCache>>,
+) -> Result<String, AppError> {
+    let cache = artwork_cache
+        .lock()
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(cache.epoch().to_string())
+}
+
 /// Simple base64 encoding (to avoid adding a crate dependency).
 /// Encodes a byte slice into a base64 String.
 fn base64_encode(data: &[u8]) -> String {
