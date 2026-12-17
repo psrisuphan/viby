@@ -26,6 +26,7 @@ pub(crate) struct PresenceLifecycle {
 impl PresenceLifecycle {
     fn invalidate(&mut self) {
         self.generation += 1;
+        self.revision += 1;
         self.fetching = false;
     }
 
@@ -203,8 +204,11 @@ fn publish(
     let enabled = app.state::<DiscordRpcEnabled>();
     if let Some(delay) = discord::update_presence(
         &app.state::<discord::DiscordRpcState>(),
-        publication.generation,
-        || enabled.lifecycle().is_current(publication),
+        publication.revision,
+        || {
+            let lifecycle = enabled.lifecycle();
+            lifecycle.is_current(publication).then_some(lifecycle)
+        },
         &app.state::<DiscordRpcQualityEnabled>().0,
         state,
         artwork,
@@ -225,12 +229,12 @@ fn schedule_discord_presence_flush(
         tokio::time::sleep(delay).await;
         tauri::async_runtime::spawn_blocking(move || {
             scheduled.store(false, Ordering::SeqCst);
+            let enabled = app.state::<DiscordRpcEnabled>();
             if let Some(delay) = discord::flush_pending_presence(
                 &app.state::<discord::DiscordRpcState>(),
-                |generation| {
-                    app.state::<DiscordRpcEnabled>()
-                        .lifecycle()
-                        .allows(generation)
+                |revision| {
+                    let lifecycle = enabled.lifecycle();
+                    (lifecycle.enabled && lifecycle.revision == revision).then_some(lifecycle)
                 },
                 &app.state::<DiscordRpcQualityEnabled>().0,
             ) {
@@ -299,5 +303,15 @@ mod tests {
         assert!(lifecycle.is_current(newer));
         lifecycle.invalidate();
         assert!(!lifecycle.allows(newer.generation));
+    }
+
+    #[test]
+    fn invalidation_advances_revision_for_pending_flush_guard() {
+        let mut lifecycle = PresenceLifecycle::default();
+        lifecycle.set_enabled(true);
+        let publication = lifecycle.next_publication();
+        lifecycle.invalidate();
+        assert!(!lifecycle.is_current(publication));
+        assert_ne!(lifecycle.revision, publication.revision);
     }
 }
