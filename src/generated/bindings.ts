@@ -42,7 +42,8 @@ export const commands = {
    *    3. Extracts metadata from each file
    *    4. Stores/updates tracks in the database
    *    5. Removes missing tracks only under fully traversed roots without metadata
-   *       failures. Existing subtrees with no supported audio remain protected,
+   *       failures, excluding failed roots even beneath a successful ancestor.
+   *       Existing subtrees with no supported audio remain protected,
    *       since an empty directory can also be an offline mount. Removing the
    *       last audio file from an existing directory therefore retains its prior
    *       tracks until audio returns or the library folder is explicitly removed.
