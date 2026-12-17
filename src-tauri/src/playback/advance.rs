@@ -9,9 +9,30 @@ use super::events::{emit_queue_position_changed, queue_position_payload};
 use super::queue::QueueState;
 use super::support::{playback_debug_enabled, record_play, track_eq_override_for_play};
 use super::transition::{
-    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, request_playback_transition,
-    run_latest_transition,
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
+    lock_playback_transition, request_playback_transition, run_latest_transition,
 };
+
+#[derive(Clone, Copy)]
+enum NextTransition {
+    Explicit(PlaybackTransitionTicket),
+    Source(PlaybackTransitionTicket),
+}
+
+impl NextTransition {
+    fn ticket(self) -> PlaybackTransitionTicket {
+        match self {
+            Self::Explicit(ticket) | Self::Source(ticket) => ticket,
+        }
+    }
+
+    fn is_current(self, tickets: &PlaybackTransitionTickets) -> bool {
+        match self {
+            Self::Explicit(ticket) => tickets.is_current(ticket),
+            Self::Source(owner) => tickets.for_source(owner).is_some(),
+        }
+    }
+}
 
 /// Skip to the next track in the queue.
 pub(crate) fn advance_to_next(
@@ -22,52 +43,99 @@ pub(crate) fn advance_to_next(
     db: &Database,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    let _ = run_latest_transition(ticket, || {
-        let started = Instant::now();
-        let (next, payload) = {
-            let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
-            let previous_queue = q.clone();
-            let next = q.next(user_initiated).cloned();
-            if let Some(track) = &next {
-                let path = track.file_path.clone();
-                let track_eq_override = track_eq_override_for_play(db, &track.id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-                    *q = previous_queue;
-                    return Ok(());
-                }
-                if let Err(error) = player.load_track_with_eq_override(
-                    &path,
-                    track.clone(),
-                    track_eq_override,
-                    ticket,
-                ) {
-                    *q = previous_queue;
-                    return Err(AppError::Other(error));
-                }
-            } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
+    advance_to_next_impl(
+        app,
+        user_initiated,
+        player,
+        queue,
+        db,
+        NextTransition::Explicit(ticket),
+    )
+}
+
+pub(crate) fn advance_to_next_from_source(
+    app: &AppHandle,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    db: &Database,
+    owner: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    advance_to_next_impl(app, false, player, queue, db, NextTransition::Source(owner))
+}
+
+fn advance_to_next_impl(
+    app: &AppHandle,
+    user_initiated: bool,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    db: &Database,
+    next_transition: NextTransition,
+) -> Result<(), AppError> {
+    let _transition = lock_playback_transition()?;
+    // Queue-only edits may issue a ticket while EOF waits for this lock or
+    // during source lookup. They cannot revoke an active source's ownership.
+    let current = || next_transition.is_current(&PLAYBACK_TRANSITION_TICKETS);
+    if !current() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let (next, payload) = {
+        let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+        let previous_queue = q.clone();
+        let next = q.next(user_initiated).cloned();
+        if let Some(track) = &next {
+            let path = track.file_path.clone();
+            let track_eq_override = track_eq_override_for_play(db, &track.id);
+            if !current() {
                 *q = previous_queue;
                 return Ok(());
             }
-            (next, queue_position_payload(&q))
-        };
-        emit_queue_position_changed(app, &payload);
-
-        if let Some(track) = next {
-            record_play(&app.state::<PlayHistoryWriter>(), &track.id, "next_track");
-        } else {
-            player.stop();
+            if let Err(error) = player.load_track_with_eq_override(
+                &path,
+                track.clone(),
+                track_eq_override,
+                next_transition.ticket(),
+            ) {
+                *q = previous_queue;
+                return Err(AppError::Other(error));
+            }
+        } else if !current() {
+            *q = previous_queue;
+            return Ok(());
         }
+        (next, queue_position_payload(&q))
+    };
+    emit_queue_position_changed(app, &payload);
 
-        if playback_debug_enabled() {
-            eprintln!(
-                "[PlaybackCommand] next_track user_initiated={user_initiated} took={:?}",
-                started.elapsed()
-            );
-        }
+    if let Some(track) = next {
+        record_play(&app.state::<PlayHistoryWriter>(), &track.id, "next_track");
+    } else {
+        player.stop();
+    }
 
-        Ok(())
-    })?;
+    if playback_debug_enabled() {
+        eprintln!(
+            "[PlaybackCommand] next_track user_initiated={user_initiated} took={:?}",
+            started.elapsed()
+        );
+    }
+
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn eof_survives_a_queue_edit_between_validation_and_commit() {
+    let tickets = PlaybackTransitionTickets::default();
+    let source = tickets.issue();
+    let eof = NextTransition::Source(source);
+    let explicit = NextTransition::Explicit(source);
+    assert!(eof.is_current(&tickets));
+    tickets.issue_queue_edit();
+    assert!(eof.is_current(&tickets));
+    assert!(!explicit.is_current(&tickets));
+    tickets.issue(); // Stop (or a replacement play) revokes the source.
+    assert!(!eof.is_current(&tickets));
 }
 
 fn debug_log_event(event_type: &str, message: &str) {

@@ -1166,11 +1166,9 @@ impl AudioRuntime {
                 self.app_handle.try_state::<AudioPlayer>(),
                 self.app_handle.try_state::<QueueState>(),
                 self.app_handle.try_state::<Database>(),
-                self.source_ticket
-                    .and_then(|owner| PLAYBACK_TRANSITION_TICKETS.for_source(owner)),
-            ) && let Err(_err) = crate::playback::advance::advance_to_next(
+                self.source_ticket,
+            ) && let Err(_err) = crate::playback::advance::advance_to_next_from_source(
                 &self.app_handle,
-                false,
                 &player,
                 &queue,
                 &db,
