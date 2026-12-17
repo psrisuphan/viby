@@ -62,11 +62,26 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-// Unlike memory eviction on hide, a rescan must refresh mounted images.
-export function invalidateArtwork() {
+function invalidateLocalArtwork() {
   clearArtworkCache();
   revision++;
   for (const listener of listeners) listener();
+}
+
+// Each webview owns a separate module cache. Broadcast only explicit
+// invalidations, not memory-pressure evictions, and never rebroadcast a receipt.
+const artworkInvalidationChannel =
+  typeof BroadcastChannel === "undefined"
+    ? null
+    : new BroadcastChannel("viby-artwork-invalidation");
+artworkInvalidationChannel?.addEventListener("message", (event) => {
+  if (event.data === "invalidate") invalidateLocalArtwork();
+});
+
+// Unlike memory eviction on hide, a rescan must refresh mounted images.
+export function invalidateArtwork() {
+  invalidateLocalArtwork();
+  artworkInvalidationChannel?.postMessage("invalidate");
 }
 
 export function getArtworkCacheSize() {

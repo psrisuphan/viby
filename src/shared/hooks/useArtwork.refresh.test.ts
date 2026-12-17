@@ -58,3 +58,27 @@ it("retries a failed image on remount", async () => {
   await flush();
   expect(next.result.current.artworkUrl).toBe(requests[1].src);
 });
+
+it("refreshes mounted covers when another webview invalidates artwork", async () => {
+  const channel = new BroadcastChannel("viby-artwork-invalidation");
+  const { result } = renderHook(() => useArtwork("remote-id"));
+  await flush();
+  requests[0].onload?.(new Event("load"));
+  await flush();
+  const oldUrl = result.current.artworkUrl;
+  const observer = new BroadcastChannel("viby-artwork-invalidation");
+  const delivered = new Promise<void>((resolve) => {
+    observer.addEventListener("message", () => resolve(), { once: true });
+  });
+  channel.postMessage("invalidate");
+  await act(async () => {
+    await delivered;
+  });
+  await flush();
+  expect(requests).toHaveLength(2);
+  requests[1].onload?.(new Event("load"));
+  await flush();
+  expect(result.current.artworkUrl).not.toBe(oldUrl);
+  observer.close();
+  channel.close();
+});
