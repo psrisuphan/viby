@@ -17,9 +17,12 @@ pub(crate) struct DecodedTrackSpec {
 }
 
 pub(crate) fn normalized_seek_position(position_secs: f64, duration_secs: f64) -> Option<f64> {
-    position_secs
-        .is_finite()
-        .then(|| position_secs.clamp(0.0, duration_secs.max(0.0)))
+    if !position_secs.is_finite() || !duration_secs.is_finite() {
+        return None;
+    }
+    let bounded = position_secs.clamp(0.0, duration_secs.max(0.0));
+    Duration::try_from_secs_f64(bounded).ok()?;
+    Some(bounded)
 }
 
 pub(crate) struct AudioSession {
@@ -132,11 +135,13 @@ pub(crate) fn open_session_at(
         .map_err(|e| format!("[AudioPlayer] Failed to recreate audio sink: {e}"))?;
 
     let position_secs = position_secs.max(0.0);
+    let position = Duration::try_from_secs_f64(position_secs).map_err(|error| error.to_string())?;
+    sink.pause();
     sink.set_volume(volume);
     let normalized_source =
         NormalizationSource::new(source, Arc::clone(normalization_params), gain_db, peak);
     sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
-    if let Err(err) = sink.try_seek(Duration::from_secs_f64(position_secs)) {
+    if let Err(err) = sink.try_seek(position) {
         eprintln!(
             "[AudioPlayer] Native seek to {position_secs:.3}s failed: {err:?}; using sequential fallback"
         );
@@ -150,8 +155,6 @@ pub(crate) fn open_session_at(
             peak,
         );
     }
-    sink.play();
-
     Ok((AudioSession { output, sink }, spec, output_summary, false))
 }
 
@@ -183,39 +186,13 @@ pub(crate) fn open_session_at_by_skip(
     let sink = Sink::try_new(output.handle())
         .map_err(|e| format!("[AudioPlayer] Failed to recreate audio sink: {e}"))?;
 
+    let position =
+        Duration::try_from_secs_f64(position_secs.max(0.0)).map_err(|error| error.to_string())?;
+    sink.pause();
     sink.set_volume(volume);
-    let source = source.skip_duration(Duration::from_secs_f64(position_secs.max(0.0)));
+    let source = source.skip_duration(position);
     let normalized_source =
         NormalizationSource::new(source, Arc::clone(normalization_params), gain_db, peak);
     sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
-    sink.play();
-
     Ok((AudioSession { output, sink }, spec, output_summary, true))
-}
-
-pub(crate) fn reopen_sink_at(
-    output: &mut AudioOutput,
-    sink: &mut Sink,
-    path: &str,
-    position_secs: f64,
-    volume: f32,
-    eq_params: &Arc<EqParams>,
-    normalization_params: &Arc<NormalizationParams>,
-    gain_db: Option<f32>,
-    peak: Option<f32>,
-) -> Result<(DecodedTrackSpec, OutputSummary, bool), String> {
-    let (new_session, spec, output_summary, used_fallback) = open_session_at(
-        path,
-        position_secs,
-        volume,
-        eq_params,
-        normalization_params,
-        gain_db,
-        peak,
-    )?;
-
-    sink.stop();
-    *output = new_session.output;
-    *sink = new_session.sink;
-    Ok((spec, output_summary, used_fallback))
 }

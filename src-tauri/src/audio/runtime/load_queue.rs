@@ -1,4 +1,4 @@
-use super::{AudioCommand, LoadTrackRequest};
+use super::{AudioCommand, LoadTrackRequest, normalized_seek_position};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 #[derive(Debug)]
@@ -10,13 +10,13 @@ pub(super) struct LoadIntent {
 
 #[derive(Debug)]
 pub(super) enum LoadInterrupted {
-    Stop,
+    Stop(u64),
     Shutdown(Sender<()>),
     Disconnected,
 }
 
-// Replace the source, not the user's pending transport intent. A stop or
-// shutdown is a barrier: never consume commands that were sent after it.
+// Pause/resume and volume survive a replacement load; seek targets one load.
+// Stop and shutdown are barriers: leave later commands for the next iteration.
 pub(super) fn drain_load_commands(
     rx: &Receiver<AudioCommand>,
     request: &mut LoadTrackRequest,
@@ -31,17 +31,28 @@ pub(super) fn drain_load_commands(
         match rx.try_recv() {
             Ok(AudioCommand::LoadTrack(next)) => {
                 *request = next;
+                intent.seek_after_load = None;
                 intent.skipped_loads += 1;
             }
             Ok(AudioCommand::Pause) => intent.play_after_load = false,
             Ok(AudioCommand::Resume) => intent.play_after_load = true,
-            Ok(AudioCommand::Seek(position)) => intent.seek_after_load = Some(position),
+            Ok(AudioCommand::Seek {
+                load_id,
+                position_secs,
+            }) => {
+                if load_id == request.load_id
+                    && let Some(position) =
+                        normalized_seek_position(position_secs, request.track.duration_secs)
+                {
+                    intent.seek_after_load = Some(position);
+                }
+            }
             Ok(
                 command @ (AudioCommand::SetVolume(_)
                 | AudioCommand::ToggleMute
                 | AudioCommand::RestoreVolumePreferences(..)),
             ) => apply_volume(command),
-            Ok(AudioCommand::Stop) => return Err(LoadInterrupted::Stop),
+            Ok(AudioCommand::Stop(id)) => return Err(LoadInterrupted::Stop(id)),
             Ok(AudioCommand::Shutdown(done)) => return Err(LoadInterrupted::Shutdown(done)),
             Err(TryRecvError::Empty) => return Ok(intent),
             Err(TryRecvError::Disconnected) => return Err(LoadInterrupted::Disconnected),
@@ -58,6 +69,8 @@ mod tests {
     fn load(id: &str) -> LoadTrackRequest {
         let track = test_track(id, 90.0);
         LoadTrackRequest {
+            load_id: 0,
+            ticket: crate::playback::transition::PlaybackTransitionTicket::INITIAL,
             path: track.file_path.clone(),
             track: Box::new(track),
             prepared_source: None,
@@ -66,12 +79,15 @@ mod tests {
     }
 
     #[test]
-    fn replacement_preserves_pause_seek_and_ordered_volume_changes() {
+    fn replacement_preserves_pause_and_volume_but_not_the_previous_loads_seek() {
         let (tx, rx) = mpsc::channel();
         let mut request = load("first");
         for command in [
             AudioCommand::Pause,
-            AudioCommand::Seek(7.0),
+            AudioCommand::Seek {
+                load_id: 0,
+                position_secs: 7.0,
+            },
             AudioCommand::SetVolume(0.3),
             AudioCommand::LoadTrack(load("last")),
             AudioCommand::ToggleMute,
@@ -83,20 +99,38 @@ mod tests {
         assert_eq!(request.track.id, "last");
         assert_eq!(intent.skipped_loads, 1);
         assert!(!intent.play_after_load);
-        assert_eq!(intent.seek_after_load, Some(7.0));
+        assert_eq!(intent.seek_after_load, None);
         assert!(
             matches!(volumes.as_slice(), [AudioCommand::SetVolume(v),AudioCommand::ToggleMute] if *v == 0.3)
         );
     }
 
     #[test]
+    fn coalesced_seek_checks_load_identity_and_duration_before_conversion() {
+        let (tx, rx) = mpsc::channel();
+        let mut request = load("same");
+        let mut replacement = load("same");
+        replacement.load_id = 1;
+        tx.send(AudioCommand::LoadTrack(replacement)).unwrap();
+        for (load_id, position_secs) in [(1, f64::MAX), (0, 2.0), (1, f64::NAN)] {
+            tx.send(AudioCommand::Seek {
+                load_id,
+                position_secs,
+            })
+            .unwrap();
+        }
+        let intent = drain_load_commands(&rx, &mut request, |_| unreachable!()).unwrap();
+        assert_eq!(intent.seek_after_load, Some(90.0));
+    }
+
+    #[test]
     fn stop_leaves_the_next_load_for_the_worker() {
         let (tx, rx) = mpsc::channel();
-        tx.send(AudioCommand::Stop).unwrap();
+        tx.send(AudioCommand::Stop(1)).unwrap();
         tx.send(AudioCommand::LoadTrack(load("next"))).unwrap();
         assert!(matches!(
             drain_load_commands(&rx, &mut load("first"), |_| unreachable!()),
-            Err(LoadInterrupted::Stop)
+            Err(LoadInterrupted::Stop(1))
         ));
         assert!(
             matches!(rx.try_recv(), Ok(AudioCommand::LoadTrack(next)) if next.track.id == "next")

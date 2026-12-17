@@ -171,7 +171,13 @@ pub(crate) async fn play_track_with_ticket(
             let queue_payload = {
                 let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
                 player
-                    .load_prepared_track(&path, track.clone(), prepared_source, track_eq_override)
+                    .load_prepared_track(
+                        &path,
+                        track.clone(),
+                        prepared_source,
+                        track_eq_override,
+                        ticket,
+                    )
                     .map_err(AppError::Other)?;
                 q.play_now(track.clone());
                 queue_changed_payload(&q)
@@ -236,6 +242,7 @@ pub(crate) async fn play_tracks_with_ticket(
                             selected.clone(),
                             prepared_source,
                             track_eq_override,
+                            ticket,
                         )
                         .map_err(AppError::Other)
                 })?;
@@ -321,7 +328,13 @@ pub(crate) fn open_audio_files(
                 .lock()
                 .map_err(|error| AppError::Other(error.to_string()))?;
             player
-                .load_prepared_track(&path, first.clone(), prepared_source, track_eq_override)
+                .load_prepared_track(
+                    &path,
+                    first.clone(),
+                    prepared_source,
+                    track_eq_override,
+                    ticket,
+                )
                 .map_err(AppError::Other)?;
             queue.clear();
             queue.add_many(tracks.into_iter().map(|(track, _)| track).collect());
@@ -450,9 +463,7 @@ mod play_tracks_tests {
         };
 
         if let Some(track) = &selected {
-            if let Err(error) =
-                player.load_track_with_eq_override(&track.file_path, track.clone(), None)
-            {
+            if let Err(error) = player.load_track(&track.file_path, track.clone()) {
                 *queue = previous_queue;
                 return Err(AppError::Other(error));
             }
@@ -561,7 +572,7 @@ mod play_tracks_tests {
             .try_iter()
             .map(|command| match command {
                 AudioCommand::LoadTrack(request) => request.track.id.to_string(),
-                AudioCommand::Stop => "stop".to_string(),
+                AudioCommand::Stop(_) => "stop".to_string(),
                 _ => "other".to_string(),
             })
             .collect::<Vec<_>>();
@@ -706,12 +717,21 @@ mod play_tracks_tests {
     }
 
     #[test]
-    fn automatic_transition_snapshot_does_not_supersede_a_user_request() {
+    fn eof_retains_source_ownership_across_queue_edits_but_not_stop() {
         let tickets = PlaybackTransitionTickets::default();
-        let user_request = tickets.issue();
-        let automatic_transition = tickets.current();
-
-        assert_eq!(automatic_transition, user_request);
+        let play = tickets.issue();
+        let (player, commands) = AudioPlayer::new_for_test();
+        let track = sample_track("source");
+        player
+            .load_track_with_eq_override(&track.file_path, track.clone(), None, play)
+            .unwrap();
+        let AudioCommand::LoadTrack(request) = commands.recv().unwrap() else {
+            panic!("expected load");
+        };
+        assert_eq!(request.ticket, play);
+        let queue_edit = tickets.issue_queue_edit();
+        let automatic_transition = tickets.for_source(request.ticket).unwrap();
+        assert_eq!(automatic_transition, queue_edit);
         assert!(
             run_latest_transition_with_tickets(&tickets, automatic_transition, || Ok(()))
                 .unwrap()
@@ -727,6 +747,9 @@ mod play_tracks_tests {
             "a natural transition must yield to a newer explicit request"
         );
         assert!(tickets.is_current(later_user_request));
+        assert_eq!(tickets.for_source(request.ticket), None);
+        tickets.issue_queue_edit();
+        assert_eq!(tickets.for_source(request.ticket), None);
     }
 
     #[test]
@@ -982,11 +1005,7 @@ mod play_tracks_tests {
                         .map_err(|error| AppError::Other(error.to_string()))?;
                     apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
                         playback_player
-                            .load_track_with_eq_override(
-                                &selected.file_path,
-                                selected.clone(),
-                                None,
-                            )
+                            .load_track(&selected.file_path, selected.clone())
                             .map_err(AppError::Other)
                     })?;
                     drop(queue);
@@ -1229,6 +1248,7 @@ mod play_tracks_tests {
         let original_current = queue.current().map(|track| track.id.clone());
         let old_track = sample_track("old-b");
         let mut player_state = AudioPlayerInner {
+            load_id: 0,
             is_playing: true,
             current_track: Some(old_track.clone()),
             current_path: Some(old_track.file_path.clone()),
@@ -1565,6 +1585,7 @@ mod playback_start_contention_tests {
                             &prepared.track.file_path,
                             prepared.track.clone(),
                             eq_override,
+                            crate::playback::transition::PlaybackTransitionTicket::INITIAL,
                         )
                         .map_err(crate::error::AppError::Other)?;
                     playback_player.seek(37.0);
@@ -1589,7 +1610,7 @@ mod playback_start_contention_tests {
         });
         let seek_was_sent = commands
             .iter()
-            .any(|command| matches!(command, AudioCommand::Seek(position) if *position == 37.0));
+            .any(|command| matches!(command, AudioCommand::Seek { position_secs, .. } if *position_secs == 37.0));
 
         release_writer_tx.send(()).unwrap();
         scan_writer.join().unwrap();
