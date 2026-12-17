@@ -2441,6 +2441,42 @@ mod tests {
             );
         }
 
+        // A suppressed alias must become eligible when the direct path is no
+        // longer under a registered root. Removal follows lexical coverage,
+        // so the old direct track is removed rather than silently renamed.
+        let db = Database::open(":memory:").unwrap();
+        add_library_root(&db, &target_root);
+        add_library_root(&db, &alias_root);
+        let scan_registered = || {
+            let mut summary = ScanSummary::default();
+            let outcome =
+                tauri::async_runtime::block_on(scan_library_inner(&db, &mut summary, |_, _| {}));
+            finish_scan(&summary, outcome, |_, _| {}).unwrap()
+        };
+        assert_eq!(scan_registered().new_tracks, 1);
+        let target_id = db
+            .get_track_by_path(&target.to_string_lossy())
+            .unwrap()
+            .unwrap()
+            .id;
+        db.remove_library_folder(&target_root.to_string_lossy())
+            .unwrap();
+        assert!(db.get_track(&target_id).unwrap().is_none());
+        assert_eq!(scan_registered().new_tracks, 1);
+        let admitted_alias = db
+            .get_track_by_path(&alias.to_string_lossy())
+            .unwrap()
+            .unwrap();
+        assert_ne!(admitted_alias.id, target_id);
+        assert_eq!(scan_registered().new_tracks, 0);
+        assert_eq!(
+            db.get_track_by_path(&alias.to_string_lossy())
+                .unwrap()
+                .unwrap()
+                .id,
+            admitted_alias.id
+        );
+
         let db = Database::open(":memory:").unwrap();
         assert_eq!(scan(&db, &[&alias_root]).new_tracks, 1);
         let alias_id = db
