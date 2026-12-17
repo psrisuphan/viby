@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { getTrackArtwork } from "../../infrastructure/ipc/tauri";
+import {
+  getArtworkCacheRevision,
+  getTrackArtwork,
+} from "../../infrastructure/ipc/tauri";
 import { getPlatform } from "../utils/platform";
 import { createTaskQueue } from "../utils/taskQueue";
 
@@ -85,7 +87,7 @@ async function reconcileArtworkRevision() {
   if (!("__TAURI_INTERNALS__" in window)) return;
   const request = ++revisionRequest;
   try {
-    const latest = await invoke<string>("get_artwork_cache_revision");
+    const latest = await getArtworkCacheRevision();
     if (request !== revisionRequest) return;
     if (backendRevision !== latest) {
       invalidateLocalArtwork();

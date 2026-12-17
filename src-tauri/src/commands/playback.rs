@@ -326,29 +326,52 @@ pub fn save_track_eq_override(
         updated_at: crate::utils::current_timestamp(),
     };
     let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-    db.save_track_eq_override(&override_)
-        .map_err(AppError::from)?;
-    player.apply_track_eq_override(enabled, preamp_db, gains_array(override_.gains.clone()));
+    player.with_current_track_eq(&track_id, |eq, queued| {
+        db.save_track_eq_override(&override_)
+            .map_err(AppError::from)?;
+        let profile = Some((enabled, preamp_db, gains_array(override_.gains.clone())));
+        eq.set_track_override(profile);
+        if let Some(queued) = queued {
+            queued.set_track_override(profile);
+        }
+        Ok(())
+    })?;
     Ok(override_)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn preview_track_eq_override(
+    track_id: String,
     enabled: bool,
     preamp_db: f32,
     gains: Vec<f32>,
     player: State<'_, AudioPlayer>,
-) -> Result<(), String> {
-    validate_graphic_eq(preamp_db, &gains)?;
-    player.apply_track_eq_override(enabled, preamp_db, gains_array(gains));
-    Ok(())
+) -> Result<(), AppError> {
+    validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
+    player.with_current_track_eq(&track_id, |eq, queued| {
+        let profile = Some((enabled, preamp_db, gains_array(gains)));
+        eq.set_track_override(profile);
+        if let Some(queued) = queued {
+            queued.set_track_override(profile);
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn clear_track_eq_override(player: State<'_, AudioPlayer>) {
-    player.clear_track_eq_override();
+pub fn clear_track_eq_override(
+    track_id: String,
+    player: State<'_, AudioPlayer>,
+) -> Result<(), AppError> {
+    player.with_current_track_eq(&track_id, |eq, queued| {
+        eq.set_track_override(None);
+        if let Some(queued) = queued {
+            queued.set_track_override(None);
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -359,10 +382,15 @@ pub fn delete_track_eq_override(
     db: State<'_, Mutex<Database>>,
 ) -> Result<(), AppError> {
     let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-    db.delete_track_eq_override(&track_id)
-        .map_err(AppError::from)?;
-    player.clear_track_eq_override();
-    Ok(())
+    player.with_current_track_eq(&track_id, |eq, queued| {
+        db.delete_track_eq_override(&track_id)
+            .map_err(AppError::from)?;
+        eq.set_track_override(None);
+        if let Some(queued) = queued {
+            queued.set_track_override(None);
+        }
+        Ok(())
+    })
 }
 
 /// Per-band parameters for the parametric EQ.

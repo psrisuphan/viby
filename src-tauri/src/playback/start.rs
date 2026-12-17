@@ -1233,6 +1233,8 @@ mod play_tracks_tests {
             current_track: Some(old_track.clone()),
             current_path: Some(old_track.file_path.clone()),
             queued_track: Some(sample_track("old-a")),
+            active_track_eq: None,
+            queued_track_eq: None,
             queued_path: Some(sample_track("old-a").file_path),
             position_secs: 14.0,
             duration_secs: old_track.duration_secs,

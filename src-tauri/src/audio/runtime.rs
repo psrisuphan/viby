@@ -551,11 +551,7 @@ impl AudioRuntime {
             sink.set_volume(state.volume);
         }
 
-        apply_track_eq_for_load(
-            &self.eq_params,
-            &self.global_eq_params,
-            track_eq_override.as_ref(),
-        );
+        self.eq_params = track_eq_for_source(&self.global_eq_params, track_eq_override.as_ref());
 
         debug_log_event("audio_thread", "Creating EqSource and appending to sink");
         let normalized_source = NormalizationSource::new(
@@ -624,11 +620,13 @@ impl AudioRuntime {
         if let Ok(mut state) = self.inner.lock() {
             state.is_playing = play_after_load;
             state.current_track = Some(track.as_ref().clone());
+            state.active_track_eq = Some(self.eq_params.clone());
             state.duration_secs = track.duration_secs;
             state.sink_baseline_secs = current_baseline;
             state.position_secs = seek_after_load.unwrap_or(0.0);
             state.current_path = Some(path.clone());
             state.queued_track = None;
+            state.queued_track_eq = None;
             state.queued_path = None;
             state.sample_rate = source_spec.sample_rate;
             state.channels = source_spec.channels;
@@ -652,10 +650,11 @@ impl AudioRuntime {
         if let Some(next_track) = next_preload_candidate(&self.app_handle) {
             let preload_start = Instant::now();
             let next_path = next_track.file_path.clone();
+            let next_eq = preload_eq(&self.app_handle, &self.global_eq_params, &next_track.id);
             match append_decoded_track(
                 &sink,
                 &next_track,
-                &self.eq_params,
+                &next_eq,
                 &self.normalization_params,
                 &output_summary,
             ) {
@@ -663,6 +662,7 @@ impl AudioRuntime {
                     if let Ok(mut state) = self.inner.lock() {
                         state.queued_path = Some(next_path);
                         state.queued_track = Some(next_track);
+                        state.queued_track_eq = Some(next_eq);
                         state.queued_sample_rate = Some(spec.sample_rate);
                         state.queued_channels = Some(spec.channels);
                         state.queued_bits_per_sample = spec.bits_per_sample;
@@ -753,6 +753,7 @@ impl AudioRuntime {
                             state.channels = spec.channels;
                             state.bits_per_sample = spec.bits_per_sample;
                             state.queued_track = None;
+                            state.queued_track_eq = None;
                             state.queued_path = None;
                             state.queued_sample_rate = None;
                             state.queued_channels = None;
@@ -775,16 +776,18 @@ impl AudioRuntime {
             )
         {
             let next_path = next_track.file_path.clone();
+            let next_eq = preload_eq(&self.app_handle, &self.global_eq_params, &next_track.id);
             if let Ok(PreloadOutcome::Appended(spec)) = append_decoded_track(
                 &active.sink,
                 &next_track,
-                &self.eq_params,
+                &next_eq,
                 &self.normalization_params,
                 active.output.summary(),
             ) && let Ok(mut state) = self.inner.lock()
             {
                 state.queued_path = Some(next_path);
                 state.queued_track = Some(next_track);
+                state.queued_track_eq = Some(next_eq);
                 state.queued_sample_rate = Some(spec.sample_rate);
                 state.queued_channels = Some(spec.channels);
                 state.queued_bits_per_sample = spec.bits_per_sample;
@@ -811,8 +814,10 @@ impl AudioRuntime {
             advance_progress_generation(&mut state);
             state.is_playing = false;
             state.current_track = None;
+            state.active_track_eq = None;
             state.current_path = None;
             state.queued_track = None;
+            state.queued_track_eq = None;
             state.queued_path = None;
             state.position_secs = 0.0;
             state.duration_secs = 0.0;
@@ -887,6 +892,7 @@ impl AudioRuntime {
                                 state.channels = spec.channels;
                                 state.bits_per_sample = spec.bits_per_sample;
                                 state.queued_track = None;
+                                state.queued_track_eq = None;
                                 state.queued_path = None;
                                 state.queued_sample_rate = None;
                                 state.queued_channels = None;
@@ -1031,6 +1037,7 @@ impl AudioRuntime {
                         state.channels = spec.channels;
                         state.bits_per_sample = spec.bits_per_sample;
                         state.queued_track = None;
+                        state.queued_track_eq = None;
                         state.queued_path = None;
                         update_output_state(&mut state, &output_summary);
                     }
@@ -1078,6 +1085,10 @@ impl AudioRuntime {
                     state.current_path = next_path;
                     state.duration_secs = next_track.duration_secs;
                     state.current_track = Some(next_track.clone());
+                    state.active_track_eq = state.queued_track_eq.take();
+                    if let Some(eq) = &state.active_track_eq {
+                        self.eq_params = eq.clone();
+                    }
                     state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
                     state.channels = state.queued_channels.take().unwrap_or(2);
                     state.bits_per_sample = state.queued_bits_per_sample.take();
@@ -1124,6 +1135,7 @@ impl AudioRuntime {
                     state.is_playing = false;
                     state.position_secs = state.duration_secs;
                     state.queued_track = None;
+                    state.queued_track_eq = None;
                     state.queued_path = None;
                     state.queued_sample_rate = None;
                     state.queued_channels = None;
@@ -1152,10 +1164,11 @@ impl AudioRuntime {
             && let Some(next_track) = next_preload_candidate(&self.app_handle)
         {
             let next_path = next_track.file_path.clone();
+            let next_eq = preload_eq(&self.app_handle, &self.global_eq_params, &next_track.id);
             match append_decoded_track(
                 sink,
                 &next_track,
-                &self.eq_params,
+                &next_eq,
                 &self.normalization_params,
                 output.summary(),
             ) {
@@ -1163,6 +1176,7 @@ impl AudioRuntime {
                     if let Ok(mut state) = self.inner.lock() {
                         state.queued_path = Some(next_path);
                         state.queued_track = Some(next_track);
+                        state.queued_track_eq = Some(next_eq);
                         state.queued_sample_rate = Some(spec.sample_rate);
                         state.queued_channels = Some(spec.channels);
                         state.queued_bits_per_sample = spec.bits_per_sample;
@@ -1352,27 +1366,38 @@ impl AudioRuntime {
     }
 }
 
-fn apply_track_eq_for_load(
-    eq_params: &EqParams,
-    global_eq_params: &EqParams,
+fn preload_eq(
+    app_handle: &AppHandle,
+    global_eq_params: &Arc<EqParams>,
+    track_id: &str,
+) -> Arc<EqParams> {
+    let profile = app_handle
+        .try_state::<Database>()
+        .and_then(|db| db.get_track_eq_override(track_id).ok().flatten());
+    track_eq_for_source(global_eq_params, profile.as_ref())
+}
+
+fn track_eq_for_source(
+    global_eq_params: &Arc<EqParams>,
     track_eq_override: Option<&TrackEqOverride>,
-) {
+) -> Arc<EqParams> {
+    let eq_params = Arc::new(EqParams::for_track(global_eq_params.clone()));
     if let Some(override_) = track_eq_override {
         let mut gains = [0.0; BAND_COUNT];
         for (slot, gain) in gains.iter_mut().zip(&override_.gains) {
             *slot = *gain;
         }
-        eq_params.set(override_.enabled, override_.preamp_db, gains);
-    } else {
-        eq_params.apply_snapshot(&global_eq_params.snapshot());
+        eq_params.set_track_override(Some((override_.enabled, override_.preamp_db, gains)));
     }
+    eq_params
 }
 
 #[cfg(test)]
 mod track_eq_load_tests {
-    use super::apply_track_eq_for_load;
+    use super::track_eq_for_source;
     use crate::audio::eq::{BAND_COUNT, EqParams};
     use crate::models::TrackEqOverride;
+    use std::sync::Arc;
 
     fn track_override() -> TrackEqOverride {
         TrackEqOverride {
@@ -1386,12 +1411,9 @@ mod track_eq_load_tests {
 
     #[test]
     fn track_override_is_applied_to_eq_before_source_construction() {
-        let global = EqParams::new();
+        let global = Arc::new(EqParams::new());
         global.set(false, 3.0, [0.5; BAND_COUNT]);
-        let effective = EqParams::new();
-        effective.set(true, 8.0, [-4.0; BAND_COUNT]);
-
-        apply_track_eq_for_load(&effective, &global, Some(&track_override()));
+        let effective = track_eq_for_source(&global, Some(&track_override()));
 
         let snapshot = effective.snapshot();
         assert!(snapshot.enabled);
@@ -1403,12 +1425,9 @@ mod track_eq_load_tests {
 
     #[test]
     fn a_track_without_override_uses_the_latest_global_eq_snapshot() {
-        let global = EqParams::new();
-        let effective = EqParams::new();
-        effective.set(true, 8.0, [-4.0; BAND_COUNT]);
+        let global = Arc::new(EqParams::new());
+        let effective = track_eq_for_source(&global, None);
         global.set(true, 1.5, [2.0; BAND_COUNT]);
-
-        apply_track_eq_for_load(&effective, &global, None);
 
         let snapshot = effective.snapshot();
         assert!(snapshot.enabled);

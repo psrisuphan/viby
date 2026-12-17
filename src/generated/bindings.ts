@@ -106,6 +106,8 @@ export const commands = {
       mime_type: string;
     } | null>("get_track_artwork", { trackId, size }),
   clearArtworkCache: () => __TAURI_INVOKE<null>("clear_artwork_cache"),
+  getArtworkCacheRevision: () =>
+    __TAURI_INVOKE<string>("get_artwork_cache_revision"),
   getRecentlyPlayed: () => __TAURI_INVOKE<Track[]>("get_recently_played"),
   getTopArtistsPlayed: () =>
     __TAURI_INVOKE<TopArtist[]>("get_top_artists_played"),
@@ -216,16 +218,19 @@ export const commands = {
       gains,
     }),
   previewTrackEqOverride: (
+    trackId: string,
     enabled: boolean,
     preampDb: number | null,
     gains: (number | null)[],
   ) =>
     __TAURI_INVOKE<null>("preview_track_eq_override", {
+      trackId,
       enabled,
       preampDb,
       gains,
     }),
-  clearTrackEqOverride: () => __TAURI_INVOKE<void>("clear_track_eq_override"),
+  clearTrackEqOverride: (trackId: string) =>
+    __TAURI_INVOKE<null>("clear_track_eq_override", { trackId }),
   deleteTrackEqOverride: (trackId: string) =>
     __TAURI_INVOKE<null>("delete_track_eq_override", { trackId }),
   /**

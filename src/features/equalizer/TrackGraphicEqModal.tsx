@@ -14,6 +14,7 @@ import type { Track, TrackEqOverride } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { EQ_BAND_COUNT, useSettingsStore } from "../settings/settingsStore";
 import EqGainSlider from "./EqGainSlider";
+import { enqueueTrackEqOperation } from "./trackEqOperations";
 import "./EqualizerTab.css";
 import "./TrackGraphicEqModal.css";
 
@@ -129,27 +130,28 @@ export default function TrackGraphicEqModal({
 
   useEffect(() => {
     if (!enabled) {
-      clearTrackEqOverride().catch((err) =>
-        console.error("Failed to restore global EQ:", err),
+      enqueueTrackEqOperation(() => clearTrackEqOverride(track.id)).catch(
+        (err) => console.error("Failed to restore global EQ:", err),
       );
       return;
     }
 
-    previewTrackEqOverride(enabled, preamp, gains).catch((err) =>
-      console.error("Failed to preview track EQ:", err),
-    );
-  }, [enabled, preamp, gains]);
+    enqueueTrackEqOperation(() =>
+      previewTrackEqOverride(track.id, enabled, preamp, gains),
+    ).catch((err) => console.error("Failed to preview track EQ:", err));
+  }, [track.id, enabled, preamp, gains]);
 
   const restoreAndClose = () => {
     const restore = trackOverride
       ? () =>
           previewTrackEqOverride(
+            track.id,
             trackOverride.enabled,
             trackOverride.preamp_db,
             trackOverride.gains,
           )
-      : () => clearTrackEqOverride();
-    void runActionWithFeedback(restore, {
+      : () => clearTrackEqOverride(track.id);
+    void runActionWithFeedback(() => enqueueTrackEqOperation(restore), {
       failureMessage: "Couldn't restore the previous EQ settings.",
     });
     onClose();
@@ -157,30 +159,31 @@ export default function TrackGraphicEqModal({
 
   const save = () =>
     runActionWithFeedback(
-      async () => {
-        if (!enabled) {
-          if (trackOverride) {
-            await deleteTrackEqOverride(track.id);
-            onDeleted();
+      () =>
+        enqueueTrackEqOperation(async () => {
+          if (!enabled) {
+            if (trackOverride) {
+              await deleteTrackEqOverride(track.id);
+              onDeleted();
+            }
+            onClose();
+            return;
           }
-          onClose();
-          return;
-        }
 
-        const saved = await saveTrackEqOverride(
-          track.id,
-          enabled,
-          preamp,
-          gains,
-        );
-        onSaved(saved);
-        onClose();
-      },
+          const saved = await saveTrackEqOverride(
+            track.id,
+            enabled,
+            preamp,
+            gains,
+          );
+          onSaved(saved);
+          onClose();
+        }),
       { failureMessage: "Couldn't save the track EQ settings." },
     );
 
   const openGlobalEq = () => {
-    onClose();
+    restoreAndClose();
     openSettings("equalizer");
   };
 
