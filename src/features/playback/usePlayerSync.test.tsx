@@ -174,21 +174,26 @@ describe("usePlayerSync queue snapshot races", () => {
     expect(usePlayerStore.getState().volume).toBe(0.8);
   });
 
-  it.each([1, null])("loads the initial tracks without overwriting a newer cursor (%s)", async (currentIndex) => {
-    const queue = deferred<QueuePayload>();
-    ipc.getQueue.mockReturnValue(queue.promise);
-    renderHook(() => usePlayerSync());
-    await waitFor(() => expect(ipc.getQueue).toHaveBeenCalledTimes(1));
+  it.each([1, null])(
+    "loads the initial tracks without overwriting a newer cursor (%s)",
+    async (currentIndex) => {
+      const queue = deferred<QueuePayload>();
+      ipc.getQueue.mockReturnValue(queue.promise);
+      renderHook(() => usePlayerSync());
+      await waitFor(() => expect(ipc.getQueue).toHaveBeenCalledTimes(1));
 
-    const tracks = [playbackTrack("a"), playbackTrack("b")];
-    act(() => emit(ipc.queuePositionListeners, { current_index: currentIndex }));
-    await act(async () => {
-      queue.resolve({ tracks, current_index: 0 });
-      await queue.promise;
-    });
+      const tracks = [playbackTrack("a"), playbackTrack("b")];
+      act(() =>
+        emit(ipc.queuePositionListeners, { current_index: currentIndex }),
+      );
+      await act(async () => {
+        queue.resolve({ tracks, current_index: 0 });
+        await queue.promise;
+      });
 
-    expect(useQueueStore.getState()).toMatchObject({ tracks, currentIndex });
-  });
+      expect(useQueueStore.getState()).toMatchObject({ tracks, currentIndex });
+    },
+  );
 
   it("ignores an older overlapping resume pull after the newer pull applies", async () => {
     const queueResponses: Array<ReturnType<typeof deferred<QueuePayload>>> = [];

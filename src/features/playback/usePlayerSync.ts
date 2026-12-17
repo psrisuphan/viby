@@ -89,7 +89,10 @@ export function usePlayerSync() {
           if (queueSnapshotOrder.canApply(queueRequest)) {
             setQueueState(
               queueSnapshotOrder.hasNewerCursor(queueRequest)
-                ? { ...queue, current_index: useQueueStore.getState().currentIndex }
+                ? {
+                    ...queue,
+                    current_index: useQueueStore.getState().currentIndex,
+                  }
                 : queue,
             );
           }
