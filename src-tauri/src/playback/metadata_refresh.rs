@@ -221,6 +221,15 @@ fn reconcile_playback_tracks_after_commit(
     reconcile_playback_tracks_after_commit_locked(player, queue, replacements)
 }
 
+#[cfg(test)]
+pub(crate) fn reconcile_playback_tracks_after_commit_for_tests(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+) -> Result<(), AppError> {
+    reconcile_playback_tracks_after_commit(player, queue, replacements).map(|_| ())
+}
+
 fn reconcile_committed_playback_tracks_with_publish(
     player: &AudioPlayer,
     queue: &QueueState,
