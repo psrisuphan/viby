@@ -145,42 +145,56 @@ pub(crate) async fn play_track_with_ticket(
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
     run_playback_blocking(move || {
-        if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-            return Ok(());
-        }
-
-        let player = app.state::<AudioPlayer>();
-        let queue = app.state::<QueueState>();
-        let db = app.state::<Database>();
-
-        let prepared = prepare_playback_track(&db, &track_id)?;
-        let path = prepared.track.file_path.clone();
-        let prepared_source = crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
-        let _ = run_latest_transition(ticket, || {
-            let track = resolve_queue_track(&db, &track_id)?;
-            if track.file_path != path {
-                return Err(AppError::Other(
-                    "Track location changed while audio was being prepared; retry playback"
-                        .to_string(),
-                ));
-            }
-            let track_eq_override = track_eq_override_for_play(&db, &track_id);
+        let outcome = (|| -> Result<(), AppError> {
             if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
                 return Ok(());
             }
-            let queue_payload = {
-                let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
-                player
-                    .load_prepared_track(&path, track.clone(), prepared_source, track_eq_override)
-                    .map_err(AppError::Other)?;
-                q.play_now(track.clone());
-                queue_changed_payload(&q)
-            };
-            emit_queue_payload_changed(&app, &queue_payload);
-            record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_track");
+
+            let player = app.state::<AudioPlayer>();
+            let queue = app.state::<QueueState>();
+            let db = app.state::<Database>();
+
+            let prepared = prepare_playback_track(&db, &track_id)?;
+            let path = prepared.track.file_path.clone();
+            let prepared_source =
+                crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
+            let _ = run_latest_transition(ticket, || {
+                let track = resolve_queue_track(&db, &track_id)?;
+                if track.file_path != path {
+                    return Err(AppError::Other(
+                        "Track location changed while audio was being prepared; retry playback"
+                            .to_string(),
+                    ));
+                }
+                let track_eq_override = track_eq_override_for_play(&db, &track_id);
+                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
+                    return Ok(());
+                }
+                let queue_payload = {
+                    let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+                    player
+                        .load_prepared_track(
+                            &path,
+                            track.clone(),
+                            prepared_source,
+                            track_eq_override,
+                            ticket,
+                        )
+                        .map_err(AppError::Other)?;
+                    PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
+                    q.play_now(track.clone());
+                    queue_changed_payload(&q)
+                };
+                emit_queue_payload_changed(&app, &queue_payload);
+                record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_track");
+                Ok(())
+            })?;
             Ok(())
-        })?;
-        Ok(())
+        })();
+        if outcome.is_err() {
+            PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+        }
+        outcome
     })
     .await?
 }
@@ -236,8 +250,11 @@ pub(crate) async fn play_tracks_with_ticket(
                             selected.clone(),
                             prepared_source,
                             track_eq_override,
+                            ticket,
                         )
-                        .map_err(AppError::Other)
+                        .map_err(AppError::Other)?;
+                    PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
+                    Ok(())
                 })?;
                 drop(queue);
 
@@ -254,6 +271,18 @@ pub(crate) async fn play_tracks_with_ticket(
 // Called by the dedicated OpenFilesWorker in app/bootstrap.rs; keep file association and
 // startup-open metadata extraction and decoder probing off the IPC thread.
 pub(crate) fn open_audio_files(
+    app: &AppHandle,
+    paths: Vec<PathBuf>,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    let outcome = open_audio_files_inner(app, paths, ticket);
+    if outcome.is_err() {
+        PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+    }
+    outcome
+}
+
+fn open_audio_files_inner(
     app: &AppHandle,
     paths: Vec<PathBuf>,
     ticket: PlaybackTransitionTicket,
@@ -321,8 +350,15 @@ pub(crate) fn open_audio_files(
                 .lock()
                 .map_err(|error| AppError::Other(error.to_string()))?;
             player
-                .load_prepared_track(&path, first.clone(), prepared_source, track_eq_override)
+                .load_prepared_track(
+                    &path,
+                    first.clone(),
+                    prepared_source,
+                    track_eq_override,
+                    ticket,
+                )
                 .map_err(AppError::Other)?;
+            PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
             queue.clear();
             queue.add_many(tracks.into_iter().map(|(track, _)| track).collect());
             queue_changed_payload(&queue)
@@ -349,7 +385,7 @@ mod play_tracks_tests {
         run_playback_blocking, validate_and_prepare_play_tracks, validate_play_tracks,
         validate_prepare_and_apply_play_tracks,
     };
-    use crate::audio::player::{AudioCommand, AudioPlayer, AudioPlayerInner};
+    use crate::audio::player::{AudioCommand, AudioPlayer, AudioPlayerInner, LoadId};
     use crate::library::database::Database;
     use crate::library::play_history::PlayHistoryWriter;
     use crate::models::{Track, TrackEqOverride};
@@ -450,10 +486,8 @@ mod play_tracks_tests {
         };
 
         if let Some(track) = &selected {
-            if let Err(error) =
-                player.load_track_with_eq_override(&track.file_path, track.clone(), None)
-            {
-                *queue = previous_queue;
+            if let Err(error) = player.load_track(&track.file_path, track.clone()) {
+                queue.restore(previous_queue);
                 return Err(AppError::Other(error));
             }
             if matches!(action, LatestAction::Play(_)) {
@@ -473,7 +507,7 @@ mod play_tracks_tests {
     fn assert_slow_play_is_superseded_by(action: LatestAction, expected_current: &str) {
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let (_db, player, commands, queue, history) = transition_test_state();
-        let slow_ticket = tickets.issue();
+        let slow_ticket = tickets.issue_play();
         let (preparation_started, preparation_started_rx) = mpsc::channel();
         let (finish_preparation, finish_preparation_rx) = mpsc::channel();
         let (slow_result, slow_result_rx) = mpsc::channel();
@@ -503,7 +537,7 @@ mod play_tracks_tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("slow play request should reach its preparation barrier");
 
-        let newer_ticket = tickets.issue();
+        let newer_ticket = tickets.issue_play();
         let latest_result = run_latest_transition_with_tickets(&tickets, newer_ticket, || {
             apply_test_action(action, &player, &queue, &history)
         })
@@ -561,7 +595,7 @@ mod play_tracks_tests {
             .try_iter()
             .map(|command| match command {
                 AudioCommand::LoadTrack(request) => request.track.id.to_string(),
-                AudioCommand::Stop => "stop".to_string(),
+                AudioCommand::Stop(_) => "stop".to_string(),
                 _ => "other".to_string(),
             })
             .collect::<Vec<_>>();
@@ -611,7 +645,7 @@ mod play_tracks_tests {
     fn superseded_batch_request_does_not_commit_after_preparation() {
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let (_db, player, commands, queue, history) = transition_test_state();
-        let batch_ticket = tickets.issue();
+        let batch_ticket = tickets.issue_play();
         let (preparation_started, preparation_started_rx) = mpsc::channel();
         let (finish_preparation, finish_preparation_rx) = mpsc::channel();
         let (batch_result, batch_result_rx) = mpsc::channel();
@@ -642,7 +676,7 @@ mod play_tracks_tests {
         preparation_started_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("batch request should enter preparation");
-        let newer_ticket = tickets.issue();
+        let newer_ticket = tickets.issue_play();
 
         let latest_tickets = Arc::clone(&tickets);
         let latest_player = Arc::clone(&player);
@@ -706,12 +740,22 @@ mod play_tracks_tests {
     }
 
     #[test]
-    fn automatic_transition_snapshot_does_not_supersede_a_user_request() {
+    fn eof_retains_source_ownership_across_queue_edits_but_not_stop() {
         let tickets = PlaybackTransitionTickets::default();
-        let user_request = tickets.issue();
-        let automatic_transition = tickets.current();
-
-        assert_eq!(automatic_transition, user_request);
+        let play = tickets.issue_play();
+        tickets.commit_source(play);
+        let (player, commands) = AudioPlayer::new_for_test();
+        let track = sample_track("source");
+        player
+            .load_track_with_eq_override(&track.file_path, track.clone(), None, play)
+            .unwrap();
+        let AudioCommand::LoadTrack(request) = commands.recv().unwrap() else {
+            panic!("expected load");
+        };
+        assert_eq!(request.ticket, play);
+        let queue_edit = tickets.issue_queue_edit();
+        let automatic_transition = tickets.for_source(request.ticket).unwrap();
+        assert_eq!(automatic_transition, queue_edit);
         assert!(
             run_latest_transition_with_tickets(&tickets, automatic_transition, || Ok(()))
                 .unwrap()
@@ -719,7 +763,7 @@ mod play_tracks_tests {
             "a natural transition should still apply when no newer request exists"
         );
 
-        let later_user_request = tickets.issue();
+        let later_user_request = tickets.issue_stop();
         assert!(
             run_latest_transition_with_tickets(&tickets, automatic_transition, || Ok(()))
                 .unwrap()
@@ -727,6 +771,49 @@ mod play_tracks_tests {
             "a natural transition must yield to a newer explicit request"
         );
         assert!(tickets.is_current(later_user_request));
+        assert_eq!(tickets.for_source(request.ticket), None);
+        tickets.issue_queue_edit();
+        assert_eq!(tickets.for_source(request.ticket), None);
+    }
+
+    #[test]
+    fn failed_explicit_request_preserves_live_source_ownership() {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        let failed = tickets.issue_play();
+
+        let result = run_latest_prepare_and_apply_with_tickets(
+            &tickets,
+            failed,
+            || Err::<(), _>(AppError::Other("missing track".to_string())),
+            |_| -> Result<(), AppError> { unreachable!("failed preparation must not apply") },
+        );
+
+        assert!(result.is_err());
+        assert!(
+            tickets.for_source(playing).is_some(),
+            "a failed explicit request must not strip ownership from the playing source"
+        );
+    }
+
+    #[test]
+    fn cancelled_play_tracks_preserves_live_source_ownership() {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        let cancelled_batch = tickets.issue_play();
+        let queue_edit = tickets.issue_queue_edit();
+
+        let result = run_latest_prepare_and_apply_with_tickets(
+            &tickets,
+            cancelled_batch,
+            || -> Result<(), AppError> { unreachable!("cancelled batch must not prepare") },
+            |_| -> Result<(), AppError> { unreachable!("cancelled batch must not apply") },
+        );
+
+        assert!(result.unwrap().is_none());
+        assert_eq!(tickets.for_source(playing), Some(queue_edit));
     }
 
     #[test]
@@ -734,7 +821,7 @@ mod play_tracks_tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let tickets = Arc::new(PlaybackTransitionTickets::default());
-        let active_ticket = tickets.issue();
+        let active_ticket = tickets.issue_play();
         let (apply_started_tx, apply_started_rx) = mpsc::channel();
         let (release_apply_tx, release_apply_rx) = mpsc::channel();
         let (issue_started_tx, issue_started_rx) = mpsc::channel();
@@ -768,7 +855,7 @@ mod play_tracks_tests {
                 .send(())
                 .expect("test should observe ticket issuance starting");
             new_ticket_tx
-                .send(issue_tickets.issue())
+                .send(issue_tickets.issue_play())
                 .expect("test should observe the newer ticket");
         });
         issue_started_rx
@@ -891,7 +978,7 @@ mod play_tracks_tests {
             }
         };
 
-        let stop_ticket = tickets.issue();
+        let stop_ticket = tickets.issue_stop();
         run_latest_transition_with_tickets(&tickets, stop_ticket, || {
             let mut mutations = mutations.lock().unwrap();
             mutations.queue = "stopped queue";
@@ -932,7 +1019,7 @@ mod play_tracks_tests {
         let (db, player, commands, queue, history) = transition_test_state();
         let ids = vec!["batch-a".to_string(), "batch-b".to_string()];
         let tickets = Arc::new(PlaybackTransitionTickets::default());
-        let batch_ticket = tickets.issue();
+        let batch_ticket = tickets.issue_play();
         let (prepare_started_tx, prepare_started_rx) = mpsc::channel();
         let (finish_prepare_tx, finish_prepare_rx) = mpsc::channel();
         let (batch_committed_tx, batch_committed_rx) = mpsc::channel();
@@ -982,11 +1069,7 @@ mod play_tracks_tests {
                         .map_err(|error| AppError::Other(error.to_string()))?;
                     apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
                         playback_player
-                            .load_track_with_eq_override(
-                                &selected.file_path,
-                                selected.clone(),
-                                None,
-                            )
+                            .load_track(&selected.file_path, selected.clone())
                             .map_err(AppError::Other)
                     })?;
                     drop(queue);
@@ -1005,7 +1088,7 @@ mod play_tracks_tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("play_tracks should enter decoder preparation");
 
-        let next_ticket = tickets.issue();
+        let next_ticket = tickets.issue_play();
         let next_tickets = Arc::clone(&tickets);
         let next_player = Arc::clone(&player);
         let next_queue = Arc::clone(&queue);
@@ -1229,6 +1312,7 @@ mod play_tracks_tests {
         let original_current = queue.current().map(|track| track.id.clone());
         let old_track = sample_track("old-b");
         let mut player_state = AudioPlayerInner {
+            load_id: LoadId::INITIAL,
             is_playing: true,
             current_track: Some(old_track.clone()),
             current_path: Some(old_track.file_path.clone()),
@@ -1563,6 +1647,7 @@ mod playback_start_contention_tests {
                             &prepared.track.file_path,
                             prepared.track.clone(),
                             eq_override,
+                            crate::playback::transition::PlaybackTransitionTicket::INITIAL,
                         )
                         .map_err(crate::error::AppError::Other)?;
                     playback_player.seek(37.0);
@@ -1587,7 +1672,7 @@ mod playback_start_contention_tests {
         });
         let seek_was_sent = commands
             .iter()
-            .any(|command| matches!(command, AudioCommand::Seek(position) if *position == 37.0));
+            .any(|command| matches!(command, AudioCommand::Seek { position_secs, .. } if *position_secs == 37.0));
 
         release_writer_tx.send(()).unwrap();
         scan_writer.join().unwrap();

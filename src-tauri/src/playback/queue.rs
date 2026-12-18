@@ -16,6 +16,9 @@
 // =============================================================================
 
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::models::{RepeatMode, Track};
 
@@ -23,13 +26,82 @@ use crate::models::{RepeatMode, Track};
 // PlaybackQueue — the queue data structure
 // =============================================================================
 
-/// Manages the list of tracks to play, including ordering and navigation.
-///
-/// When shuffle is OFF, tracks play in their natural order (as added).
-/// When shuffle is ON, a separate shuffled index list determines the order,
-/// so the original order is preserved and can be restored.
+/// Typed queue revision captured with a preloaded occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QueueRevision(u64);
+
+/// Validates that a preloaded occurrence still matches the queue identity and
+/// order that produced it. Queue mutations invalidate this signal synchronously
+/// so a queued audio source can stop before producing stale samples.
 #[derive(Clone, Debug)]
-pub struct PlaybackQueue {
+pub(crate) struct PreloadToken {
+    revision: QueueRevision,
+    signal: Arc<AtomicU64>,
+    armed: Arc<AtomicBool>,
+}
+
+impl PreloadToken {
+    pub(crate) fn is_current(&self) -> bool {
+        self.signal.load(Ordering::Acquire) == self.revision.0
+    }
+
+    /// A promoted preload is disarmed so it stays audible after the cursor
+    /// advances and invalidates the old occurrence revision.
+    pub(crate) fn is_allowed(&self) -> bool {
+        !self.armed.load(Ordering::Acquire) || self.is_current()
+    }
+
+    fn disarm(&self) {
+        self.armed.store(false, Ordering::Release);
+    }
+}
+
+impl PartialEq for PreloadToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+    }
+}
+
+impl Eq for PreloadToken {}
+
+#[derive(Clone, Debug)]
+struct QueueOrderRevision {
+    revision: u64,
+    signal: Arc<AtomicU64>,
+}
+
+impl QueueOrderRevision {
+    fn new() -> Self {
+        Self {
+            revision: 0,
+            signal: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.signal.store(self.revision, Ordering::Release);
+    }
+
+    fn publish(&self) {
+        self.signal.store(self.revision, Ordering::Release);
+    }
+
+    fn current(&self) -> QueueRevision {
+        QueueRevision(self.revision)
+    }
+
+    fn token(&self) -> PreloadToken {
+        PreloadToken {
+            revision: self.current(),
+            signal: Arc::clone(&self.signal),
+            armed: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct QueueData {
     /// The actual list of tracks in their "natural" (user-added) order
     tracks: Vec<Track>,
 
@@ -51,16 +123,52 @@ pub struct PlaybackQueue {
     repeat_mode: RepeatMode,
 }
 
+/// Manages the list of tracks to play, including ordering and navigation.
+///
+/// When shuffle is OFF, tracks play in their natural order (as added).
+/// When shuffle is ON, a separate shuffled index list determines the order,
+/// so the original order is preserved and can be restored.
+#[derive(Clone, Debug)]
+pub struct PlaybackQueue {
+    data: QueueData,
+    // Invalidate a decoded occurrence on any edit that can change its identity.
+    order_revision: QueueOrderRevision,
+}
+
+impl Deref for PlaybackQueue {
+    type Target = QueueData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+impl DerefMut for PlaybackQueue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.order_revision.invalidate();
+        &mut self.data
+    }
+}
+
 impl PlaybackQueue {
     /// Create a new empty queue.
     pub fn new() -> Self {
         PlaybackQueue {
-            tracks: Vec::new(),
-            current_index: None,
-            shuffle_indices: Vec::new(),
-            shuffle: false,
-            repeat_mode: RepeatMode::Off,
+            data: QueueData {
+                tracks: Vec::new(),
+                current_index: None,
+                shuffle_indices: Vec::new(),
+                shuffle: false,
+                repeat_mode: RepeatMode::Off,
+            },
+            order_revision: QueueOrderRevision::new(),
         }
+    }
+
+    /// Restore a queue snapshot without losing preload invalidation state.
+    pub(crate) fn restore(&mut self, snapshot: PlaybackQueue) {
+        *self = snapshot;
+        self.order_revision.publish();
     }
 
     // =========================================================================
@@ -367,6 +475,23 @@ impl PlaybackQueue {
         self.tracks.get(actual_idx)
     }
 
+    pub(crate) fn preload_candidate(&self) -> Option<(PreloadToken, &Track)> {
+        Some((self.order_revision.token(), self.peek_next(false)?))
+    }
+
+    /// Check and consume the exact next occurrence while holding the queue lock.
+    /// Track IDs alone cannot distinguish repeated entries or repeat-one.
+    pub(crate) fn commit_preloaded_next(&mut self, token: PreloadToken) -> Option<&Track> {
+        if token.revision != self.order_revision.current()
+            || !token.is_current()
+            || self.peek_next(false).is_none()
+        {
+            return None;
+        }
+        token.disarm();
+        self.next(false)
+    }
+
     /// Move to the previous track and return it.
     /// If `user_initiated` is true, we bypass RepeatMode::One and skip to the previous track.
     pub fn previous(&mut self, user_initiated: bool) -> Option<&Track> {
@@ -505,13 +630,20 @@ impl PlaybackQueue {
         }
 
         let mut changed = false;
-        for current in &mut self.tracks {
+        let mut preload_identity_changed = false;
+        // Metadata refreshes update visible fields without treating them as a
+        // queue-order edit. Only a new file identity invalidates a preload.
+        for current in &mut self.data.tracks {
             if let Some(&updated) = updates_by_id.get(current.id.as_str())
                 && !same_track_metadata(current, updated)
             {
+                preload_identity_changed |= !same_preload_identity(current, updated);
                 *current = updated.clone();
                 changed = true;
             }
+        }
+        if preload_identity_changed {
+            self.order_revision.invalidate();
         }
         changed
     }
@@ -661,6 +793,13 @@ fn shuffle_indices(indices: &mut [usize]) {
     }
 }
 
+fn same_preload_identity(left: &Track, right: &Track) -> bool {
+    left.id == right.id
+        && left.file_path == right.file_path
+        && left.file_size == right.file_size
+        && left.file_modified_unix == right.file_modified_unix
+}
+
 fn same_track_metadata(left: &Track, right: &Track) -> bool {
     left.title == right.title
         && left.artist == right.artist
@@ -763,6 +902,39 @@ mod tests {
             Some("replaygain")
         );
         assert_eq!(current_metadata.file_modified_unix, Some(1_700_000_000));
+    }
+
+    #[test]
+    fn metadata_only_refresh_preserves_preloaded_occurrence_revision() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![make_track("A", "A"), make_track("B", "B")]);
+        let (token, _) = q.preload_candidate().unwrap();
+
+        let mut updated = make_track("B", "Edited B");
+        updated.artist = "Edited Artist".to_string();
+        updated.replaygain_track_gain = Some(-4.5);
+        assert!(q.refresh_track_metadata(&[updated]));
+
+        assert!(token.is_current());
+        assert_eq!(
+            q.commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+    }
+
+    #[test]
+    fn file_identity_refresh_invalidates_preloaded_occurrence_revision() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![make_track("A", "A"), make_track("B", "B")]);
+        let (token, _) = q.preload_candidate().unwrap();
+
+        let mut updated = make_track("B", "B");
+        updated.file_path = "/music/B-moved.flac".to_string();
+        assert!(q.refresh_track_metadata(&[updated]));
+
+        assert!(!token.is_current());
+        assert!(q.commit_preloaded_next(token).is_none());
     }
 
     #[test]
@@ -873,6 +1045,38 @@ mod tests {
         q.repeat_mode = RepeatMode::Off;
         let next = q.next(false);
         assert!(next.is_none());
+    }
+
+    #[test]
+    fn preload_cannot_commit_another_occurrence_of_the_same_track() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![
+            make_track("A", "A"),
+            make_track("B", "B"),
+            make_track("B", "B"),
+        ]);
+        let (old, candidate) = q.preload_candidate().unwrap();
+        assert_eq!(candidate.id, "B");
+        q.remove(1);
+        assert_eq!(q.peek_next(false).unwrap().id, "B");
+        assert!(q.commit_preloaded_next(old).is_none());
+        assert_eq!(q.get_current_index(), Some(0));
+
+        let (new, _) = q.preload_candidate().unwrap();
+        assert_eq!(q.commit_preloaded_next(new).unwrap().id, "B");
+        assert_eq!(q.get_current_index(), Some(1));
+    }
+
+    #[test]
+    fn changing_repeat_mode_rejects_the_same_id_at_a_different_cursor() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![make_track("A", "A"), make_track("A", "A")]);
+        let (old, _) = q.preload_candidate().unwrap();
+        q.set_repeat_mode(RepeatMode::One);
+        assert!(q.commit_preloaded_next(old).is_none());
+        let (new, _) = q.preload_candidate().unwrap();
+        assert_eq!(q.commit_preloaded_next(new).unwrap().id, "A");
+        assert_eq!(q.get_current_index(), Some(0));
     }
 
     #[test]

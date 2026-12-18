@@ -12,23 +12,26 @@ use crate::audio::eq::{BAND_COUNT, EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::AudioOutput;
 use crate::audio::session::{
-    AudioSession, DecodedTrackSpec, PreloadOutcome, TRACK_START_FADE, append_decoded_track,
-    normalized_seek_position, open_session_at, reopen_sink_at, stop_audio_session,
+    AudioSession, DecodedTrackSpec, PreloadOutcome, SessionRestoreSpec, TRACK_START_FADE,
+    append_decoded_track, normalized_seek_position, open_session_at, stop_audio_session,
 };
 use crate::integrations::media::queue_metadata;
 use crate::library::database::Database;
 use crate::models::{PlaybackProgressPayload, TrackEqOverride};
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
-use crate::playback::queue::QueueState;
+use crate::playback::queue::{PreloadToken, QueueState};
+use crate::playback::transition::{
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, lock_playback_transition,
+};
 
 use super::player::{
-    AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
-    advance_progress_generation, advance_progress_sequence, apply_failed_load,
-    apply_volume_transition, audio_command_timeout, audio_output_should_release, debug_log_event,
-    emit_playback_state, media_progress_due, next_preload_candidate, playback_debug_enabled,
-    playback_progress_due, playback_signature, playback_state_from_inner, publish_command_state,
-    record_play, restore_volume_state, update_output_state,
+    AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, LoadTrackRequest, PlaybackSignature,
+    TrackedMutex, advance_progress_generation, advance_progress_sequence, apply_volume_transition,
+    audio_command_timeout, audio_output_should_release, clear_playback_if_owned, debug_log_event,
+    emit_playback_state, media_progress_due, playback_debug_enabled, playback_progress_due,
+    playback_signature, playback_state_from_inner, publish_command_state, record_play,
+    restore_volume_state, update_output_state,
 };
 
 mod load_queue;
@@ -134,6 +137,10 @@ struct AudioRuntime {
     preferences: PlaybackPreferencesStore,
     session: Option<AudioSession>,
     release_after_track_end: bool,
+    // The loaded source owns automatic transitions; never borrow an ingress ticket.
+    source_ticket: Option<PlaybackTransitionTicket>,
+    source_load_id: Option<LoadId>,
+    preload_token: Option<PreloadToken>,
     paused_since: Option<Instant>,
     last_emit_sig: Option<PlaybackSignature>,
     last_progress_emit: Instant,
@@ -166,6 +173,9 @@ pub(crate) fn run_audio_thread(
         preferences,
         session: None,
         release_after_track_end: false,
+        source_ticket: None,
+        source_load_id: None,
+        preload_token: None,
         paused_since: None,
         last_emit_sig: None,
         last_progress_emit: Instant::now(),
@@ -179,12 +189,15 @@ pub(crate) fn run_audio_thread(
     .run();
 }
 
-enum StopContext {
-    Standalone,
-    DuringLoad,
-}
-
 impl AudioRuntime {
+    fn owns_state(&self, state: &AudioPlayerInner) -> bool {
+        state.is_owned_by(self.source_load_id)
+    }
+
+    fn owns_load(&self, load_id: LoadId) -> bool {
+        self.source_load_id == Some(load_id)
+    }
+
     fn run(&mut self) {
         loop {
             self.flush_pending_state();
@@ -238,6 +251,7 @@ impl AudioRuntime {
     fn release_output(&mut self) {
         if self.session.take().is_some()
             && let Ok(mut state) = self.inner.lock()
+            && self.owns_state(&state)
         {
             state.output_sample_rate = None;
             state.output_channels = None;
@@ -258,10 +272,11 @@ impl AudioRuntime {
                 .session
                 .as_ref()
                 .map(|active| active.sink.get_pos().as_secs_f64());
+            let source_load_id = self.source_load_id;
             let pending = self.inner.lock().ok().map(|mut state| {
                 refresh_state_progress_for_publication(
                     state.is_playing,
-                    sink_position,
+                    sink_position.filter(|_| state.is_owned_by(source_load_id)),
                     &mut self.last_progress_event,
                     state_emit_now,
                     |sink_position| {
@@ -294,7 +309,7 @@ impl AudioRuntime {
         ) && let Some(active) = self.session.as_ref()
         {
             let progress = self.inner.lock().ok().and_then(|mut state| {
-                if !state.is_playing {
+                if !state.is_playing || !self.owns_state(&state) {
                     return None;
                 }
                 update_position_from_sink(&mut state, active.sink.get_pos().as_secs_f64(), now);
@@ -323,8 +338,11 @@ impl AudioRuntime {
             AudioCommand::LoadTrack(request) => return self.handle_load(request),
             AudioCommand::Pause => self.handle_pause(),
             AudioCommand::Resume => self.handle_resume(),
-            AudioCommand::Stop => self.handle_stop(StopContext::Standalone),
-            AudioCommand::Seek(position_secs) => self.handle_seek(position_secs),
+            AudioCommand::Stop(id) => self.end_session(id),
+            AudioCommand::Seek {
+                load_id,
+                position_secs,
+            } => self.handle_seek(load_id, position_secs),
             command @ (AudioCommand::SetVolume(_) | AudioCommand::ToggleMute) => {
                 if let Ok(mut state) = self.inner.lock()
                     && let Some(volume) =
@@ -410,19 +428,24 @@ impl AudioRuntime {
             skipped_loads,
         } = match intent {
             Ok(intent) => intent,
-            Err(LoadInterrupted::Stop) => {
-                self.handle_stop(StopContext::DuringLoad);
+            Err(LoadInterrupted::Stop(id)) => {
+                self.end_session(id);
                 return ControlFlow::Continue(());
             }
             Err(LoadInterrupted::Shutdown(done)) => return self.shutdown(done),
             Err(LoadInterrupted::Disconnected) => return ControlFlow::Break(()),
         };
         let LoadTrackRequest {
+            load_id,
+            ticket,
             path,
             track,
             mut prepared_source,
             track_eq_override,
         } = request;
+        if !self.inner.lock().is_ok_and(|state| state.is_load(load_id)) {
+            return ControlFlow::Continue(());
+        }
         if skipped_loads > 0 && playback_debug_enabled() {
             debug_log_event(
                 "audio_thread",
@@ -442,12 +465,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to open audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to open audio source.");
-                    stop_audio_session(&mut self.session);
-                    self.paused_since = None;
-                    let failed_state = self.inner.lock().ok().map(|mut state| {
-                        apply_failed_load(&mut state);
-                    });
-                    self.pending_state_emit |= failed_state.is_some();
+                    self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
             };
@@ -461,12 +479,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to decode audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to decode audio source.");
-                    stop_audio_session(&mut self.session);
-                    self.paused_since = None;
-                    let failed_state = self.inner.lock().ok().map(|mut state| {
-                        apply_failed_load(&mut state);
-                    });
-                    self.pending_state_emit |= failed_state.is_some();
+                    self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
             }
@@ -504,6 +517,7 @@ impl AudioRuntime {
                     }
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to open audio output.");
+                        self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
                 }
@@ -538,6 +552,7 @@ impl AudioRuntime {
             Err(_error) => {
                 debug_log_event("audio_thread", "Failed to create audio sink.");
                 eprintln!("[AudioPlayer][ERROR] Failed to create audio sink.");
+                self.end_session(load_id);
                 return ControlFlow::Continue(());
             }
         };
@@ -570,7 +585,7 @@ impl AudioRuntime {
 
         let mut seek_used_fallback = false;
         if let Some(position_secs) = seek_after_load {
-            let duration = Duration::from_secs_f64(position_secs.max(0.0));
+            let duration = Duration::from_secs_f64(position_secs);
             debug_log_event(
                 "audio_thread",
                 &format!("Performing initial seek to {}s", position_secs),
@@ -578,16 +593,19 @@ impl AudioRuntime {
             if let Err(_error) = sink.try_seek(duration) {
                 debug_log_event("audio_thread", "Initial seek failed; attempting fallback.");
                 eprintln!("[AudioPlayer][WARN] Initial seek failed after load; using fallback");
-                match open_session_at(
-                    &path,
+                let fallback_request = SessionRestoreSpec {
+                    path: path.clone(),
                     position_secs,
-                    pending_volume.as_ref().copied().unwrap_or_else(|| {
+                    volume: pending_volume.as_ref().copied().unwrap_or_else(|| {
                         self.inner.lock().map(|state| state.volume).unwrap_or(1.0)
                     }),
+                    gain_db: track.replaygain_track_gain,
+                    peak: track.replaygain_track_peak,
+                };
+                match open_session_at(
+                    &fallback_request,
                     &self.eq_params,
                     &self.normalization_params,
-                    track.replaygain_track_gain,
-                    track.replaygain_track_peak,
                 ) {
                     Ok((new_session, _, reopened_summary, used_fallback)) => {
                         sink.stop();
@@ -603,14 +621,6 @@ impl AudioRuntime {
                 }
             }
         }
-        if play_after_load {
-            debug_log_event("audio_thread", "Playing sink");
-            sink.play();
-        } else {
-            debug_log_event("audio_thread", "Pausing sink");
-            sink.pause();
-        }
-
         // Capture the cumulative sink position for a normally queued track.
         // A seeked source reports an absolute track position, so its baseline
         // must stay at zero.
@@ -620,16 +630,23 @@ impl AudioRuntime {
             sink.get_pos().as_secs_f64()
         };
 
-        // Update shared state
-        if let Ok(mut state) = self.inner.lock() {
+        {
+            let Ok(mut state) = self.inner.lock() else {
+                return ControlFlow::Break(());
+            };
+            if !state.is_load(load_id) {
+                return ControlFlow::Continue(());
+            }
+            if play_after_load {
+                sink.play();
+            }
             state.is_playing = play_after_load;
             state.current_track = Some(track.as_ref().clone());
             state.duration_secs = track.duration_secs;
             state.sink_baseline_secs = current_baseline;
             state.position_secs = seek_after_load.unwrap_or(0.0);
             state.current_path = Some(path.clone());
-            state.queued_track = None;
-            state.queued_path = None;
+            state.clear_queued();
             state.sample_rate = source_spec.sample_rate;
             state.channels = source_spec.channels;
             state.bits_per_sample = source_spec.bits_per_sample;
@@ -649,49 +666,10 @@ impl AudioRuntime {
             );
         }
 
-        if let Some(next_track) = next_preload_candidate(&self.app_handle) {
-            let preload_start = Instant::now();
-            let next_path = next_track.file_path.clone();
-            match append_decoded_track(
-                &sink,
-                &next_track,
-                &self.eq_params,
-                &self.normalization_params,
-                &output_summary,
-            ) {
-                Ok(PreloadOutcome::Appended(spec)) => {
-                    if let Ok(mut state) = self.inner.lock() {
-                        state.queued_path = Some(next_path);
-                        state.queued_track = Some(next_track);
-                        state.queued_sample_rate = Some(spec.sample_rate);
-                        state.queued_channels = Some(spec.channels);
-                        state.queued_bits_per_sample = spec.bits_per_sample;
-                    }
-                    if playback_debug_enabled() {
-                        debug_log_event(
-                            "audio_thread",
-                            &format!("Preloaded next track in {:?}.", preload_start.elapsed()),
-                        );
-                    }
-                }
-                Ok(PreloadOutcome::Skipped { spec, reason }) => {
-                    debug_log_event(
-                        "audio_thread",
-                        &format!(
-                            "Preload skipped: {reason}; next specs={} Hz/{} ch/{:?}",
-                            spec.sample_rate, spec.channels, spec.bits_per_sample
-                        ),
-                    );
-                    if playback_debug_enabled() {
-                        debug_log_event("audio_thread", "Preload skipped.");
-                    }
-                }
-                Err(_) => {
-                    eprintln!("[AudioPlayer][ERROR] Failed to preload next track.");
-                }
-            }
-        }
         self.session = Some(AudioSession { output, sink });
+        self.source_ticket = Some(ticket);
+        self.source_load_id = Some(load_id);
+        self.preload_next();
         self.paused_since = (!play_after_load).then(Instant::now);
         self.pending_state_emit = true;
         ControlFlow::Continue(())
@@ -703,7 +681,9 @@ impl AudioRuntime {
             self.paused_since = Some(Instant::now());
             active.sink.get_pos().as_secs_f64()
         });
-        let command_update = if let Ok(mut state) = self.inner.lock() {
+        let command_update = if let Ok(mut state) = self.inner.lock()
+            && self.owns_state(&state)
+        {
             state.is_playing = false;
             if let Some(sink_position) = paused_sink_position {
                 state.position_secs =
@@ -719,31 +699,37 @@ impl AudioRuntime {
     }
 
     fn handle_resume(&mut self) {
+        let Some(load_id) = self.source_load_id else {
+            return;
+        };
         self.paused_since = None;
         let mut restored_session = false;
         if self.session.is_none() {
             let resume_request = self.inner.lock().ok().and_then(|state| {
+                if !self.owns_load(load_id) {
+                    return None;
+                }
                 let track = state.current_track.as_ref()?;
-                Some((
-                    state.current_path.clone()?,
-                    state.position_secs,
-                    state.volume,
-                    track.replaygain_track_gain,
-                    track.replaygain_track_peak,
-                ))
+                Some(SessionRestoreSpec {
+                    path: state.current_path.clone()?,
+                    position_secs: state.position_secs,
+                    volume: state.volume,
+                    gain_db: track.replaygain_track_gain,
+                    peak: track.replaygain_track_peak,
+                })
             });
-            if let Some((path, position, volume, gain, peak)) = resume_request {
-                match open_session_at(
-                    &path,
-                    position,
-                    volume,
-                    &self.eq_params,
-                    &self.normalization_params,
-                    gain,
-                    peak,
-                ) {
+            if let Some(resume_request) = resume_request {
+                let position = resume_request.position_secs;
+                match open_session_at(&resume_request, &self.eq_params, &self.normalization_params)
+                {
                     Ok((new_session, spec, output_summary, used_fallback)) => {
-                        if let Ok(mut state) = self.inner.lock() {
+                        {
+                            let Ok(mut state) = self.inner.lock() else {
+                                return;
+                            };
+                            if !self.owns_state(&state) {
+                                return;
+                            }
                             state.position_secs = position;
                             state.sink_baseline_secs = 0.0;
                             state.seek_position_offset = if used_fallback { position } else { 0.0 };
@@ -752,11 +738,7 @@ impl AudioRuntime {
                             state.sample_rate = spec.sample_rate;
                             state.channels = spec.channels;
                             state.bits_per_sample = spec.bits_per_sample;
-                            state.queued_track = None;
-                            state.queued_path = None;
-                            state.queued_sample_rate = None;
-                            state.queued_channels = None;
-                            state.queued_bits_per_sample = None;
+                            state.clear_queued();
                             update_output_state(&mut state, &output_summary);
                         }
                         self.session = Some(new_session);
@@ -764,169 +746,117 @@ impl AudioRuntime {
                     }
                     Err(_) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to restore playback session.");
+                        self.end_session(load_id);
+                        return;
                     }
                 }
             }
         }
-        if restored_session
-            && let (Some(active), Some(next_track)) = (
-                self.session.as_ref(),
-                next_preload_candidate(&self.app_handle),
-            )
+        if restored_session {
+            self.preload_next();
+        }
+        let source_load_id = self.source_load_id;
+        if let Some(active) = self.session.as_mut()
+            && let Ok(mut state) = self.inner.lock()
+            && state.is_owned_by(source_load_id)
         {
-            let next_path = next_track.file_path.clone();
-            if let Ok(PreloadOutcome::Appended(spec)) = append_decoded_track(
-                &active.sink,
-                &next_track,
-                &self.eq_params,
-                &self.normalization_params,
-                active.output.summary(),
-            ) && let Ok(mut state) = self.inner.lock()
-            {
-                state.queued_path = Some(next_path);
-                state.queued_track = Some(next_track);
-                state.queued_sample_rate = Some(spec.sample_rate);
-                state.queued_channels = Some(spec.channels);
-                state.queued_bits_per_sample = spec.bits_per_sample;
-            }
-        }
-        if let Some(active) = self.session.as_mut() {
             active.sink.play();
-            if let Ok(mut state) = self.inner.lock() {
-                state.is_playing = true;
-            }
+            state.is_playing = true;
             self.pending_state_emit = true;
         }
     }
 
-    fn handle_stop(&mut self, context: StopContext) {
-        if matches!(context, StopContext::Standalone) {
-            self.paused_since = None;
+    fn end_session(&mut self, load_id: LoadId) {
+        if let Some(active) = self.session.take() {
+            active.sink.stop();
         }
-        if let Some(active) = self.session.as_mut() {
-            active.sink.pause();
-            active.sink.clear();
-        }
+        self.source_ticket = None;
+        self.source_load_id = None;
+        self.preload_token = None;
+        self.release_after_track_end = false;
+        self.paused_since = None;
+        self.last_sink_pos = 0.0;
+        self.stalled_since = None;
+        self.last_recovery_attempt = None;
         if let Ok(mut state) = self.inner.lock() {
-            advance_progress_generation(&mut state);
-            state.is_playing = false;
-            state.current_track = None;
-            state.current_path = None;
-            state.queued_track = None;
-            state.queued_path = None;
-            state.position_secs = 0.0;
-            state.duration_secs = 0.0;
-            state.sample_rate = 48_000;
-            state.channels = 2;
-            state.bits_per_sample = None;
-            state.seek_position_offset = 0.0;
-            state.seek_guard_until = None;
-            if matches!(context, StopContext::Standalone) {
-                state.sink_baseline_secs = 0.0;
-            }
-            self.pending_state_emit = true;
-        } else if matches!(context, StopContext::DuringLoad) {
-            self.pending_state_emit = true;
+            self.pending_state_emit |= clear_playback_if_owned(&mut state, load_id);
         }
     }
 
-    fn handle_seek(&mut self, position_secs: f64) {
-        let Some((duration_secs, was_playing, fallback_request)) =
-            self.inner.lock().ok().map(|state| {
-                (
-                    state.duration_secs,
+    fn handle_seek(&mut self, load_id: LoadId, position_secs: f64) {
+        let Some((position, was_playing, restore_request)) =
+            self.inner.lock().ok().and_then(|state| {
+                if !state.is_load(load_id) || !self.owns_state(&state) {
+                    return None;
+                }
+                let track = state.current_track.as_ref()?;
+                let position = normalized_seek_position(position_secs, state.duration_secs)?;
+                Some((
+                    position,
                     state.is_playing,
-                    state.current_path.clone().map(|path| {
-                        let track = state.current_track.as_ref();
-                        (
-                            path,
-                            state.volume,
-                            track.and_then(|track| track.replaygain_track_gain),
-                            track.and_then(|track| track.replaygain_track_peak),
-                        )
-                    }),
-                )
+                    SessionRestoreSpec {
+                        path: state.current_path.clone()?,
+                        position_secs: position,
+                        volume: state.volume,
+                        gain_db: track.replaygain_track_gain,
+                        peak: track.replaygain_track_peak,
+                    },
+                ))
             })
         else {
             return;
         };
 
-        let Some(position_secs) = normalized_seek_position(position_secs, duration_secs) else {
-            return;
+        let reopened = if let Some(active) = self.session.as_ref()
+            && active
+                .sink
+                .try_seek(Duration::from_secs_f64(position))
+                .is_err()
+        {
+            eprintln!("[AudioPlayer][WARN] Fast seek failed; using fallback.");
+            match open_session_at(
+                &restore_request,
+                &self.eq_params,
+                &self.normalization_params,
+            ) {
+                Ok(session) => Some(session),
+                Err(_) => {
+                    // The existing sink is still owned and has not been replaced.
+                    eprintln!("[AudioPlayer][ERROR] Fallback seek failed.");
+                    return;
+                }
+            }
+        } else {
+            None
         };
 
-        let had_session = self.session.is_some();
-        let mut seek_applied = false;
-        if let Some(active) = self.session.as_mut() {
-            if let Err(_error) = active.sink.try_seek(Duration::from_secs_f64(position_secs)) {
-                eprintln!("[AudioPlayer][WARN] Fast seek failed; using fallback.");
-                if let Some((path, volume, gain_db, peak)) = fallback_request {
-                    match reopen_sink_at(
-                        &mut active.output,
-                        &mut active.sink,
-                        &path,
-                        position_secs,
-                        volume,
-                        &self.eq_params,
-                        &self.normalization_params,
-                        gain_db,
-                        peak,
-                    ) {
-                        Ok((spec, output_summary, used_fallback)) => {
-                            if !was_playing {
-                                active.sink.pause();
-                            }
-                            if let Ok(mut state) = self.inner.lock() {
-                                state.position_secs = position_secs;
-                                state.sink_baseline_secs = 0.0;
-                                state.seek_position_offset =
-                                    if used_fallback { position_secs } else { 0.0 };
-                                state.seek_guard_until = (was_playing && !used_fallback)
-                                    .then(|| Instant::now() + Duration::from_millis(50));
-                                state.sample_rate = spec.sample_rate;
-                                state.channels = spec.channels;
-                                state.bits_per_sample = spec.bits_per_sample;
-                                state.queued_track = None;
-                                state.queued_path = None;
-                                state.queued_sample_rate = None;
-                                state.queued_channels = None;
-                                state.queued_bits_per_sample = None;
-                                update_output_state(&mut state, &output_summary);
-                            }
-                            seek_applied = true;
-                        }
-                        Err(_) => {
-                            eprintln!("[AudioPlayer][ERROR] Fallback seek failed.");
-                        }
-                    }
-                }
-            } else {
-                if let Ok(mut state) = self.inner.lock() {
-                    state.position_secs = position_secs;
-                    state.seek_position_offset = 0.0;
-                    state.seek_guard_until =
-                        was_playing.then(|| Instant::now() + Duration::from_millis(50));
-                }
-                seek_applied = true;
-            }
-        }
-
-        // When the output was released during a long pause, keep the new
-        // position in shared state. Resume will reopen the decoder there.
-        if !had_session
-            && let Ok(mut state) = self.inner.lock()
-            && state.current_track.is_some()
+        if let Ok(mut state) = self.inner.lock()
+            && self.owns_state(&state)
+            && state.is_load(load_id)
         {
-            state.position_secs = position_secs;
-            state.seek_position_offset = 0.0;
-            state.seek_guard_until = None;
-            seek_applied = true;
-        }
-
-        if seek_applied {
-            if let Ok(mut state) = self.inner.lock() {
-                advance_progress_generation(&mut state);
+            let mut used_fallback = false;
+            if let Some((session, spec, output_summary, skipped)) = reopened {
+                used_fallback = skipped;
+                if let Some(previous) = self.session.replace(session) {
+                    previous.sink.stop();
+                }
+                if was_playing && let Some(active) = self.session.as_ref() {
+                    active.sink.play();
+                }
+                state.sample_rate = spec.sample_rate;
+                state.channels = spec.channels;
+                state.bits_per_sample = spec.bits_per_sample;
+                state.clear_queued();
+                update_output_state(&mut state, &output_summary);
+                self.preload_token = None;
             }
+
+            state.position_secs = position;
+            state.sink_baseline_secs = 0.0;
+            state.seek_position_offset = if used_fallback { position } else { 0.0 };
+            state.seek_guard_until =
+                (was_playing && !used_fallback).then(|| Instant::now() + Duration::from_millis(50));
+            advance_progress_generation(&mut state);
             self.pending_state_emit = true;
         }
     }
@@ -960,7 +890,10 @@ impl AudioRuntime {
     }
 
     fn recover_stalled_output(&mut self, sink_pos: f64) {
-        let Some(AudioSession { output, sink }) = self.session.as_mut() else {
+        let Some(load_id) = self.source_load_id else {
+            return;
+        };
+        let Some(AudioSession { sink, .. }) = self.session.as_ref() else {
             return;
         };
 
@@ -968,7 +901,8 @@ impl AudioRuntime {
         let now = Instant::now();
 
         if let Ok(state) = self.inner.lock() {
-            let stuck = state.is_playing
+            let stuck = self.owns_state(&state)
+                && state.is_playing
                 && state.current_path.is_some()
                 && !sink.empty()
                 && sink_pos + 0.001 >= self.last_sink_pos
@@ -982,15 +916,14 @@ impl AudioRuntime {
                     .is_none_or(|attempt| now.duration_since(attempt) >= Duration::from_secs(5));
                 if retry_due && now.duration_since(*since) >= Duration::from_secs(2) {
                     recovery_request = state.current_path.as_ref().map(|path| {
-                        let gain = state
-                            .current_track
-                            .as_ref()
-                            .and_then(|track| track.replaygain_track_gain);
-                        let peak = state
-                            .current_track
-                            .as_ref()
-                            .and_then(|track| track.replaygain_track_peak);
-                        (path.clone(), state.position_secs, state.volume, gain, peak)
+                        let track = state.current_track.as_ref();
+                        SessionRestoreSpec {
+                            path: path.clone(),
+                            position_secs: state.position_secs,
+                            volume: state.volume,
+                            gain_db: track.and_then(|track| track.replaygain_track_gain),
+                            peak: track.and_then(|track| track.replaygain_track_peak),
+                        }
                     });
                     self.last_recovery_attempt = Some(now);
                 }
@@ -1000,26 +933,29 @@ impl AudioRuntime {
             }
         }
 
-        if let Some((path, position_secs, volume, gain_db, peak)) = recovery_request {
+        if let Some(recovery_request) = recovery_request {
+            let position_secs = recovery_request.position_secs;
             // ponytail: watchdog-based recovery; replace with cpal device events if rodio exposes them here.
-            match reopen_sink_at(
-                output,
-                sink,
-                &path,
-                position_secs,
-                volume,
+            match open_session_at(
+                &recovery_request,
                 &self.eq_params,
                 &self.normalization_params,
-                gain_db,
-                peak,
             ) {
-                Ok((spec, output_summary, used_fallback)) => {
+                Ok((session, spec, output_summary, used_fallback)) => {
                     if playback_debug_enabled() {
                         debug_log_event("audio_thread", "Recovered stalled audio output.");
                     }
                     self.last_sink_pos = if used_fallback { 0.0 } else { position_secs };
                     self.stalled_since = None;
-                    if let Ok(mut state) = self.inner.lock() {
+                    if let Ok(mut state) = self.inner.lock()
+                        && self.owns_state(&state)
+                    {
+                        if let Some(previous) = self.session.replace(session) {
+                            previous.sink.stop();
+                        }
+                        if let Some(active) = self.session.as_ref() {
+                            active.sink.play();
+                        }
                         state.is_playing = true;
                         state.position_secs = position_secs;
                         state.sink_baseline_secs = 0.0;
@@ -1030,162 +966,129 @@ impl AudioRuntime {
                         state.sample_rate = spec.sample_rate;
                         state.channels = spec.channels;
                         state.bits_per_sample = spec.bits_per_sample;
-                        state.queued_track = None;
-                        state.queued_path = None;
+                        state.clear_queued();
                         update_output_state(&mut state, &output_summary);
                     }
                 }
                 Err(_) => {
                     eprintln!("[AudioPlayer][ERROR] Failed to recover stalled audio output.");
+                    self.end_session(load_id);
                 }
             }
+        }
+    }
+
+    fn preload_next(&mut self) {
+        self.preload_token = None;
+        let Some(active) = self.session.as_ref() else {
+            return;
+        };
+        let Some(queue) = self.app_handle.try_state::<QueueState>() else {
+            return;
+        };
+        let Some((token, next_track, generation)) = queue.0.lock().ok().and_then(|q| {
+            let (token, candidate) = q.preload_candidate()?;
+            let state = self.inner.lock().ok()?;
+            if !self.owns_state(&state) {
+                return None;
+            }
+            let current = state.current_track.as_ref()?;
+            let cursor = q.current()?;
+            (cursor.id == current.id && cursor.file_path == current.file_path)
+                .then(|| (token, candidate.clone(), state.progress_generation))
+        }) else {
+            return;
+        };
+        match append_decoded_track(
+            &active.sink,
+            &next_track,
+            &self.eq_params,
+            &self.normalization_params,
+            active.output.summary(),
+            token.clone(),
+        ) {
+            Ok(PreloadOutcome::Appended(spec)) => {
+                if let Ok(mut state) = self.inner.lock()
+                    && state.progress_generation == generation
+                    && token.is_current()
+                {
+                    state.queued_path = Some(next_track.file_path.clone());
+                    state.queued_track = Some(next_track);
+                    state.queued_sample_rate = Some(spec.sample_rate);
+                    state.queued_channels = Some(spec.channels);
+                    state.queued_bits_per_sample = spec.bits_per_sample;
+                    self.preload_token = Some(token);
+                }
+            }
+            Ok(PreloadOutcome::Skipped { spec, reason }) => debug_log_event(
+                "audio_thread",
+                &format!("Preload skipped: {reason}; next spec={spec:?}"),
+            ),
+            Err(_) => eprintln!("[AudioPlayer][ERROR] Failed to preload next track."),
         }
     }
 
     fn promote_and_preload(&mut self, sink_pos: f64) -> bool {
-        let Some(AudioSession { output, sink }) = self.session.as_mut() else {
+        let Some(token) = self.preload_token.clone() else {
             return false;
         };
-        let mut should_preload_after_promotion = false;
-        let mut promoted_track_id: Option<String> = None;
-        let queued_track_at_handoff = if sink.len() == 1 {
-            self.inner
-                .lock()
-                .ok()
-                .and_then(|state| state.is_playing.then(|| state.queued_track.clone()))
-                .flatten()
-        } else {
-            None
+        if !token.is_current() {
+            // The appended gate is already silent; discard its metadata without
+            // stopping the still-playing current source.
+            self.preload_token = None;
+            if let Ok(mut state) = self.inner.lock() {
+                state.clear_queued();
+            }
+            return false;
+        }
+        let (Some(active), Some(owner)) = (self.session.as_ref(), self.source_ticket) else {
+            return false;
+        };
+        if active.sink.len() != 1 {
+            return false;
+        }
+        let Some(queue) = self.app_handle.try_state::<QueueState>() else {
+            return false;
+        };
+        let Ok(transition) = lock_playback_transition() else {
+            return false;
+        };
+        let promoted = {
+            let (Ok(mut q), Ok(mut state)) = (queue.0.lock(), self.inner.lock()) else {
+                return false;
+            };
+            if !self.owns_state(&state) || !state.is_playing || state.queued_track.is_none() {
+                return false;
+            }
+            self.preload_token = None;
+            if PLAYBACK_TRANSITION_TICKETS.for_source(owner).is_some()
+                && let Some(track_id) = state.commit_gapless_handoff(&mut q, token, sink_pos)
+            {
+                self.source_load_id = Some(state.load_id);
+                Some((track_id, queue_position_payload(&q)))
+            } else {
+                active.sink.stop();
+                state.is_playing = false;
+                state.position_secs = state.duration_secs;
+                state.clear_queued();
+                None
+            }
         };
 
-        if let Some(queued_track) = queued_track_at_handoff {
-            let expected_track = next_preload_candidate(&self.app_handle);
-            let queued_still_matches = expected_track
-                .as_ref()
-                .is_some_and(|expected| expected.id == queued_track.id);
-
-            if queued_still_matches {
-                if let Ok(mut state) = self.inner.lock()
-                    && state.is_playing
-                    && state
-                        .queued_track
-                        .as_ref()
-                        .is_some_and(|track| track.id == queued_track.id)
-                    && let Some(next_track) = state.queued_track.take()
-                {
-                    advance_progress_generation(&mut state);
-                    let next_path = state.queued_path.take();
-                    state.current_path = next_path;
-                    state.duration_secs = next_track.duration_secs;
-                    state.current_track = Some(next_track.clone());
-                    state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
-                    state.channels = state.queued_channels.take().unwrap_or(2);
-                    state.bits_per_sample = state.queued_bits_per_sample.take();
-
-                    // Capture exact sink position at promotion.
-                    // sink.get_pos() is cumulative; this baseline is subtracted
-                    // from future sink.get_pos() calls to get relative position.
-                    state.sink_baseline_secs = sink_pos;
-                    state.position_secs = 0.0;
-                    state.seek_position_offset = 0.0;
-                    state.seek_guard_until = None;
-
-                    if playback_debug_enabled() {
-                        debug_log_event(
-                            "audio_thread",
-                            &format!(
-                                "Gapless promotion (baseline={:.3}s, sink_len={}).",
-                                state.sink_baseline_secs,
-                                sink.len()
-                            ),
-                        );
-                    }
-
-                    promoted_track_id = Some(next_track.id);
-                    should_preload_after_promotion = true;
-
-                    self.pending_state_emit = true;
-                }
-            } else {
-                if playback_debug_enabled() {
-                    debug_log_event(
-                        "audio_thread",
-                        "Discarding stale preload after queue mode change.",
-                    );
-                }
-                sink.stop();
-                if let Ok(mut state) = self.inner.lock()
-                    && state.is_playing
-                    && state
-                        .queued_track
-                        .as_ref()
-                        .is_some_and(|track| track.id == queued_track.id)
-                {
-                    state.is_playing = false;
-                    state.position_secs = state.duration_secs;
-                    state.queued_track = None;
-                    state.queued_path = None;
-                    state.queued_sample_rate = None;
-                    state.queued_channels = None;
-                    state.queued_bits_per_sample = None;
-                    // A stale queued source was stopped. Let completion advance
-                    // the current queue even though is_playing is now false.
-                    return true;
-                }
-            }
-        }
-
-        if let Some(track_id) = promoted_track_id {
-            record_play(&self.app_handle, &track_id);
-            let queue_position = self.app_handle.try_state::<QueueState>().and_then(|queue| {
-                queue.0.lock().ok().map(|mut q| {
-                    let _ = q.next(false);
-                    queue_position_payload(&q)
-                })
-            });
-            if let Some(payload) = queue_position {
-                emit_queue_position_changed(&self.app_handle, &payload);
-            }
-        }
-
-        if should_preload_after_promotion
-            && let Some(next_track) = next_preload_candidate(&self.app_handle)
-        {
-            let next_path = next_track.file_path.clone();
-            match append_decoded_track(
-                sink,
-                &next_track,
-                &self.eq_params,
-                &self.normalization_params,
-                output.summary(),
-            ) {
-                Ok(PreloadOutcome::Appended(spec)) => {
-                    if let Ok(mut state) = self.inner.lock() {
-                        state.queued_path = Some(next_path);
-                        state.queued_track = Some(next_track);
-                        state.queued_sample_rate = Some(spec.sample_rate);
-                        state.queued_channels = Some(spec.channels);
-                        state.queued_bits_per_sample = spec.bits_per_sample;
-                    }
-                }
-                Ok(PreloadOutcome::Skipped { spec, reason }) => {
-                    debug_log_event(
-                        "audio_thread",
-                        &format!(
-                            "Preload skipped: {reason}; next specs={} Hz/{} ch/{:?}",
-                            spec.sample_rate, spec.channels, spec.bits_per_sample
-                        ),
-                    );
-                }
-                Err(_) => {
-                    eprintln!("[AudioPlayer][ERROR] Failed to preload after track promotion.");
-                }
-            }
-        }
+        let Some((track_id, payload)) = promoted else {
+            // Stale append was stopped; retry via the normal EOF path.
+            return true;
+        };
+        emit_queue_position_changed(&self.app_handle, &payload);
+        drop(transition);
+        record_play(&self.app_handle, &track_id);
+        self.pending_state_emit = true;
+        self.preload_next();
         false
     }
 
     fn check_track_completion(&mut self, mut should_emit_ended: bool) {
+        let source_load_id = self.source_load_id;
         let Some(AudioSession { sink, .. }) = self.session.as_mut() else {
             return;
         };
@@ -1194,6 +1097,7 @@ impl AudioRuntime {
 
         // Failsafe: if rodio doesn't report empty, but we've exceeded duration by 1s
         if let Ok(state) = self.inner.lock()
+            && state.is_owned_by(source_load_id)
             && !track_ended
             && state.is_playing
             && state.duration_secs > 0.0
@@ -1204,6 +1108,7 @@ impl AudioRuntime {
 
         if track_ended {
             if let Ok(mut state) = self.inner.lock()
+                && state.is_owned_by(source_load_id)
                 && state.is_playing
             {
                 state.is_playing = false;
@@ -1211,24 +1116,25 @@ impl AudioRuntime {
                 should_emit_ended = true;
             }
         } else if let Ok(mut state) = self.inner.lock()
+            && state.is_owned_by(source_load_id)
             && state.is_playing
         {
             update_position_from_sink(&mut state, sink.get_pos().as_secs_f64(), Instant::now());
         }
 
-        if should_emit_ended {
+        if should_emit_ended && self.inner.lock().is_ok_and(|state| self.owns_state(&state)) {
             self.release_after_track_end = true;
-            if let (Some(player), Some(queue), Some(db)) = (
+            if let (Some(player), Some(queue), Some(db), Some(ticket)) = (
                 self.app_handle.try_state::<AudioPlayer>(),
                 self.app_handle.try_state::<QueueState>(),
                 self.app_handle.try_state::<Database>(),
-            ) && let Err(_err) = crate::playback::advance::advance_to_next(
+                self.source_ticket,
+            ) && let Err(_err) = crate::playback::advance::advance_to_next_from_source(
                 &self.app_handle,
-                false,
                 &player,
                 &queue,
                 &db,
-                crate::playback::transition::current_playback_transition(),
+                ticket,
             ) {
                 eprintln!("[AudioPlayer][ERROR] Automatic track advance failed.");
             }
@@ -1405,7 +1311,76 @@ mod tests {
         pending_state_emit_due, progress_publication_due, refresh_state_progress_for_publication,
         update_position_from_sink_fields,
     };
+    use crate::audio::player::{LoadId, initial_inner_state, test_track};
+    use crate::playback::preferences::PlaybackPreferences;
+    use crate::playback::queue::PlaybackQueue;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn gapless_handoff_moves_cursor_and_player_only_for_the_decoded_occurrence() {
+        let mut queue = PlaybackQueue::new();
+        let first = test_track("A", 10.0);
+        let second = test_track("B", 20.0);
+        queue.replace(vec![first.clone(), second.clone(), second.clone()]);
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.current_track = Some(first);
+        state.load_id = LoadId::new(10);
+        let stage_next =
+            |queue: &PlaybackQueue, state: &mut crate::audio::player::AudioPlayerInner| {
+                let (token, track) = queue.preload_candidate().unwrap();
+                state.queued_track = Some(track.clone());
+                state.queued_path = Some(track.file_path.clone());
+                token
+            };
+
+        let stale = stage_next(&queue, &mut state);
+        queue.remove(1); // The same track ID now refers to a different queue occurrence.
+        assert_eq!(state.commit_gapless_handoff(&mut queue, stale, 2.0), None);
+        assert_eq!(queue.get_current_index(), Some(0));
+        assert_eq!(state.current_track.as_ref().unwrap().id, "A");
+        assert_eq!(state.load_id, LoadId::new(10));
+
+        let fresh = stage_next(&queue, &mut state);
+        assert_eq!(
+            state
+                .commit_gapless_handoff(&mut queue, fresh, 2.0)
+                .as_deref(),
+            Some("B")
+        );
+        assert_eq!(queue.get_current_index(), Some(1));
+        assert_eq!(state.current_track.as_ref().unwrap().id, "B");
+        assert_eq!(
+            state.current_path.as_deref(),
+            Some(second.file_path.as_str())
+        );
+        assert_eq!(state.load_id, LoadId::new(11));
+        assert!(state.queued_track.is_none());
+    }
+
+    #[test]
+    fn metadata_only_refresh_still_commits_the_preloaded_gapless_occurrence() {
+        let mut queue = PlaybackQueue::new();
+        let first = test_track("A", 10.0);
+        let second = test_track("B", 20.0);
+        queue.replace(vec![first.clone(), second.clone()]);
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.current_track = Some(first);
+        let (token, _) = queue.preload_candidate().unwrap();
+        state.queued_track = Some(second.clone());
+        state.queued_path = Some(second.file_path.clone());
+
+        let mut updated = second;
+        updated.title = "Edited B".to_string();
+        updated.replaygain_track_gain = Some(-2.0);
+        assert!(queue.refresh_track_metadata(&[updated]));
+
+        assert_eq!(
+            state
+                .commit_gapless_handoff(&mut queue, token, 2.0)
+                .as_deref(),
+            Some("B")
+        );
+    }
 
     #[test]
     fn queued_commands_cannot_starve_a_due_state_publication() {
@@ -1509,5 +1484,122 @@ mod tests {
             last_progress_event,
             start + Duration::from_millis(300)
         ));
+    }
+
+    fn staged_preload_state(
+        tracks: Vec<crate::models::Track>,
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<PlaybackQueue>>,
+        std::sync::Arc<std::sync::Mutex<crate::audio::player::AudioPlayerInner>>,
+        crate::playback::queue::PreloadToken,
+    ) {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(tracks);
+        let (token, next) = queue.preload_candidate().unwrap();
+        let current = queue.current().unwrap().clone();
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.current_track = Some(current);
+        state.is_playing = true;
+        state.queued_track = Some(next.clone());
+        state.queued_path = Some(next.file_path.clone());
+        (
+            std::sync::Arc::new(std::sync::Mutex::new(queue)),
+            std::sync::Arc::new(std::sync::Mutex::new(state)),
+            token,
+        )
+    }
+
+    #[test]
+    fn concurrent_queue_edit_before_preload_commit_rejects_the_stale_handoff() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let (queue, state, token) = staged_preload_state(vec![
+            test_track("A", 10.0),
+            test_track("B", 20.0),
+            test_track("C", 30.0),
+        ]);
+        let barrier = Arc::new(Barrier::new(2));
+        let (edited_tx, edited_rx) = std::sync::mpsc::channel();
+        let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+
+        let edit_queue = Arc::clone(&queue);
+        let edit_barrier = Arc::clone(&barrier);
+        let edit = thread::spawn(move || {
+            edit_barrier.wait();
+            edit_queue.lock().unwrap().remove(1);
+            edited_tx.send(()).unwrap();
+        });
+
+        let commit_queue = Arc::clone(&queue);
+        let commit_state = Arc::clone(&state);
+        let commit_token = token.clone();
+        let commit_barrier = Arc::clone(&barrier);
+        let commit = thread::spawn(move || {
+            commit_barrier.wait();
+            edited_rx.recv().unwrap();
+            let mut queue = commit_queue.lock().unwrap();
+            let mut state = commit_state.lock().unwrap();
+            commit_tx
+                .send(state.commit_gapless_handoff(&mut queue, commit_token, 2.0))
+                .unwrap();
+        });
+
+        edit.join().unwrap();
+        commit.join().unwrap();
+        assert_eq!(commit_rx.recv().unwrap(), None);
+        assert_eq!(
+            state.lock().unwrap().current_track.as_ref().unwrap().id,
+            "A"
+        );
+        assert_eq!(queue.lock().unwrap().get_current_index(), Some(0));
+        assert!(!token.is_current());
+    }
+
+    #[test]
+    fn concurrent_preload_commit_before_queue_edit_promotes_once_then_invalidates() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let (queue, state, token) = staged_preload_state(vec![
+            test_track("A", 10.0),
+            test_track("B", 20.0),
+            test_track("C", 30.0),
+        ]);
+        let barrier = Arc::new(Barrier::new(2));
+        let (committed_tx, committed_rx) = std::sync::mpsc::channel();
+        let (edit_tx, edit_rx) = std::sync::mpsc::channel();
+
+        let commit_queue = Arc::clone(&queue);
+        let commit_state = Arc::clone(&state);
+        let commit_token = token.clone();
+        let commit_barrier = Arc::clone(&barrier);
+        let commit = thread::spawn(move || {
+            commit_barrier.wait();
+            let mut queue = commit_queue.lock().unwrap();
+            let mut state = commit_state.lock().unwrap();
+            committed_tx
+                .send(state.commit_gapless_handoff(&mut queue, commit_token, 2.0))
+                .unwrap();
+        });
+
+        let edit_queue = Arc::clone(&queue);
+        let edit_barrier = Arc::clone(&barrier);
+        let edit = thread::spawn(move || {
+            edit_barrier.wait();
+            committed_rx.recv().unwrap();
+            edit_queue.lock().unwrap().remove(2);
+            edit_tx.send(()).unwrap();
+        });
+
+        commit.join().unwrap();
+        edit.join().unwrap();
+        edit_rx.recv().unwrap();
+        assert_eq!(
+            state.lock().unwrap().current_track.as_ref().unwrap().id,
+            "B"
+        );
+        assert_eq!(queue.lock().unwrap().get_current_index(), Some(1));
+        assert!(!token.is_current());
     }
 }
