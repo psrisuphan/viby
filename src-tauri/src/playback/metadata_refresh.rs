@@ -1244,10 +1244,13 @@ mod metadata_refresh_tests {
     #[test]
     fn poisoned_transition_lock_failure_runs_rollback_without_rekeying() {
         use crate::error::AppError;
-        use crate::playback::transition::with_poisoned_playback_transition_lock_for_test;
+        use crate::playback::transition::{
+            serialize_playback_transition_test, with_poisoned_playback_transition_lock_for_test,
+        };
         use std::collections::HashMap;
         use std::sync::atomic::{AtomicBool, Ordering};
 
+        let _serial = serialize_playback_transition_test();
         let duplicate = track("duplicate", "Duplicate title");
         let survivor = track("survivor", "Survivor title");
         let prefs_path = std::env::temp_dir().join(format!(
