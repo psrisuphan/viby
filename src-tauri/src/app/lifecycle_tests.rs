@@ -1,4 +1,5 @@
-use super::runtime::{open_storage, shutdown_persistence};
+use super::runtime::{handle_run_event, initialize_persistence};
+use crate::library::play_history::{PlayHistoryQueueError, PlayHistoryWriter};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tauri::ipc::{CallbackFn, InvokeBody};
@@ -6,7 +7,7 @@ use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
 };
 use tauri::webview::InvokeRequest;
-use tauri::{WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, WebviewWindow, WebviewWindowBuilder};
 
 struct TempProfile(PathBuf);
 
@@ -58,11 +59,7 @@ fn invoke(
 }
 
 fn launch(profile: &Path) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
-    let storage = open_storage(profile).expect("open app storage");
     let app = mock_builder()
-        .manage(storage.db)
-        .manage(storage.play_history_writer)
-        .manage(storage.preferences)
         .invoke_handler(tauri::generate_handler![
             crate::commands::playlist::create_playlist,
             crate::commands::playlist::delete_playlist,
@@ -72,6 +69,7 @@ fn launch(profile: &Path) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime
         ])
         .build(mock_context(noop_assets()))
         .expect("build mock app");
+    initialize_persistence(&app, profile).expect("open app storage");
     let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .expect("build main webview");
@@ -80,7 +78,13 @@ fn launch(profile: &Path) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime
 
 fn close(app: tauri::App<MockRuntime>, webview: WebviewWindow<MockRuntime>) {
     let handle = app.handle().clone();
-    shutdown_persistence(&handle);
+    handle_run_event(&handle, tauri::RunEvent::Exit, |_| {});
+    assert!(matches!(
+        handle
+            .state::<PlayHistoryWriter>()
+            .try_record_play("after-exit", "lifecycle_test"),
+        Err(PlayHistoryQueueError::Disconnected)
+    ));
     drop(webview);
     drop(app);
 }

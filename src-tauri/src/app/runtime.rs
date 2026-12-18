@@ -61,27 +61,36 @@ pub(super) fn open_storage(app_data_dir: &Path) -> Result<AppStorage, Box<dyn st
     })
 }
 
-pub(super) fn initialize_playback(
-    app: &tauri::App,
+pub(super) fn initialize_persistence<R: tauri::Runtime>(
+    app: &tauri::App<R>,
     app_data_dir: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<PlaybackPreferencesStore, Box<dyn std::error::Error>> {
     let AppStorage {
         db,
         play_history_writer,
         preferences,
     } = open_storage(app_data_dir)?;
+
+    // Inject persistence states into Tauri Manager so commands and the exit path share them.
+    app.manage(db.clone());
+    app.manage(play_history_writer);
+    app.manage(Mutex::new(db));
+    app.manage(preferences.clone());
+    Ok(preferences)
+}
+
+pub(super) fn initialize_playback(
+    app: &tauri::App,
+    app_data_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let preferences = initialize_persistence(app, app_data_dir)?;
     let initial_preferences = preferences.snapshot();
-    let player = AudioPlayer::new(app.handle().clone(), preferences.clone());
+    let player = AudioPlayer::new(app.handle().clone(), preferences);
     let mut queue = PlaybackQueue::new();
     queue.set_shuffle(initial_preferences.shuffle);
     queue.set_repeat_mode(RepeatMode::from_str(&initial_preferences.repeat_mode));
 
-    // Inject states into Tauri Manager so commands can access them
-    app.manage(db.clone());
-    app.manage(play_history_writer);
-    app.manage(Mutex::new(db));
     app.manage(player);
-    app.manage(preferences);
     app.manage(QueueState(Mutex::new(queue)));
     Ok(())
 }
@@ -97,7 +106,23 @@ pub(super) fn shutdown_persistence<R: tauri::Runtime>(app: &tauri::AppHandle<R>)
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    handle_run_event(app, event, show_main_window);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    handle_run_event(app, event, |_| {});
+}
+
+pub(super) fn handle_run_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event: tauri::RunEvent,
+    on_reopen: fn(&tauri::AppHandle<R>),
+) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_reopen;
     match event {
         tauri::RunEvent::Exit => {
             if let Some(player) = app.try_state::<AudioPlayer>() {
@@ -106,7 +131,7 @@ pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             shutdown_persistence(app);
         }
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => show_main_window(app),
+        tauri::RunEvent::Reopen { .. } => on_reopen(app),
         _ => {}
     }
 }
