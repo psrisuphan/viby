@@ -62,6 +62,11 @@ pub(crate) fn lock_playback_transition() -> Result<MutexGuard<'static, ()>, AppE
         .map_err(|error| AppError::Other(error.to_string()))
 }
 
+#[cfg(test)]
+pub(crate) fn playback_transition_is_locked() -> bool {
+    PLAYBACK_TRANSITION_LOCK.try_lock().is_err()
+}
+
 pub(crate) fn run_latest_transition_with_tickets<T>(
     tickets: &PlaybackTransitionTickets,
     ticket: PlaybackTransitionTicket,

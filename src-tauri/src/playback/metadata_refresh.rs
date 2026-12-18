@@ -183,6 +183,19 @@ fn committed_replacements(replacements: &HashMap<String, Track>) -> HashMap<Stri
     committed
 }
 
+fn reconcile_playback_tracks_after_commit_locked(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+) -> Result<MetadataRefresh, AppError> {
+    if replacements.is_empty() {
+        return Ok(MetadataRefresh::unchanged());
+    }
+    let committed = committed_replacements(replacements);
+    let (refresh, _snapshot) = rekey_playback_tracks_from_replacements(player, queue, &committed)?;
+    Ok(refresh)
+}
+
 /// Re-reconcile live player and queue references under the playback transition
 /// lock after a duplicate merge commits. Any playback action that slipped into
 /// the rekey/commit window may have installed a pre-commit duplicate row or a
@@ -192,13 +205,26 @@ fn reconcile_playback_tracks_after_commit(
     queue: &QueueState,
     replacements: &HashMap<String, Track>,
 ) -> Result<MetadataRefresh, AppError> {
-    if replacements.is_empty() {
-        return Ok(MetadataRefresh::unchanged());
-    }
-    let committed = committed_replacements(replacements);
     let _transition = lock_playback_transition()?;
-    let (refresh, _snapshot) = rekey_playback_tracks_from_replacements(player, queue, &committed)?;
-    Ok(refresh)
+    reconcile_playback_tracks_after_commit_locked(player, queue, replacements)
+}
+
+fn reconcile_committed_playback_tracks_with_publish(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+    publish: impl FnOnce(MetadataRefresh),
+) -> Result<(), AppError> {
+    if replacements.is_empty() {
+        return Ok(());
+    }
+    // Keep the transition lock through publication so a concurrent playback
+    // action cannot emit a newer queue payload that this reconciliation then
+    // overwrites with stale track data.
+    let _transition = lock_playback_transition()?;
+    let refresh = reconcile_playback_tracks_after_commit_locked(player, queue, replacements)?;
+    publish(refresh);
+    Ok(())
 }
 
 pub(crate) fn reconcile_committed_playback_track_aliases(
@@ -214,9 +240,9 @@ pub(crate) fn reconcile_committed_playback_track_aliases(
     let Some(queue) = app.try_state::<QueueState>() else {
         return Ok(());
     };
-    let refresh = reconcile_playback_tracks_after_commit(&player, &queue, replacements)?;
-    publish_metadata_refresh(app, &player, &queue, refresh);
-    Ok(())
+    reconcile_committed_playback_tracks_with_publish(&player, &queue, replacements, |refresh| {
+        publish_metadata_refresh(app, &player, &queue, refresh)
+    })
 }
 
 /// Re-key live player and queue references to the survivor's merged records so
@@ -263,8 +289,9 @@ pub(crate) fn rekey_playback_track_aliases(
 #[cfg(test)]
 mod metadata_refresh_tests {
     use super::{
-        reconcile_playback_tracks_after_commit, refresh_playback_metadata_from_database,
-        rekey_playback_tracks_from_replacements, restore_playback_tracks,
+        reconcile_committed_playback_tracks_with_publish, reconcile_playback_tracks_after_commit,
+        refresh_playback_metadata_from_database, rekey_playback_tracks_from_replacements,
+        restore_playback_tracks,
     };
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
@@ -756,5 +783,76 @@ mod metadata_refresh_tests {
         ] {
             let _ = std::fs::remove_file(path);
         }
+    }
+    #[test]
+    fn post_commit_reconcile_publishes_while_holding_transition_lock() {
+        use crate::playback::transition::{
+            lock_playback_transition, playback_transition_is_locked,
+        };
+        use std::collections::HashMap;
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let survivor = track("survivor", "Survivor title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-reconcile-publish-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+
+        let (publish_started_tx, publish_started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (acquired_tx, acquired_rx) = mpsc::channel();
+        let player_ref = &player;
+        let queue_ref = &queue;
+        let replacements_ref = &replacements;
+        thread::scope(|scope| {
+            let reconcile = scope.spawn(move || {
+                reconcile_committed_playback_tracks_with_publish(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    |refresh| {
+                        assert!(playback_transition_is_locked());
+                        assert!(refresh.player_changed || refresh.queue_payload.is_some());
+                        publish_started_tx.send(()).expect("signal publish");
+                        release_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for publish release");
+                    },
+                )
+                .expect("reconcile publish");
+            });
+            publish_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("reconcile reached publication");
+            assert!(playback_transition_is_locked());
+            let competitor = scope.spawn(move || {
+                let _transition = lock_playback_transition().expect("transition lock");
+                acquired_tx.send(()).expect("signal competitor lock");
+            });
+            assert!(
+                acquired_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err()
+            );
+            release_tx.send(()).expect("release publish");
+            acquired_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("competitor acquires lock after publication");
+            reconcile.join().expect("reconcile join");
+            competitor.join().expect("competitor join");
+        });
+
+        let payload = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+        assert_eq!(payload.len(), 1);
+        assert_eq!(payload[0].id, "survivor");
+        let _ = std::fs::remove_file(prefs_path);
     }
 }
