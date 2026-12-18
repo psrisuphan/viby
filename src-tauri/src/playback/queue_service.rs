@@ -29,10 +29,14 @@ fn mutate_queue_with_resolved<T>(
     queue: &QueueState,
     resolve: impl FnOnce() -> Result<T, AppError>,
     apply: impl FnOnce(&mut PlaybackQueue, T),
+    publish: impl FnOnce(&QueuePayload),
 ) -> Result<QueuePayload, AppError> {
+    // Keep the transition lock through publication so concurrent queue actions
+    // and commit reconciliation cannot emit payloads out of order.
     let _transition = lock_playback_transition()?;
     let resolved = resolve()?;
     let (_, payload) = mutate_queue(queue, |q| apply(q, resolved))?;
+    publish(&payload);
     Ok(payload)
 }
 
@@ -67,12 +71,12 @@ pub(crate) fn add_to_queue(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
-    let payload = mutate_queue_with_resolved(
+    mutate_queue_with_resolved(
         queue,
         || resolve_queue_track(db, &track_id),
         |q, track| q.add(track),
+        |payload| emit_queue_payload_changed(app, payload),
     )?;
-    emit_queue_payload_changed(app, &payload);
     Ok(())
 }
 
@@ -82,12 +86,12 @@ pub(crate) fn add_to_queue_next(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
-    let payload = mutate_queue_with_resolved(
+    mutate_queue_with_resolved(
         queue,
         || resolve_queue_track(db, &track_id),
         |q, track| q.add_next(track),
+        |payload| emit_queue_payload_changed(app, payload),
     )?;
-    emit_queue_payload_changed(app, &payload);
     Ok(())
 }
 
@@ -97,12 +101,12 @@ pub(crate) fn add_tracks_to_queue(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
-    let payload = mutate_queue_with_resolved(
+    mutate_queue_with_resolved(
         queue,
         || resolve_queue_tracks(db, &track_ids),
         |q, tracks| q.add_many(tracks),
+        |payload| emit_queue_payload_changed(app, payload),
     )?;
-    emit_queue_payload_changed(app, &payload);
     Ok(())
 }
 
@@ -112,12 +116,12 @@ pub(crate) fn add_tracks_to_queue_next(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
-    let payload = mutate_queue_with_resolved(
+    mutate_queue_with_resolved(
         queue,
         || resolve_queue_tracks(db, &track_ids),
         |q, tracks| q.add_many_next(tracks),
+        |payload| emit_queue_payload_changed(app, payload),
     )?;
-    emit_queue_payload_changed(app, &payload);
     Ok(())
 }
 
@@ -244,9 +248,12 @@ mod queue_id_tests {
         use crate::playback::metadata_refresh::reconcile_playback_tracks_after_commit_for_tests;
         use crate::playback::preferences::PlaybackPreferencesStore;
         use crate::playback::queue::{PlaybackQueue, QueueState};
+        use crate::playback::transition::serialize_playback_transition_test;
         use std::sync::{Mutex, mpsc};
         use std::thread;
         use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
 
         let directory =
             std::env::temp_dir().join(format!("viby-queue-add-lock-{}", uuid::Uuid::new_v4()));
@@ -308,6 +315,7 @@ mod queue_id_tests {
                         Ok(track)
                     },
                     |queue, track| queue.add(track),
+                    |_| {},
                 )
                 .expect("add stale duplicate")
             });
@@ -348,5 +356,119 @@ mod queue_id_tests {
         drop(db);
         let _ = std::fs::remove_file(prefs_path);
         std::fs::remove_dir_all(directory).expect("remove temp directory");
+    }
+
+    #[test]
+    fn queue_add_publication_serializes_with_post_commit_reconcile() {
+        use crate::audio::player::AudioPlayer;
+        use crate::playback::metadata_refresh::reconcile_committed_playback_tracks_for_tests;
+        use crate::playback::preferences::PlaybackPreferencesStore;
+        use crate::playback::queue::{PlaybackQueue, QueueState};
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::{Mutex, mpsc};
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = sample_track("duplicate", "/music/duplicate.flac");
+        let survivor = sample_track("survivor", "/music/survivor.flac");
+        let added = sample_track("added", "/music/added.flac");
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-queue-publish-order-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+
+        let (published_tx, published_rx) = mpsc::channel();
+        let (add_publishing_tx, add_publishing_rx) = mpsc::channel();
+        let (release_add_tx, release_add_rx) = mpsc::channel();
+        let (reconcile_started_tx, reconcile_started_rx) = mpsc::channel();
+        let queue_ref = &queue;
+        let player_ref = &player;
+        let replacements_ref = &replacements;
+        let published = &published_tx;
+        thread::scope(|scope| {
+            let add = scope.spawn(move || {
+                mutate_queue_with_resolved(
+                    queue_ref,
+                    || Ok(added),
+                    |queue, track| queue.add(track),
+                    |payload| {
+                        assert!(playback_transition_is_locked());
+                        add_publishing_tx.send(()).expect("signal add publish");
+                        release_add_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait to finish add publication");
+                        published
+                            .send((
+                                "add",
+                                payload
+                                    .tracks
+                                    .iter()
+                                    .map(|t| t.id.clone())
+                                    .collect::<Vec<_>>(),
+                            ))
+                            .expect("publish add payload");
+                    },
+                )
+                .expect("add publishes payload");
+            });
+            add_publishing_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("add reached publication");
+            let reconcile = scope.spawn(move || {
+                reconcile_started_tx
+                    .send(())
+                    .expect("signal reconcile start");
+                reconcile_committed_playback_tracks_for_tests(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    || {
+                        assert!(playback_transition_is_locked());
+                        let tracks = queue_ref
+                            .0
+                            .lock()
+                            .expect("queue lock")
+                            .get_tracks()
+                            .iter()
+                            .map(|track| track.id.clone())
+                            .collect::<Vec<_>>();
+                        published
+                            .send(("reconcile", tracks))
+                            .expect("publish reconcile payload");
+                    },
+                )
+                .expect("reconcile publishes payload");
+            });
+            reconcile_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("reconcile started");
+            release_add_tx.send(()).expect("release add publication");
+            add.join().expect("add join");
+            reconcile.join().expect("reconcile join");
+        });
+
+        let first = published_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first published payload");
+        let second = published_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second published payload");
+        assert_eq!(first.0, "add");
+        assert_eq!(first.1, ["duplicate", "added"]);
+        assert_eq!(second.0, "reconcile");
+        assert_eq!(second.1, ["survivor", "added"]);
+
+        drop(player);
+        let _ = std::fs::remove_file(prefs_path);
     }
 }

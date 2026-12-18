@@ -212,6 +212,7 @@ fn reconcile_playback_tracks_after_commit_locked(
 /// lock after a duplicate merge commits. Any playback action that slipped into
 /// the rekey/commit window may have installed a pre-commit duplicate row or a
 /// survivor row with pre-merge metadata.
+#[cfg(test)]
 fn reconcile_playback_tracks_after_commit(
     player: &AudioPlayer,
     queue: &QueueState,
@@ -246,6 +247,16 @@ fn reconcile_committed_playback_tracks_with_publish(
     let refresh = reconcile_playback_tracks_after_commit_locked(player, queue, replacements)?;
     publish(refresh);
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn reconcile_committed_playback_tracks_for_tests(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+    publish: impl FnOnce(),
+) -> Result<(), AppError> {
+    reconcile_committed_playback_tracks_with_publish(player, queue, replacements, |_| publish())
 }
 
 pub(crate) fn reconcile_committed_playback_track_aliases(
@@ -418,10 +429,14 @@ mod metadata_refresh_tests {
     #[test]
     fn concurrent_play_during_rekey_merge_window_is_reconciled_after_commit() {
         use crate::library::path_identity::CanonicalTargetCache;
-        use crate::playback::transition::lock_playback_transition;
+        use crate::playback::transition::{
+            lock_playback_transition, serialize_playback_transition_test,
+        };
         use std::sync::mpsc;
         use std::thread;
         use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
 
         let directory =
             std::env::temp_dir().join(format!("viby-concurrent-rekey-{}", uuid::Uuid::new_v4()));
@@ -809,11 +824,14 @@ mod metadata_refresh_tests {
     fn post_commit_reconcile_publishes_while_holding_transition_lock() {
         use crate::playback::transition::{
             lock_playback_transition, playback_transition_is_locked,
+            serialize_playback_transition_test,
         };
         use std::collections::HashMap;
         use std::sync::mpsc;
         use std::thread;
         use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
 
         let survivor = track("survivor", "Survivor title");
         let duplicate = track("duplicate", "Duplicate title");
@@ -881,10 +899,13 @@ mod metadata_refresh_tests {
         use crate::library::path_identity::CanonicalTargetCache;
         use crate::playback::transition::{
             lock_playback_transition, playback_transition_is_locked,
+            serialize_playback_transition_test,
         };
         use std::sync::mpsc;
         use std::thread;
         use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
 
         let directory =
             std::env::temp_dir().join(format!("viby-refresh-lock-{}", uuid::Uuid::new_v4()));

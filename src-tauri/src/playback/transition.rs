@@ -67,6 +67,17 @@ pub(crate) fn playback_transition_is_locked() -> bool {
     PLAYBACK_TRANSITION_LOCK.try_lock().is_err()
 }
 
+#[cfg(test)]
+static PLAYBACK_TRANSITION_TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+/// Serializes tests that observe process-global transition lock ownership.
+#[cfg(test)]
+pub(crate) fn serialize_playback_transition_test() -> MutexGuard<'static, ()> {
+    PLAYBACK_TRANSITION_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub(crate) fn run_latest_transition_with_tickets<T>(
     tickets: &PlaybackTransitionTickets,
     ticket: PlaybackTransitionTicket,
