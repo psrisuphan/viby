@@ -24,7 +24,9 @@ pub use super::curves::{
     get_target_curves, import_headphone_measurement, import_target_curve, pick_eq_filter_file,
 };
 use crate::audio::dsp::BandConfig;
-use crate::audio::eq::{BAND_COUNT, PEQ_BAND_COUNT, graphic_band_configs, response_db_at};
+use crate::audio::eq::{
+    BAND_COUNT, PEQ_BAND_COUNT, TrackEqProfile, graphic_band_configs, response_db_at,
+};
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::database::Database;
@@ -318,24 +320,23 @@ pub fn save_track_eq_override(
     db: State<'_, Mutex<Database>>,
 ) -> Result<TrackEqOverride, AppError> {
     validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
+    let gains_db = gains_array(gains);
     let override_ = TrackEqOverride {
         track_id: track_id.clone(),
         enabled,
         preamp_db,
-        gains: gains_array(gains).to_vec(),
+        gains: gains_db.to_vec(),
         updated_at: crate::utils::current_timestamp(),
     };
-    let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-    player.with_current_track_eq(&track_id, |eq, queued| {
+    {
+        let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
         db.save_track_eq_override(&override_)
             .map_err(AppError::from)?;
-        let profile = Some((enabled, preamp_db, gains_array(override_.gains.clone())));
-        eq.set_track_override(profile);
-        if let Some(queued) = queued {
-            queued.set_track_override(profile);
-        }
-        Ok(())
-    })?;
+    }
+    let profile = TrackEqProfile::new(enabled, preamp_db, gains_db);
+    // Persistence targets the requested track even if playback moved on; the
+    // runtime update only applies when that track is still active.
+    player.apply_track_eq_profile(&track_id, Some(profile))?;
     Ok(override_)
 }
 
@@ -349,14 +350,14 @@ pub fn preview_track_eq_override(
     player: State<'_, AudioPlayer>,
 ) -> Result<(), AppError> {
     validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
-    player.with_current_track_eq(&track_id, |eq, queued| {
-        let profile = Some((enabled, preamp_db, gains_array(gains)));
-        eq.set_track_override(profile);
-        if let Some(queued) = queued {
-            queued.set_track_override(profile);
-        }
-        Ok(())
-    })
+    player.apply_current_track_eq_profile(
+        &track_id,
+        Some(TrackEqProfile::new(
+            enabled,
+            preamp_db,
+            gains_array(gains),
+        )),
+    )
 }
 
 #[tauri::command]
@@ -365,13 +366,7 @@ pub fn clear_track_eq_override(
     track_id: String,
     player: State<'_, AudioPlayer>,
 ) -> Result<(), AppError> {
-    player.with_current_track_eq(&track_id, |eq, queued| {
-        eq.set_track_override(None);
-        if let Some(queued) = queued {
-            queued.set_track_override(None);
-        }
-        Ok(())
-    })
+    player.apply_current_track_eq_profile(&track_id, None)
 }
 
 #[tauri::command]
@@ -381,16 +376,13 @@ pub fn delete_track_eq_override(
     player: State<'_, AudioPlayer>,
     db: State<'_, Mutex<Database>>,
 ) -> Result<(), AppError> {
-    let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-    player.with_current_track_eq(&track_id, |eq, queued| {
+    {
+        let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
         db.delete_track_eq_override(&track_id)
             .map_err(AppError::from)?;
-        eq.set_track_override(None);
-        if let Some(queued) = queued {
-            queued.set_track_override(None);
-        }
-        Ok(())
-    })
+    }
+    player.apply_track_eq_profile(&track_id, None)?;
+    Ok(())
 }
 
 /// Per-band parameters for the parametric EQ.

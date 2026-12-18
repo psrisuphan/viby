@@ -94,6 +94,37 @@ fn geq_band_type(index: usize) -> BandType {
 // EqParams — shared, lock-free parameter block
 // =============================================================================
 
+/// Complete saved track EQ profile. Keeping this typed avoids carrying loose
+/// `(enabled, preamp, gains)` tuples through IPC and runtime code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TrackEqProfile {
+    pub(crate) enabled: bool,
+    pub(crate) preamp_db: f32,
+    pub(crate) gains_db: [f32; BAND_COUNT],
+}
+
+impl TrackEqProfile {
+    pub(crate) fn new(enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) -> Self {
+        Self {
+            enabled,
+            preamp_db,
+            gains_db,
+        }
+    }
+
+    pub(crate) fn from_slice(enabled: bool, preamp_db: f32, gains: &[f32]) -> Self {
+        let mut gains_db = [0.0; BAND_COUNT];
+        for (slot, gain) in gains_db.iter_mut().zip(gains.iter()) {
+            *slot = *gain;
+        }
+        Self {
+            enabled,
+            preamp_db,
+            gains_db,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct EqParams {
     global: Option<Arc<EqParams>>,
@@ -149,9 +180,9 @@ impl EqParams {
         }
     }
 
-    pub(crate) fn set_track_override(&self, profile: Option<(bool, f32, [f32; BAND_COUNT])>) {
-        if let Some((enabled, preamp, gains)) = profile {
-            self.set(enabled, preamp, gains);
+    pub(crate) fn set_track_override(&self, profile: Option<TrackEqProfile>) {
+        if let Some(profile) = profile {
+            self.set(profile.enabled, profile.preamp_db, profile.gains_db);
         }
         self.track_override
             .store(profile.is_some(), Ordering::Release);
@@ -996,7 +1027,11 @@ mod tests {
         assert_eq!(track.get_oversampling(), 4);
         assert_eq!(track.get_topology(), 1);
 
-        track.set_track_override(Some((false, 8.0, [-4.0; BAND_COUNT])));
+        track.set_track_override(Some(crate::audio::eq::TrackEqProfile::new(
+            false,
+            8.0,
+            [-4.0; BAND_COUNT],
+        )));
         let overridden = track.snapshot();
         assert!(!overridden.enabled);
         assert_eq!(overridden.preamp_db, 8.0);

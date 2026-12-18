@@ -153,6 +153,37 @@ impl Database {
         Ok(())
     }
 
+    fn row_to_track_eq_override(row: &rusqlite::Row<'_>) -> SqlResult<TrackEqOverride> {
+        let gains_json: String = row.get(3)?;
+        let gains = serde_json::from_str::<Vec<f32>>(&gains_json).unwrap_or_default();
+        Ok(TrackEqOverride {
+            track_id: row.get(0)?,
+            enabled: row.get::<_, i64>(1)? != 0,
+            preamp_db: row.get(2)?,
+            gains,
+            updated_at: row.get(4)?,
+        })
+    }
+
+    pub(super) fn reload_track_eq_overrides(&self) -> SqlResult<()> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT track_id, enabled, preamp_db, gains_json, updated_at
+             FROM track_eq_overrides",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_track_eq_override)?;
+        let mut overrides = HashMap::new();
+        for row in rows {
+            let override_ = row?;
+            overrides.insert(override_.track_id.clone(), override_);
+        }
+        *self
+            .track_eq_overrides
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = overrides;
+        Ok(())
+    }
+
     pub fn get_track_eq_override(&self, track_id: &str) -> SqlResult<Option<TrackEqOverride>> {
         let conn = self.reader();
         let mut stmt = conn.prepare(
@@ -160,17 +191,7 @@ impl Database {
              FROM track_eq_overrides
              WHERE track_id=?1",
         )?;
-        let mut rows = stmt.query_map(params![track_id], |row| {
-            let gains_json: String = row.get(3)?;
-            let gains = serde_json::from_str::<Vec<f32>>(&gains_json).unwrap_or_default();
-            Ok(TrackEqOverride {
-                track_id: row.get(0)?,
-                enabled: row.get::<_, i64>(1)? != 0,
-                preamp_db: row.get(2)?,
-                gains,
-                updated_at: row.get(4)?,
-            })
-        })?;
+        let mut rows = stmt.query_map(params![track_id], Self::row_to_track_eq_override)?;
         match rows.next() {
             Some(r) => Ok(Some(r?)),
             None => Ok(None),
@@ -197,6 +218,10 @@ impl Database {
                 override_.updated_at,
             ],
         )?;
+        self.track_eq_overrides
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(override_.track_id.clone(), override_.clone());
         Ok(())
     }
 
@@ -205,6 +230,10 @@ impl Database {
             "DELETE FROM track_eq_overrides WHERE track_id=?1",
             params![track_id],
         )?;
+        self.track_eq_overrides
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(track_id);
         Ok(())
     }
 

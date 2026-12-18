@@ -1,7 +1,11 @@
-use rusqlite::{Connection, Result as SqlResult};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
+
+use rusqlite::{Connection, Result as SqlResult};
+
+use crate::models::TrackEqOverride;
 
 mod history;
 mod library;
@@ -25,6 +29,9 @@ pub struct TrackFingerprint {
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     read_conn: Option<Arc<Mutex<Connection>>>,
+    /// In-memory mirror of `track_eq_overrides` so the audio thread can resolve
+    /// gapless-preload profiles without SQLite work on its real-time path.
+    track_eq_overrides: Arc<RwLock<HashMap<String, TrackEqOverride>>>,
 }
 
 impl Database {
@@ -47,10 +54,23 @@ impl Database {
             Some(Arc::new(Mutex::new(read_conn)))
         };
 
-        Ok(Database {
+        let db = Database {
             conn: Arc::new(Mutex::new(conn)),
             read_conn,
-        })
+            track_eq_overrides: Arc::new(RwLock::new(HashMap::new())),
+        };
+        db.reload_track_eq_overrides()?;
+        Ok(db)
+    }
+
+    /// Read a previously persisted track EQ profile without touching SQLite.
+    /// Safe for latency-sensitive callers such as the audio thread's preloader.
+    pub(crate) fn cached_track_eq_override(&self, track_id: &str) -> Option<TrackEqOverride> {
+        self.track_eq_overrides
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(track_id)
+            .cloned()
     }
 
     fn writer(&self) -> MutexGuard<'_, Connection> {
@@ -91,6 +111,7 @@ mod tests {
         Database {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: None,
+            track_eq_overrides: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -694,9 +715,44 @@ mod tests {
         assert!(loaded.enabled);
         assert_eq!(loaded.preamp_db, -3.0);
         assert_eq!(loaded.gains, override_.gains);
+        assert_eq!(
+            db.cached_track_eq_override("eq").map(|item| item.gains),
+            Some(override_.gains.clone())
+        );
 
         db.delete_track_eq_override("eq").unwrap();
         assert!(db.get_track_eq_override("eq").unwrap().is_none());
+        assert!(db.cached_track_eq_override("eq").is_none());
+    }
+
+    #[test]
+    fn cached_track_eq_overrides_load_with_the_database() {
+        let directory =
+            std::env::temp_dir().join(format!("viby-eq-cache-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("library.sqlite");
+        let override_ = TrackEqOverride {
+            track_id: "eq".to_string(),
+            enabled: false,
+            preamp_db: 4.5,
+            gains: vec![-1.0; 10],
+            updated_at: "2024-01-02T00:00:00Z".to_string(),
+        };
+        {
+            let db = Database::open(&path).unwrap();
+            db.upsert_track(&sample_track("eq", "/music/eq.mp3"))
+                .unwrap();
+            db.save_track_eq_override(&override_).unwrap();
+        }
+        let reopened = Database::open(&path).unwrap();
+        let cached = reopened
+            .cached_track_eq_override("eq")
+            .expect("saved override loads into memory cache");
+        assert!(!cached.enabled);
+        assert_eq!(cached.preamp_db, 4.5);
+        assert_eq!(cached.gains, override_.gains);
+        drop(reopened);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

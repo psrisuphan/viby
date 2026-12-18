@@ -8,7 +8,7 @@ use rodio::{Sink, Source};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::FrontendVisible;
-use crate::audio::eq::{BAND_COUNT, EqParams, EqSource};
+use crate::audio::eq::{EqParams, EqSource, TrackEqProfile};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::AudioOutput;
 use crate::audio::session::{
@@ -663,9 +663,7 @@ impl AudioRuntime {
             state.sink_baseline_secs = current_baseline;
             state.position_secs = seek_after_load.unwrap_or(0.0);
             state.current_path = Some(path.clone());
-            state.queued_track = None;
-            state.queued_track_eq = None;
-            state.queued_path = None;
+            state.clear_queued_track();
             state.sample_rate = source_spec.sample_rate;
             state.channels = source_spec.channels;
             state.bits_per_sample = source_spec.bits_per_sample;
@@ -763,12 +761,7 @@ impl AudioRuntime {
                             state.sample_rate = spec.sample_rate;
                             state.channels = spec.channels;
                             state.bits_per_sample = spec.bits_per_sample;
-                            state.queued_track = None;
-                            state.queued_track_eq = None;
-                            state.queued_path = None;
-                            state.queued_sample_rate = None;
-                            state.queued_channels = None;
-                            state.queued_bits_per_sample = None;
+                            state.clear_queued_track();
                             update_output_state(&mut state, &output_summary);
                         }
                         self.session = Some(new_session);
@@ -874,12 +867,7 @@ impl AudioRuntime {
                 state.sample_rate = spec.sample_rate;
                 state.channels = spec.channels;
                 state.bits_per_sample = spec.bits_per_sample;
-                state.queued_track = None;
-                state.queued_track_eq = None;
-                state.queued_path = None;
-                state.queued_sample_rate = None;
-                state.queued_channels = None;
-                state.queued_bits_per_sample = None;
+                state.clear_queued_track();
                 update_output_state(&mut state, &output_summary);
                 self.preload_revision = None;
             }
@@ -1003,9 +991,7 @@ impl AudioRuntime {
                         state.sample_rate = spec.sample_rate;
                         state.channels = spec.channels;
                         state.bits_per_sample = spec.bits_per_sample;
-                        state.queued_track = None;
-                        state.queued_track_eq = None;
-                        state.queued_path = None;
+                        state.clear_queued_track();
                         update_output_state(&mut state, &output_summary);
                     }
                 }
@@ -1105,12 +1091,7 @@ impl AudioRuntime {
                 active.sink.stop();
                 state.is_playing = false;
                 state.position_secs = state.duration_secs;
-                state.queued_track = None;
-                state.queued_track_eq = None;
-                state.queued_path = None;
-                state.queued_sample_rate = None;
-                state.queued_channels = None;
-                state.queued_bits_per_sample = None;
+                state.clear_queued_track();
                 None
             }
         };
@@ -1310,7 +1291,7 @@ fn preload_eq(
 ) -> Arc<EqParams> {
     let profile = app_handle
         .try_state::<Database>()
-        .and_then(|db| db.get_track_eq_override(track_id).ok().flatten());
+        .and_then(|db| db.cached_track_eq_override(track_id));
     track_eq_for_source(global_eq_params, profile.as_ref())
 }
 
@@ -1320,11 +1301,11 @@ fn track_eq_for_source(
 ) -> Arc<EqParams> {
     let eq_params = Arc::new(EqParams::for_track(global_eq_params.clone()));
     if let Some(override_) = track_eq_override {
-        let mut gains = [0.0; BAND_COUNT];
-        for (slot, gain) in gains.iter_mut().zip(&override_.gains) {
-            *slot = *gain;
-        }
-        eq_params.set_track_override(Some((override_.enabled, override_.preamp_db, gains)));
+        eq_params.set_track_override(Some(TrackEqProfile::from_slice(
+            override_.enabled,
+            override_.preamp_db,
+            &override_.gains,
+        )));
     }
     eq_params
 }
