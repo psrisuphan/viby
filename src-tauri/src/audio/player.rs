@@ -641,6 +641,13 @@ impl AudioPlayer {
         state.position_secs = position_secs;
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_active_track_eq_for_tests(&self, track: Track, eq: Arc<EqParams>) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.current_track = Some(track);
+        state.active_track_eq = Some(eq);
+    }
+
     // =========================================================================
     // Public API — these methods are called from Tauri command handlers
     // =========================================================================
