@@ -100,8 +100,9 @@ fn merge_track_rows(survivor: &Track, group: &[Track]) -> Track {
     }
 
     // Normalization gain, peak and provenance describe one measurement and
-    // must stay together. Pick the most complete row's triple (earliest row
-    // wins ties) instead of filling missing fields independently.
+    // must stay together. Pick the most complete row's triple (the first row
+    // in the sorted group wins ties) instead of filling missing fields
+    // independently.
     let mut selected_normalization: Option<&Track> = None;
     for row in group {
         let has_normalization = row.replaygain_track_gain.is_some()
@@ -533,7 +534,9 @@ impl Database {
     /// survivor's override (or the first duplicate in stable sorted order).
     /// The survivor keeps its lexical path and ID while inheriting the earliest
     /// `date_added`, the latest `file_modified_unix`, and the most complete
-    /// normalization triple from the group (the earliest row wins ties).
+    /// normalization triple from the group. Each group is sorted with the direct
+    /// spelling first, then by `date_added`, `id`, and `file_path`; the first row
+    /// in that sorted group wins ties.
     pub(crate) fn apply_duplicate_alias_reconciliation(
         &self,
         plan: &DuplicateAliasPlan,
