@@ -52,9 +52,6 @@ vi.mock("../library/SongTable", () => ({
     return <div data-testid="song-table" />;
   },
 }));
-vi.mock("../library/FolderManagementModal", () => ({
-  default: () => null,
-}));
 
 import { useUiStore } from "../../app/state/uiStore";
 import { useLibraryStore } from "../library/libraryStore";
@@ -110,7 +107,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   useUiStore.getState().setActiveSection("home");
 });
-
 afterEach(cleanup);
 
 describe("PlaylistView loading integrity", () => {
