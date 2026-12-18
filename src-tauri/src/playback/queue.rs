@@ -33,11 +33,19 @@ pub(crate) struct QueueRevision(u64);
 /// Validates that a preloaded occurrence still matches the queue identity and
 /// order that produced it. Queue mutations invalidate this signal synchronously
 /// so a queued audio source can stop before producing stale samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreloadGateState {
+    Audible,
+    Held,
+    Stale,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PreloadToken {
     revision: QueueRevision,
     signal: Arc<AtomicU64>,
     armed: Arc<AtomicBool>,
+    hold_until_promoted: bool,
 }
 
 impl PreloadToken {
@@ -45,10 +53,22 @@ impl PreloadToken {
         self.signal.load(Ordering::Acquire) == self.revision.0
     }
 
-    /// A promoted preload is disarmed so it stays audible after the cursor
-    /// advances and invalidates the old occurrence revision.
-    pub(crate) fn is_allowed(&self) -> bool {
-        !self.armed.load(Ordering::Acquire) || self.is_current()
+    /// Replacement preloads appended behind a stale queued source must stay
+    /// silent until promotion commits their cursor and player state.
+    pub(crate) fn hold_until_promotion(&mut self) {
+        self.hold_until_promoted = true;
+    }
+
+    pub(crate) fn gate_state(&self) -> PreloadGateState {
+        if !self.armed.load(Ordering::Acquire) {
+            PreloadGateState::Audible
+        } else if !self.is_current() {
+            PreloadGateState::Stale
+        } else if self.hold_until_promoted {
+            PreloadGateState::Held
+        } else {
+            PreloadGateState::Audible
+        }
     }
 
     fn disarm(&self) {
@@ -84,6 +104,7 @@ impl QueueOrderRevision {
             revision: self.current(),
             signal: Arc::clone(&self.signal),
             armed: Arc::new(AtomicBool::new(true)),
+            hold_until_promoted: false,
         }
     }
 }

@@ -79,7 +79,14 @@ fn classify_preload_handoff(
         return PreloadHandoff::NotOwned;
     }
     if !token_is_current {
-        return PreloadHandoff::StalePreload;
+        // A stale preload must only schedule a replacement while the source
+        // is still owned. Pending Play defers the cleanup, and Stop revokes
+        // the sink without appending a new queued source.
+        return match source_state {
+            SourceOwnership::Owned(_) => PreloadHandoff::StalePreload,
+            SourceOwnership::PendingPlay => PreloadHandoff::PendingPlay,
+            SourceOwnership::Revoked => PreloadHandoff::Revoked,
+        };
     }
     if !is_playing || !queued_present {
         return PreloadHandoff::NotReady;
@@ -88,6 +95,21 @@ fn classify_preload_handoff(
         SourceOwnership::Owned(_) => PreloadHandoff::Commit,
         SourceOwnership::PendingPlay => PreloadHandoff::PendingPlay,
         SourceOwnership::Revoked => PreloadHandoff::Revoked,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StalePreloadRecovery {
+    ReloadHeld,
+    DeferPendingPlay,
+    ClearRevoked,
+}
+
+fn stale_preload_recovery(source_state: SourceOwnership) -> StalePreloadRecovery {
+    match source_state {
+        SourceOwnership::Owned(_) => StalePreloadRecovery::ReloadHeld,
+        SourceOwnership::PendingPlay => StalePreloadRecovery::DeferPendingPlay,
+        SourceOwnership::Revoked => StalePreloadRecovery::ClearRevoked,
     }
 }
 
@@ -187,12 +209,17 @@ fn resolve_natural_eof(
             if let Some(load_id) = source_load_id
                 && let Ok(mut state) = inner.lock()
                 && state.is_load(load_id.next())
-                && state.is_playing
             {
-                state.is_playing = false;
-                state.position_secs = state.duration_secs;
+                if state.is_playing {
+                    state.is_playing = false;
+                    state.position_secs = state.duration_secs;
+                }
+                NaturalEofResolution::Handled
+            } else {
+                // Only an advance or a committed terminal stop may release the
+                // output session; an uncommitted Handled must retry later.
+                NaturalEofResolution::Deferred
             }
-            NaturalEofResolution::Handled
         }
         AdvanceOutcome::Revoked => {
             if active
@@ -919,7 +946,7 @@ impl AudioRuntime {
         self.session = Some(AudioSession { output, sink });
         self.source_ticket = Some(ticket);
         self.source_load_id = Some(load_id);
-        self.preload_next();
+        self.preload_next(false);
         self.paused_since = (!play_after_load).then(Instant::now);
         self.pending_state_emit = true;
         ControlFlow::Continue(())
@@ -1003,7 +1030,7 @@ impl AudioRuntime {
             }
         }
         if restored_session {
-            self.preload_next();
+            self.preload_next(false);
         }
         let source_load_id = self.source_load_id;
         if let Some(active) = self.session.as_mut()
@@ -1112,7 +1139,7 @@ impl AudioRuntime {
             self.pending_state_emit = true;
         }
         if session_replaced {
-            self.preload_next();
+            self.preload_next(false);
         }
     }
 
@@ -1237,7 +1264,7 @@ impl AudioRuntime {
                         session_replaced = true;
                     }
                     if session_replaced {
-                        self.preload_next();
+                        self.preload_next(false);
                     }
                 }
                 Err(_) => {
@@ -1248,15 +1275,26 @@ impl AudioRuntime {
         }
     }
 
-    fn preload_next(&mut self) {
+    fn preload_next(&mut self, hold_until_promotion: bool) {
         self.clear_preload();
+        if hold_until_promotion {
+            let Some(owner) = self.source_ticket else {
+                return;
+            };
+            if !matches!(
+                PLAYBACK_TRANSITION_TICKETS.source_state(owner),
+                SourceOwnership::Owned(_)
+            ) {
+                return;
+            }
+        }
         let Some(active) = self.session.as_ref() else {
             return;
         };
         let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
             return;
         };
-        let Some((token, next_track, generation)) = queue_state.0.lock().ok().and_then(|q| {
+        let Some((mut token, next_track, generation)) = queue_state.0.lock().ok().and_then(|q| {
             let (token, candidate) = q.preload_candidate()?;
             let state = self.inner.lock().ok()?;
             if !self.owns_state(&state) {
@@ -1270,6 +1308,9 @@ impl AudioRuntime {
             return;
         };
         let next_eq = preload_eq(&self.app_handle, &self.global_eq_params, &next_track.id);
+        if hold_until_promotion {
+            token.hold_until_promotion();
+        }
         let spec = match append_decoded_track(
             &active.sink,
             &next_track,
@@ -1327,11 +1368,25 @@ impl AudioRuntime {
             return false;
         };
         if !token.is_current() {
-            self.clear_preload();
-            if self.session.is_some() && self.source_ticket.is_some() {
-                self.preload_next();
+            let source_state = self
+                .source_ticket
+                .map_or(SourceOwnership::Revoked, |owner| {
+                    PLAYBACK_TRANSITION_TICKETS.source_state(owner)
+                });
+            match stale_preload_recovery(source_state) {
+                StalePreloadRecovery::DeferPendingPlay => return false,
+                StalePreloadRecovery::ClearRevoked => {
+                    self.clear_preload();
+                    return false;
+                }
+                StalePreloadRecovery::ReloadHeld => {
+                    self.clear_preload();
+                    if self.session.is_some() && self.source_ticket.is_some() {
+                        self.preload_next(true);
+                    }
+                    return false;
+                }
             }
-            return false;
         }
         if self.session.is_none() || self.source_ticket.is_none() {
             self.clear_preload();
@@ -1398,12 +1453,20 @@ impl AudioRuntime {
             drop(transition);
             record_play(&self.app_handle, &track_id);
             self.pending_state_emit = true;
-            self.preload_next();
+            self.preload_next(false);
             false
         } else {
             drop(transition);
             if reload_preload {
-                self.preload_next();
+                let source_owned = self.source_ticket.is_some_and(|owner| {
+                    matches!(
+                        PLAYBACK_TRANSITION_TICKETS.source_state(owner),
+                        SourceOwnership::Owned(_)
+                    )
+                });
+                if self.session.is_some() && source_owned {
+                    self.preload_next(true);
+                }
             }
             ended
         }
@@ -2165,6 +2228,56 @@ mod tests {
     }
 
     #[test]
+    fn stale_preload_handoff_defers_pending_play_and_revokes_after_stop() {
+        use super::{PreloadHandoff, classify_preload_handoff};
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        let tickets = PlaybackTransitionTickets::default();
+        let source = tickets.issue_play();
+        tickets.commit_source(source);
+        let pending = tickets.issue_play();
+        assert_eq!(
+            classify_preload_handoff(false, true, true, true, tickets.source_state(source)),
+            PreloadHandoff::PendingPlay
+        );
+        tickets.abandon_play(pending);
+        assert_eq!(
+            classify_preload_handoff(false, true, true, true, tickets.source_state(source)),
+            PreloadHandoff::StalePreload
+        );
+        tickets.issue_stop();
+        assert_eq!(
+            classify_preload_handoff(false, true, true, true, tickets.source_state(source)),
+            PreloadHandoff::Revoked
+        );
+    }
+
+    #[test]
+    fn early_stale_preload_recovery_defers_pending_play_and_clears_revoked() {
+        use super::{StalePreloadRecovery, stale_preload_recovery};
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        let tickets = PlaybackTransitionTickets::default();
+        let source = tickets.issue_play();
+        tickets.commit_source(source);
+        let pending = tickets.issue_play();
+        assert_eq!(
+            stale_preload_recovery(tickets.source_state(source)),
+            StalePreloadRecovery::DeferPendingPlay
+        );
+        tickets.abandon_play(pending);
+        assert_eq!(
+            stale_preload_recovery(tickets.source_state(source)),
+            StalePreloadRecovery::ReloadHeld
+        );
+        tickets.issue_stop();
+        assert_eq!(
+            stale_preload_recovery(tickets.source_state(source)),
+            StalePreloadRecovery::ClearRevoked
+        );
+    }
+
+    #[test]
     fn concurrent_stop_during_preload_decode_rejects_stale_queued_metadata() {
         use super::commit_preload_metadata;
         use crate::audio::session::DecodedTrackSpec;
@@ -2533,6 +2646,55 @@ mod tests {
             assert_eq!(second_rx.recv().unwrap(), NaturalEofResolution::Advanced);
             let state = inner.lock().unwrap();
             assert!(state.is_playing);
+            assert_eq!(state.position_secs, 9.5);
+        }
+    }
+
+    #[test]
+    fn eof_seeing_owned_source_after_play_resolution_keeps_state_and_retries() {
+        use super::{NaturalEofResolution, resolve_natural_eof};
+        use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        for cancel_with_queue_edit in [false, true] {
+            let load_id = LoadId::new(10);
+            let mut state = initial_inner_state(&PlaybackPreferences::default());
+            state.load_id = load_id;
+            state.current_track = Some(test_track("A", 10.0));
+            state.is_playing = true;
+            state.position_secs = 9.5;
+            state.duration_secs = 10.0;
+            let inner = super::TrackedMutex::new(state);
+
+            let tickets = PlaybackTransitionTickets::default();
+            let source = tickets.issue_play();
+            tickets.commit_source(source);
+
+            let resolution = resolve_natural_eof(&inner, Some(load_id), false, || {
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &tickets,
+                    NextTransition::Source(source),
+                    |current, _| {
+                        let pending = tickets.issue_play();
+                        assert!(!current());
+                        if cancel_with_queue_edit {
+                            tickets.issue_queue_edit();
+                        } else {
+                            tickets.abandon_play(pending);
+                        }
+                        Ok(AdvanceAttempt::Superseded)
+                    },
+                )?;
+                Ok(outcome)
+            })
+            .unwrap();
+
+            assert_eq!(resolution, NaturalEofResolution::Deferred);
+            assert!(!resolution.releases_output());
+            let state = inner.lock().unwrap();
+            assert!(state.is_playing);
+            assert_eq!(state.load_id, load_id);
+            assert_eq!(state.current_track.as_ref().unwrap().id, "A");
             assert_eq!(state.position_secs, 9.5);
         }
     }
