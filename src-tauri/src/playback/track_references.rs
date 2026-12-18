@@ -59,17 +59,3 @@ pub(crate) fn replace_track_from_map(
     *current = updated.clone();
     true
 }
-
-pub(crate) fn replace_tracks_in_place(
-    tracks: &mut [Track],
-    replacements: &HashMap<String, Track>,
-) -> bool {
-    if replacements.is_empty() {
-        return false;
-    }
-    let mut changed = false;
-    for current in tracks {
-        changed |= replace_track_from_map(current, replacements);
-    }
-    changed
-}

@@ -22,8 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::models::{RepeatMode, Track};
 use crate::playback::track_references::{
-    refresh_track_from_updates, replace_track_from_map, replace_tracks_in_place,
-    same_track_metadata, track_updates_by_id,
+    refresh_track_from_updates, replace_track_from_map, same_track_metadata, track_updates_by_id,
 };
 
 // =============================================================================
@@ -700,28 +699,6 @@ impl PlaybackQueue {
         if preload_identity_changed {
             self.order_revision.invalidate();
         }
-        changed
-    }
-
-    pub fn replace_track_references(&mut self, replacements: &HashMap<String, Track>) -> bool {
-        if self.data.tracks.is_empty() || replacements.is_empty() {
-            return false;
-        }
-        let mut changed = false;
-        let mut identity_changed = false;
-        for current in &mut self.data.tracks {
-            if let Some(replacement) = replacements.get(&current.id) {
-                let original = current.clone();
-                if replace_track_from_map(current, replacements) {
-                    identity_changed |= !same_preload_identity(&original, replacement);
-                    changed = true;
-                }
-            }
-        }
-        if identity_changed {
-            self.order_revision.invalidate();
-        }
-        let _ = replace_tracks_in_place;
         changed
     }
 

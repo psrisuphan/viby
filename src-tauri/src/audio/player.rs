@@ -127,6 +127,7 @@ fn clear_playback(state: &mut AudioPlayerInner) {
     state.is_playing = false;
     state.current_track = None;
     state.current_path = None;
+    state.pending_load = None;
     state.clear_queued();
     state.position_secs = 0.0;
     state.duration_secs = 0.0;
@@ -144,6 +145,15 @@ fn clear_playback(state: &mut AudioPlayerInner) {
 // =============================================================================
 // AudioCommand — messages we send to the audio thread
 // =============================================================================
+
+/// The latest queued load target. Alias reconciliation remaps this together
+/// with the live slots so a queued load cannot install a deleted duplicate.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingLoad {
+    pub(crate) load_id: LoadId,
+    pub(crate) track: Track,
+    pub(crate) path: String,
+}
 
 /// Commands that can be sent to the audio thread.
 pub(crate) struct LoadTrackRequest {
@@ -188,6 +198,8 @@ pub(crate) struct AudioPlayerInner {
     pub(crate) current_track: Option<Track>,
     /// The file path of the currently loaded track (needed for seek fallback)
     pub(crate) current_path: Option<String>,
+    /// Target metadata/path for the latest accepted load not installed yet.
+    pub(crate) pending_load: Option<PendingLoad>,
     /// The next track already appended to the sink for gapless playback.
     pub(crate) queued_track: Option<Track>,
     /// The path for the preloaded next track.
@@ -725,10 +737,11 @@ impl AudioPlayer {
         let previous_track_eq_override = self.track_eq_override_active.load(Ordering::SeqCst);
         self.track_eq_override_active
             .store(track_eq_override.is_some(), Ordering::SeqCst);
+        let request_path = path.to_string();
         let request = LoadTrackRequest {
             load_id: state.load_id.next(),
             ticket,
-            path: path.to_string(),
+            path: request_path,
             track: Box::new(track),
             prepared_source,
             track_eq_override,
@@ -1005,6 +1018,7 @@ fn enqueue_track_request(
 ) -> Result<(), String> {
     let load_id = request.load_id;
     let current_track = (*request.track).clone();
+    let pending_path = request.path.clone();
     tx.send(AudioCommand::LoadTrack(request)).map_err(|_| {
         "Audio thread is no longer running; track load was not accepted".to_string()
     })?;
@@ -1014,7 +1028,12 @@ fn enqueue_track_request(
     advance_track_revision(state);
     clear_playback(state);
     state.duration_secs = current_track.duration_secs;
-    state.current_track = Some(current_track);
+    state.current_track = Some(current_track.clone());
+    state.pending_load = Some(PendingLoad {
+        load_id,
+        track: current_track,
+        path: pending_path,
+    });
     Ok(())
 }
 
@@ -1091,6 +1110,7 @@ pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPla
         is_playing: false,
         current_track: None,
         current_path: None,
+        pending_load: None,
         queued_track: None,
         queued_path: None,
         position_secs: 0.0,
@@ -1124,16 +1144,24 @@ struct ReplacedTrackSlot {
     replacement: Track,
 }
 
+struct ReplacedPendingLoadSlot {
+    load_id: LoadId,
+    original_track: Track,
+    original_path: String,
+    replacement: Track,
+}
+
 #[derive(Default)]
 pub(crate) struct PlayerTrackReferenceSnapshot {
     track_revision: u64,
     current: Option<ReplacedTrackSlot>,
     queued: Option<ReplacedTrackSlot>,
+    pending_load: Option<ReplacedPendingLoadSlot>,
 }
 
 impl PlayerTrackReferenceSnapshot {
     fn is_empty(&self) -> bool {
-        self.current.is_none() && self.queued.is_none()
+        self.current.is_none() && self.queued.is_none() && self.pending_load.is_none()
     }
 }
 
@@ -1164,6 +1192,34 @@ fn replace_track_reference_in_slot(
     Some(original)
 }
 
+fn replace_pending_load_reference(
+    pending_load: &mut Option<PendingLoad>,
+    replacements: &HashMap<String, Track>,
+) -> Option<ReplacedPendingLoadSlot> {
+    let pending = pending_load.as_mut()?;
+    let updated = replacements.get(&pending.track.id)?;
+    let track_changed =
+        pending.track.id != updated.id || !same_track_metadata(&pending.track, updated);
+    let path_changed = pending.path != updated.file_path;
+    if !track_changed && !path_changed {
+        return None;
+    }
+    let replacement = updated.clone();
+    let change = ReplacedPendingLoadSlot {
+        load_id: pending.load_id,
+        original_track: pending.track.clone(),
+        original_path: pending.path.clone(),
+        replacement: replacement.clone(),
+    };
+    if track_changed {
+        pending.track = replacement.clone();
+    }
+    if path_changed {
+        pending.path = replacement.file_path;
+    }
+    Some(change)
+}
+
 fn replace_track_references_snapshot_in_state(
     state: &mut AudioPlayerInner,
     replacements: &HashMap<String, Track>,
@@ -1180,6 +1236,7 @@ fn replace_track_references_snapshot_in_state(
             &mut state.queued_path,
             replacements,
         ),
+        pending_load: replace_pending_load_reference(&mut state.pending_load, replacements),
     }
 }
 
@@ -1224,6 +1281,17 @@ fn restore_track_references_in_state(
             &mut state.queued_path,
             change,
         );
+    }
+    if let Some(change) = snapshot.pending_load.as_ref()
+        && let Some(pending) = state.pending_load.as_mut()
+        && pending.load_id == change.load_id
+        && pending.track.id == change.replacement.id
+        && same_track_metadata(&pending.track, &change.replacement)
+        && pending.path == change.replacement.file_path
+    {
+        pending.track = change.original_track.clone();
+        pending.path = change.original_path.clone();
+        changed = true;
     }
     changed
 }
@@ -1413,6 +1481,7 @@ mod tests {
             is_playing: true,
             current_track: None,
             current_path: Some("/music/broken.flac".into()),
+            pending_load: None,
             queued_track: None,
             queued_path: Some("/music/next.flac".into()),
             position_secs: 12.0,
@@ -1472,6 +1541,7 @@ mod tests {
             is_playing: false,
             current_track: None,
             current_path: None,
+            pending_load: None,
             queued_track: None,
             queued_path: None,
             position_secs: 0.0,
@@ -1585,6 +1655,7 @@ mod tests {
             is_playing: true,
             current_track: Some(make_track("current", "Old current")),
             current_path: Some("/music/current.mp3".into()),
+            pending_load: None,
             queued_track: Some(make_track("queued", "Old queued")),
             queued_path: Some("/music/queued.mp3".into()),
             position_secs: 42.0,

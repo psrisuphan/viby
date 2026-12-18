@@ -22,6 +22,13 @@ pub(crate) struct DuplicateAliasPlan {
     merged_tracks: HashMap<String, Track>,
 }
 
+pub(crate) struct DuplicateAliasMerge {
+    pub(crate) removed_tracks: usize,
+    /// Duplicate track ID to the freshly merged survivor row committed by the
+    /// transaction, so live playback references use the persisted metadata.
+    pub(crate) replacements: HashMap<String, Track>,
+}
+
 impl DuplicateAliasPlan {
     pub(crate) fn aliases(&self) -> &HashMap<String, String> {
         &self.aliases
@@ -548,10 +555,14 @@ impl Database {
     pub(crate) fn apply_duplicate_alias_reconciliation(
         &self,
         plan: &DuplicateAliasPlan,
-    ) -> SqlResult<usize> {
+    ) -> SqlResult<DuplicateAliasMerge> {
         if plan.groups.is_empty() {
-            return Ok(0);
+            return Ok(DuplicateAliasMerge {
+                removed_tracks: 0,
+                replacements: HashMap::new(),
+            });
         }
+        let mut replacements = HashMap::new();
         let conn = self.writer();
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
@@ -590,6 +601,7 @@ impl Database {
             )?;
             let mut survivor_override = load_eq_override(&tx, &survivor.id)?;
             for duplicate in &group.duplicates {
+                replacements.insert(duplicate.id.clone(), merged.clone());
                 tx.execute(
                     "UPDATE playlist_tracks SET track_id=?1 WHERE track_id=?2",
                     params![&survivor.id, &duplicate.id],
@@ -634,7 +646,10 @@ impl Database {
             }
         }
         tx.commit()?;
-        Ok(plan.removed_count())
+        Ok(DuplicateAliasMerge {
+            removed_tracks: plan.removed_count(),
+            replacements,
+        })
     }
 
     /// Merge duplicate-legacy tracks that resolve to the same physical file.
@@ -647,7 +662,9 @@ impl Database {
     pub fn reconcile_duplicate_alias_tracks(&self) -> SqlResult<usize> {
         let mut canonical_targets = path_identity::CanonicalTargetCache::default();
         let plan = self.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
-        self.apply_duplicate_alias_reconciliation(&plan)
+        Ok(self
+            .apply_duplicate_alias_reconciliation(&plan)?
+            .removed_tracks)
     }
 
     /// Remove tracks absent from successfully walked, non-empty library roots.

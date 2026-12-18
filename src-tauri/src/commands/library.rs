@@ -25,7 +25,7 @@ use crate::ArtworkCache;
 use crate::NormalizationAnalysisLock;
 use crate::ScanLock;
 use crate::error::AppError;
-use crate::library::database::{Database, TrackFingerprint};
+use crate::library::database::{Database, DuplicateAliasMerge, TrackFingerprint};
 use crate::library::metadata;
 use crate::library::path_identity;
 use crate::library::play_history::PlayHistoryWriter;
@@ -446,7 +446,7 @@ async fn run_bounded_scan_tasks<J, I, O, W, C>(
 }
 
 type AliasRemapCallback = Box<dyn FnOnce() + Send>;
-type AliasCommitApply = Box<dyn FnOnce() -> Result<usize, AppError> + Send>;
+type AliasCommitApply = Box<dyn FnOnce() -> Result<DuplicateAliasMerge, AppError> + Send>;
 type AliasCommitCallback = Box<dyn FnOnce(AliasCommitApply) -> Result<usize, AppError> + Send>;
 
 struct AliasRemap {
@@ -463,12 +463,15 @@ impl AliasRemap {
     }
 
     fn noop() -> Self {
-        Self::new(Box::new(|apply| apply()), Box::new(|| {}))
+        Self::new(
+            Box::new(|apply| apply().map(|merge| merge.removed_tracks)),
+            Box::new(|| {}),
+        )
     }
 
     fn commit(
         self,
-        apply: impl FnOnce() -> Result<usize, AppError> + Send + 'static,
+        apply: impl FnOnce() -> Result<DuplicateAliasMerge, AppError> + Send + 'static,
     ) -> Result<usize, AppError> {
         match (self.on_commit)(Box::new(apply)) {
             Ok(reconciled) => Ok(reconciled),
@@ -865,7 +868,7 @@ async fn run_guarded_library_scan(
         let commit_replacements = replacements.clone();
         let rollback_history_app = history_app.clone();
         let rollback_alias_keys = alias_keys.clone();
-        let rollback_callback: AliasRemapCallback = Box::new(move || {
+        let rollback_action: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if history_installed
                 && let Some(writer) = rollback_history_app.try_state::<PlayHistoryWriter>()
                 && let Err(error) = writer.remove_track_aliases(&rollback_alias_keys)
@@ -873,35 +876,18 @@ async fn run_guarded_library_scan(
                 eprintln!("[LibraryScan] Failed to roll back play-history track aliases: {error}");
             }
         });
-        let rollback_slot = Arc::new(Mutex::new(Some(rollback_callback)));
-        let rollback_for_commit = Arc::clone(&rollback_slot);
-        let rollback_for_remap = Arc::clone(&rollback_slot);
+        let rollback_for_commit = Arc::clone(&rollback_action);
+        let rollback_for_remap = Arc::clone(&rollback_action);
         Ok(AliasRemap::new(
             Box::new(move |apply| {
-                let rollback = rollback_for_commit
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take();
                 metadata_refresh::rekey_playback_track_aliases_with_commit(
                     &commit_app,
                     &commit_replacements,
-                    move || {
-                        if let Some(rollback) = rollback {
-                            rollback();
-                        }
-                    },
+                    move || rollback_for_commit(),
                     apply,
                 )
             }),
-            Box::new(move || {
-                if let Some(rollback) = rollback_for_remap
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take()
-                {
-                    rollback();
-                }
-            }),
+            Box::new(move || rollback_for_remap()),
         ))
     });
     run_guarded_library_scan_with(
@@ -3290,7 +3276,7 @@ mod tests {
             let rollback_writer = Arc::clone(&hook_writer);
             let alias_keys: Vec<String> = aliases.keys().cloned().collect();
             Ok(AliasRemap::new(
-                Box::new(|apply| apply()),
+                Box::new(|apply| apply().map(|merge| merge.removed_tracks)),
                 Box::new(move || {
                     rollback_writer.remove_track_aliases(&alias_keys).unwrap();
                 }),

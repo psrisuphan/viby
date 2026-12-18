@@ -249,6 +249,23 @@ pub(crate) fn playback_transition_is_locked() -> bool {
     PLAYBACK_TRANSITION_LOCK.try_lock().is_err()
 }
 
+/// Run `action` while the process-global transition mutex is poisoned, then
+/// clear the poison even if the action unwinds so later tests stay isolated.
+#[cfg(test)]
+pub(crate) fn with_poisoned_playback_transition_lock_for_test<T>(action: impl FnOnce() -> T) -> T {
+    let poisoned = std::panic::catch_unwind(|| {
+        let _guard = PLAYBACK_TRANSITION_LOCK.lock().expect("transition lock");
+        panic!("poison transition lock for test");
+    });
+    assert!(poisoned.is_err(), "transition lock must be poisoned");
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action));
+    PLAYBACK_TRANSITION_LOCK.clear_poison();
+    match outcome {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 #[cfg(test)]
 static PLAYBACK_TRANSITION_TEST_SERIAL: Mutex<()> = Mutex::new(());
 

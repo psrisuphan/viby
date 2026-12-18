@@ -678,6 +678,7 @@ mod concurrency_tests {
     fn stop_ticket_prevents_natural_completion_from_advancing_or_enqueueing_next() {
         use super::{AdvanceAttempt, AdvanceOutcome, advance_with_tickets};
 
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = PlaybackTransitionTickets::default();
         let source = tickets.issue_play();
         tickets.commit_source(source);

@@ -613,6 +613,99 @@ fn publish_with_transition_try_lock<P, T>(
     PeriodicPublish::Published(publish(&payload))
 }
 
+fn publish_progress_with_transition_lock<T>(
+    inner: &TrackedMutex<AudioPlayerInner>,
+    source_load_id: Option<LoadId>,
+    sink_position_secs: f64,
+    now: Instant,
+    publish: impl FnOnce(&PlaybackProgressPayload) -> T,
+) -> PeriodicPublish<T> {
+    publish_with_transition_try_lock(
+        inner,
+        |state| {
+            if !state.is_playing || !state.is_owned_by(source_load_id) {
+                return None;
+            }
+            update_position_from_sink(state, sink_position_secs, now);
+            advance_progress_sequence(state);
+            Some(PlaybackProgressPayload {
+                position_secs: state.position_secs,
+                duration_secs: state.duration_secs,
+                generation: state.progress_generation,
+                sequence: state.progress_sequence,
+            })
+        },
+        publish,
+    )
+}
+
+fn resolve_pending_load_target(
+    state: &AudioPlayerInner,
+    load_id: LoadId,
+    fallback_path: &str,
+    fallback_track: &Track,
+) -> Option<(String, Track)> {
+    if !state.is_load(load_id) {
+        return None;
+    }
+    Some(
+        state
+            .pending_load
+            .as_ref()
+            .filter(|pending| pending.load_id == load_id)
+            .map(|pending| (pending.path.clone(), pending.track.clone()))
+            .unwrap_or_else(|| (fallback_path.to_string(), fallback_track.clone())),
+    )
+}
+
+struct LoadedTrackInstall<'a> {
+    load_id: LoadId,
+    fallback_path: &'a str,
+    fallback_track: &'a Track,
+    play_after_load: bool,
+    seek_after_load: Option<f64>,
+    current_baseline: f64,
+    source_spec: DecodedTrackSpec,
+    output_summary: &'a OutputSummary,
+    seek_used_fallback: bool,
+}
+
+fn install_loaded_track_state(
+    state: &mut AudioPlayerInner,
+    install: LoadedTrackInstall<'_>,
+) -> bool {
+    let Some((path, track)) = resolve_pending_load_target(
+        state,
+        install.load_id,
+        install.fallback_path,
+        install.fallback_track,
+    ) else {
+        return false;
+    };
+    advance_track_revision(state);
+    state.is_playing = install.play_after_load;
+    state.duration_secs = track.duration_secs;
+    state.current_track = Some(track);
+    state.sink_baseline_secs = install.current_baseline;
+    state.position_secs = install.seek_after_load.unwrap_or(0.0);
+    state.current_path = Some(path);
+    state.clear_queued();
+    state.sample_rate = install.source_spec.sample_rate;
+    state.channels = install.source_spec.channels;
+    state.bits_per_sample = install.source_spec.bits_per_sample;
+    update_output_state(state, install.output_summary);
+    state.seek_position_offset = install
+        .seek_after_load
+        .filter(|_| install.seek_used_fallback)
+        .unwrap_or(0.0);
+    state.seek_guard_until = install
+        .seek_after_load
+        .filter(|_| !install.seek_used_fallback)
+        .map(|_| Instant::now() + Duration::from_millis(50));
+    state.pending_load = None;
+    true
+}
+
 // Only the worker owns the output session and its scheduling state.
 struct AudioRuntime {
     app_handle: AppHandle,
@@ -816,34 +909,42 @@ impl AudioRuntime {
     fn publish_due_progress(&mut self, is_playing: bool, now: Instant) {
         // Check deadlines before waiting for another command. A continuously
         // ready receiver must not starve the 10 Hz progress stream.
-        if progress_publication_due(
+        if !progress_publication_due(
             is_playing,
             self.session.is_some(),
             self.last_progress_event,
             now,
-        ) && let Some(active) = self.session.as_ref()
-        {
-            let progress = self.inner.lock().ok().and_then(|mut state| {
-                if !state.is_playing || !self.owns_state(&state) {
-                    return None;
-                }
-                update_position_from_sink(&mut state, active.sink.get_pos().as_secs_f64(), now);
-                advance_progress_sequence(&mut state);
-                Some(PlaybackProgressPayload {
-                    position_secs: state.position_secs,
-                    duration_secs: state.duration_secs,
-                    generation: state.progress_generation,
-                    sequence: state.progress_sequence,
-                })
-            });
-            if let Some(progress) = progress {
-                publish_progress_update(
-                    &self.app_handle,
-                    &progress,
-                    &mut self.last_media_progress_update,
-                    now,
-                );
+        ) {
+            return;
+        }
+        let Some(sink_position) = self
+            .session
+            .as_ref()
+            .map(|active| active.sink.get_pos().as_secs_f64())
+        else {
+            return;
+        };
+        let source_load_id = self.source_load_id;
+        let app_handle = self.app_handle.clone();
+        let mut media_progress_update = self.last_media_progress_update;
+        let outcome = publish_progress_with_transition_lock(
+            &self.inner,
+            source_load_id,
+            sink_position,
+            now,
+            |progress| {
+                publish_progress_update(&app_handle, progress, &mut media_progress_update, now);
+                media_progress_update
+            },
+        );
+        match outcome {
+            PeriodicPublish::Published(updated_media_progress) => {
+                self.last_media_progress_update = updated_media_progress;
                 self.last_progress_event = now;
+            }
+            PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                // Defer without advancing the deadline so the next loop retries
+                // once the transition lock is available.
             }
         }
     }
@@ -959,14 +1060,16 @@ impl AudioRuntime {
         let LoadTrackRequest {
             load_id,
             ticket,
-            path,
-            track,
+            path: request_path,
+            track: request_track,
             mut prepared_source,
             track_eq_override,
         } = request;
-        if !self.inner.lock().is_ok_and(|state| state.is_load(load_id)) {
+        let Some((mut path, mut track)) = self.inner.lock().ok().and_then(|state| {
+            resolve_pending_load_target(&state, load_id, &request_path, request_track.as_ref())
+        }) else {
             return ControlFlow::Continue(());
-        }
+        };
         if skipped_loads > 0 && playback_debug_enabled() {
             debug_log_event(
                 "audio_thread",
@@ -1087,6 +1190,15 @@ impl AudioRuntime {
             sink.set_volume(state.volume);
         }
 
+        if let Some((latest_path, latest_track)) = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|state| resolve_pending_load_target(&state, load_id, &path, &track))
+        {
+            path = latest_path;
+            track = latest_track;
+        }
         apply_track_eq_for_load(
             &self.eq_params,
             &self.global_eq_params,
@@ -1151,34 +1263,31 @@ impl AudioRuntime {
             sink.get_pos().as_secs_f64()
         };
 
-        {
+        let installed = {
             let Ok(mut state) = self.inner.lock() else {
                 return ControlFlow::Break(());
             };
-            if !state.is_load(load_id) {
-                return ControlFlow::Continue(());
-            }
-            if play_after_load {
+            let installed = install_loaded_track_state(
+                &mut state,
+                LoadedTrackInstall {
+                    load_id,
+                    fallback_path: &path,
+                    fallback_track: &track,
+                    play_after_load,
+                    seek_after_load,
+                    current_baseline,
+                    source_spec,
+                    output_summary: &output_summary,
+                    seek_used_fallback,
+                },
+            );
+            if installed && play_after_load {
                 sink.play();
             }
-            advance_track_revision(&mut state);
-            state.is_playing = play_after_load;
-            state.current_track = Some(track.as_ref().clone());
-            state.duration_secs = track.duration_secs;
-            state.sink_baseline_secs = current_baseline;
-            state.position_secs = seek_after_load.unwrap_or(0.0);
-            state.current_path = Some(path.clone());
-            state.clear_queued();
-            state.sample_rate = source_spec.sample_rate;
-            state.channels = source_spec.channels;
-            state.bits_per_sample = source_spec.bits_per_sample;
-            update_output_state(&mut state, &output_summary);
-            state.seek_position_offset = seek_after_load
-                .filter(|_| seek_used_fallback)
-                .unwrap_or(0.0);
-            state.seek_guard_until = seek_after_load
-                .filter(|_| !seek_used_fallback)
-                .map(|_| Instant::now() + Duration::from_millis(50));
+            installed
+        };
+        if !installed {
+            return ControlFlow::Continue(());
         }
 
         if playback_debug_enabled() {
@@ -3817,6 +3926,142 @@ mod tests {
     #[test]
     fn gapless_promotion_waits_for_successful_alias_merge_reconcile() {
         assert_promotion_waits_for_alias_merge(true);
+    }
+
+    #[test]
+    fn stale_queued_load_cannot_resurrect_alias_after_transition_rekey() {
+        use crate::audio::output::OutputSummary;
+        use crate::audio::player::AudioCommand;
+        use crate::audio::session::DecodedTrackSpec;
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+        use crate::playback::transition::{
+            PlaybackTransitionTicket, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = test_track("duplicate", 180.0);
+        let mut survivor = test_track("survivor", 180.0);
+        survivor.title = "Survivor title".to_string();
+        let (player, commands) = AudioPlayer::new_for_test();
+        player
+            .load_track_with_eq_override(
+                &duplicate.file_path,
+                duplicate.clone(),
+                None,
+                PlaybackTransitionTicket::INITIAL,
+            )
+            .expect("enqueue load");
+        let AudioCommand::LoadTrack(request) = commands.try_recv().expect("queued load") else {
+            panic!("expected a queued LoadTrack request");
+        };
+        assert_eq!(request.track.id, duplicate.id);
+        let queue = QueueState(std::sync::Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+
+        apply_playback_alias_merge_for_tests(&player, &queue, &replacements, || Ok(()))
+            .expect("alias merge rekeys live state and pending load");
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            survivor.id
+        );
+
+        let spec = DecodedTrackSpec {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: Some(16),
+        };
+        let output = OutputSummary {
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "f32".to_string(),
+            fallback_reason: None,
+        };
+        let installed = player.with_inner_for_tests(|inner| {
+            let mut state = inner.lock().expect("state lock");
+            super::install_loaded_track_state(
+                &mut state,
+                super::LoadedTrackInstall {
+                    load_id: request.load_id,
+                    fallback_path: &request.path,
+                    fallback_track: request.track.as_ref(),
+                    play_after_load: true,
+                    seek_after_load: Some(4.0),
+                    current_baseline: 0.0,
+                    source_spec: spec,
+                    output_summary: &output,
+                    seek_used_fallback: false,
+                },
+            )
+        });
+        assert!(installed, "queued load should install while still current");
+        let current = player.get_state().current_track.expect("current");
+        assert_eq!(current.id, survivor.id);
+        assert_eq!(current.title, "Survivor title");
+        assert_eq!(
+            player.track_paths_for_tests().0,
+            Some(survivor.file_path.clone())
+        );
+    }
+
+    #[test]
+    fn periodic_progress_publication_defers_while_transition_lock_is_held() {
+        use super::{PeriodicPublish, publish_progress_with_transition_lock};
+        use crate::audio::player::{TrackedMutex, initial_inner_state};
+        use crate::playback::preferences::PlaybackPreferences;
+        use crate::playback::transition::{
+            lock_playback_transition, serialize_playback_transition_test,
+        };
+
+        let _serial = serialize_playback_transition_test();
+        let load_id = LoadId::new(9);
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.load_id = load_id;
+        state.current_track = Some(test_track("A", 30.0));
+        state.duration_secs = 30.0;
+        state.is_playing = true;
+        state.position_secs = 1.0;
+        state.progress_generation = 4;
+        state.progress_sequence = 7;
+        state.track_revision = 3;
+        let inner = TrackedMutex::new(state);
+        let now = std::time::Instant::now();
+
+        {
+            let _transition = lock_playback_transition().expect("transition lock");
+            let outcome =
+                publish_progress_with_transition_lock(&inner, Some(load_id), 2.5, now, |_| {
+                    panic!("progress must not publish while a transition owns the lock")
+                });
+            assert!(matches!(outcome, PeriodicPublish::Busy));
+            let state = inner.lock().expect("state lock");
+            assert_eq!(state.position_secs, 1.0);
+            assert_eq!(state.progress_sequence, 7);
+            assert_eq!(state.track_revision, 3);
+        }
+
+        let outcome =
+            publish_progress_with_transition_lock(&inner, Some(load_id), 2.5, now, |progress| {
+                (
+                    progress.position_secs,
+                    progress.generation,
+                    progress.sequence,
+                )
+            });
+        match outcome {
+            PeriodicPublish::Published((position, generation, sequence)) => {
+                assert_eq!(position, 2.5);
+                assert_eq!(generation, 4);
+                assert_eq!(sequence, 8);
+            }
+            PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                panic!("progress should publish after the transition lock is released")
+            }
+        }
+        let state = inner.lock().expect("state lock");
+        assert_eq!(state.position_secs, 2.5);
+        assert_eq!(state.progress_sequence, 8);
     }
 
     #[test]

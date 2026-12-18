@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod history;
 mod library;
+pub(crate) use library::DuplicateAliasMerge;
 mod migrations;
 mod playlists;
 

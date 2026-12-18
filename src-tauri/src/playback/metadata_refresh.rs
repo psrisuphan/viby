@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::audio::player::{AudioPlayer, PlayerTrackReferenceSnapshot};
 use crate::error::AppError;
-use crate::library::database::Database;
+use crate::library::database::{Database, DuplicateAliasMerge};
 use crate::models::{QueuePayload, Track};
 
 use super::controls::emit_current_playback_state;
@@ -279,18 +279,24 @@ fn apply_playback_alias_merge<T>(
     replacements: &HashMap<String, Track>,
     publish: impl Fn(MetadataRefresh),
     on_failure: impl FnOnce(),
-    commit: impl FnOnce() -> Result<T, AppError>,
+    commit: impl FnOnce() -> Result<(T, HashMap<String, Track>), AppError>,
 ) -> Result<T, AppError> {
     if replacements.is_empty() {
         return match commit() {
-            Ok(value) => Ok(value),
+            Ok((value, _)) => Ok(value),
             Err(error) => {
                 on_failure();
                 Err(error)
             }
         };
     }
-    let _transition = lock_playback_transition()?;
+    let _transition = match lock_playback_transition() {
+        Ok(transition) => transition,
+        Err(error) => {
+            on_failure();
+            return Err(error);
+        }
+    };
     let (rekey_refresh, snapshot) =
         match rekey_playback_tracks_from_replacements(player, queue, replacements) {
             Ok(rekey) => rekey,
@@ -300,11 +306,11 @@ fn apply_playback_alias_merge<T>(
             }
         };
     match commit() {
-        Ok(value) => {
+        Ok((value, committed_replacements)) => {
             let refresh = match reconcile_playback_tracks_after_commit_locked(
                 player,
                 queue,
-                replacements,
+                &committed_replacements,
             ) {
                 Ok(reconcile) => rekey_refresh.combine(reconcile),
                 Err(error) => {
@@ -341,21 +347,28 @@ pub(crate) fn apply_playback_alias_merge_for_tests<T>(
     replacements: &HashMap<String, Track>,
     commit: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    apply_playback_alias_merge(player, queue, replacements, |_| {}, || {}, commit)
+    apply_playback_alias_merge(
+        player,
+        queue,
+        replacements,
+        |_| {},
+        || {},
+        || commit().map(|value| (value, HashMap::new())),
+    )
 }
 
 /// Re-key live player and queue references to the survivor's merged records,
 /// run the database merge commit, reconcile the live references with the
 /// committed rows, and publish all changes while holding the transition lock.
-pub(crate) fn rekey_playback_track_aliases_with_commit<T>(
+pub(crate) fn rekey_playback_track_aliases_with_commit(
     app: &AppHandle,
     replacements: &HashMap<String, Track>,
     on_failure: impl FnOnce(),
-    commit: impl FnOnce() -> Result<T, AppError>,
-) -> Result<T, AppError> {
+    commit: impl FnOnce() -> Result<DuplicateAliasMerge, AppError>,
+) -> Result<usize, AppError> {
     if replacements.is_empty() {
         return match commit() {
-            Ok(value) => Ok(value),
+            Ok(merge) => Ok(merge.removed_tracks),
             Err(error) => {
                 on_failure();
                 Err(error)
@@ -364,7 +377,7 @@ pub(crate) fn rekey_playback_track_aliases_with_commit<T>(
     }
     let Some(player) = app.try_state::<AudioPlayer>() else {
         return match commit() {
-            Ok(value) => Ok(value),
+            Ok(merge) => Ok(merge.removed_tracks),
             Err(error) => {
                 on_failure();
                 Err(error)
@@ -373,7 +386,7 @@ pub(crate) fn rekey_playback_track_aliases_with_commit<T>(
     };
     let Some(queue) = app.try_state::<QueueState>() else {
         return match commit() {
-            Ok(value) => Ok(value),
+            Ok(merge) => Ok(merge.removed_tracks),
             Err(error) => {
                 on_failure();
                 Err(error)
@@ -386,7 +399,13 @@ pub(crate) fn rekey_playback_track_aliases_with_commit<T>(
         replacements,
         |refresh| publish_metadata_refresh(app, &player, &queue, refresh),
         on_failure,
-        commit,
+        || {
+            let DuplicateAliasMerge {
+                removed_tracks,
+                replacements,
+            } = commit()?;
+            Ok((removed_tracks, replacements))
+        },
     )
 }
 
@@ -560,6 +579,19 @@ mod metadata_refresh_tests {
             player.get_state().current_track.expect("current").id,
             survivor.id
         );
+        assert_eq!(
+            player
+                .get_state()
+                .current_track
+                .expect("current")
+                .replaygain_track_gain,
+            Some(-5.0)
+        );
+
+        // Analysis updates the duplicate after the plan snapshot was built but
+        // before the merge transaction commits the fresh metadata.
+        db.update_track_normalization(&duplicate.id, -8.5, 0.75, "analysis")
+            .expect("update normalization after plan");
 
         // Simulate play_track/play_tracks preparing the duplicate row from the
         // pre-commit database, holding the transition lock while the merge
@@ -567,7 +599,7 @@ mod metadata_refresh_tests {
         let (prepared_tx, prepared_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let (installed_tx, installed_rx) = mpsc::channel();
-        thread::scope(|scope| {
+        let merge_result = thread::scope(|scope| {
             let duplicate_id = duplicate.id.clone();
             let db_ref = &db;
             let player_ref = &player;
@@ -590,13 +622,15 @@ mod metadata_refresh_tests {
             prepared_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("play prepared duplicate row");
-            db.apply_duplicate_alias_reconciliation(&plan)
+            let merge_result = db
+                .apply_duplicate_alias_reconciliation(&plan)
                 .expect("commit merge");
             release_tx.send(()).expect("release play");
             installed_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("play installed duplicate row");
             play.join().expect("play thread join");
+            merge_result
         });
 
         assert!(
@@ -609,17 +643,22 @@ mod metadata_refresh_tests {
             duplicate.id
         );
 
-        let refresh = reconcile_playback_tracks_after_commit(&player, &queue, &replacements)
-            .expect("post-commit reconcile");
+        let refresh =
+            reconcile_playback_tracks_after_commit(&player, &queue, &merge_result.replacements)
+                .expect("post-commit reconcile");
         assert!(refresh.player_changed);
         let current = player.get_state().current_track.expect("current");
         assert_eq!(current.id, survivor.id);
-        assert_eq!(current.normalization_source.as_deref(), Some("replaygain"));
-        assert_eq!(current.replaygain_track_gain, Some(-5.0));
+        assert_eq!(current.normalization_source.as_deref(), Some("analysis"));
+        assert_eq!(current.replaygain_track_gain, Some(-8.5));
+        assert_eq!(current.replaygain_track_peak, Some(0.75));
         let q = queue.0.lock().expect("queue lock");
         assert_eq!(q.len(), 2);
         assert!(q.get_tracks().iter().all(|track| {
-            track.id == survivor.id && track.normalization_source.as_deref() == Some("replaygain")
+            track.id == survivor.id
+                && track.normalization_source.as_deref() == Some("analysis")
+                && track.replaygain_track_gain == Some(-8.5)
+                && track.replaygain_track_peak == Some(0.75)
         }));
 
         drop(q);
@@ -1126,7 +1165,13 @@ mod metadata_refresh_tests {
             let queue_ref = &queue;
             let replacements_ref = &replacements;
             let published_ref = &published;
+            let duplicate_id = duplicate.id.clone();
+            let fresh_survivor = Track {
+                title: "Fresh merged title".to_string(),
+                ..survivor.clone()
+            };
             let merge = scope.spawn(move || {
+                let fresh_replacements = HashMap::from([(duplicate_id, fresh_survivor)]);
                 let result = super::apply_playback_alias_merge(
                     player_ref,
                     queue_ref,
@@ -1147,7 +1192,7 @@ mod metadata_refresh_tests {
                         release_commit_rx
                             .recv_timeout(Duration::from_secs(5))
                             .expect("wait for commit release");
-                        Ok::<_, crate::error::AppError>(7usize)
+                        Ok::<_, crate::error::AppError>((7usize, fresh_replacements))
                     },
                 );
                 merge_done_tx.send(result).expect("signal merge done");
@@ -1188,11 +1233,58 @@ mod metadata_refresh_tests {
         assert!(published.load(Ordering::SeqCst) >= 1);
         let current = player.get_state().current_track.expect("current track");
         assert_eq!(current.id, survivor.id);
-        assert_eq!(current.title, survivor.title);
+        assert_eq!(current.title, "Fresh merged title");
         let tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, survivor.id);
-        assert_eq!(tracks[0].title, survivor.title);
+        assert_eq!(tracks[0].title, "Fresh merged title");
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn poisoned_transition_lock_failure_runs_rollback_without_rekeying() {
+        use crate::error::AppError;
+        use crate::playback::transition::with_poisoned_playback_transition_lock_for_test;
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let duplicate = track("duplicate", "Duplicate title");
+        let survivor = track("survivor", "Survivor title");
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-alias-merge-poisoned-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 5.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+
+        let rolled_back = AtomicBool::new(false);
+        let committed = AtomicBool::new(false);
+        let failed = with_poisoned_playback_transition_lock_for_test(|| {
+            super::apply_playback_alias_merge::<()>(
+                &player,
+                &queue,
+                &replacements,
+                |_| panic!("failed merge must not publish"),
+                || rolled_back.store(true, Ordering::SeqCst),
+                || {
+                    committed.store(true, Ordering::SeqCst);
+                    Ok::<_, AppError>(((), HashMap::new()))
+                },
+            )
+        });
+        assert!(failed.is_err());
+        assert!(rolled_back.load(Ordering::SeqCst));
+        assert!(!committed.load(Ordering::SeqCst));
+        let current = player.get_state().current_track.expect("current track");
+        assert_eq!(current.id, duplicate.id);
+        assert_eq!(current.title, duplicate.title);
+        let tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, duplicate.id);
         let _ = std::fs::remove_file(prefs_path);
     }
 
@@ -1293,7 +1385,9 @@ mod metadata_refresh_tests {
                     0,
                     "provisional rekey state must not be published before commit fails"
                 );
-                Err::<(), _>(AppError::Other("injected merge failure".to_string()))
+                Err::<((), HashMap<String, Track>), _>(AppError::Other(
+                    "injected merge failure".to_string(),
+                ))
             },
         );
         assert!(result.is_err());
