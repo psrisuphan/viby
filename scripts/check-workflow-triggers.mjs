@@ -1,6 +1,54 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { parseRustToolchain } from "./rust-toolchain.mjs";
+
+function assertPinnedExternalActions(source, file) {
+  for (const [, rawTarget] of source.matchAll(
+    /^\s*(?:-\s+)?uses:\s*([^#\r\n]+)/gm,
+  )) {
+    const target = rawTarget.trim().replace(/^(['"])(.*)\1$/, "$2");
+    if (target.startsWith("./")) continue;
+    assert.match(
+      target,
+      /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/,
+      `${file}: external action ${target} must use a full commit SHA`,
+    );
+  }
+}
+
+const workflowDir = ".github/workflows";
+for (const file of readdirSync(workflowDir)) {
+  if (!/\.ya?ml$/.test(file)) continue;
+  assertPinnedExternalActions(
+    readFileSync(`${workflowDir}/${file}`, "utf8"),
+    file,
+  );
+}
+const actionsDir = ".github/actions";
+if (existsSync(actionsDir)) {
+  for (const file of readdirSync(actionsDir, { recursive: true })) {
+    if (!/\.ya?ml$/.test(file)) continue;
+    assertPinnedExternalActions(
+      readFileSync(`${actionsDir}/${file}`, "utf8"),
+      `${actionsDir}/${file}`,
+    );
+  }
+}
+const rustToolchain = parseRustToolchain(
+  readFileSync("rust-toolchain.toml", "utf8"),
+);
+assert.match(
+  rustToolchain.channel,
+  /^\d+\.\d+\.\d+$/,
+  "Rust must use an exact compiler version",
+);
+for (const component of ["clippy", "rustfmt"]) {
+  assert.ok(
+    rustToolchain.components?.includes(component),
+    `rust-toolchain.toml must include the ${component} component`,
+  );
+}
 
 const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
 
@@ -12,6 +60,34 @@ function block(source, key, indent) {
   return source
     .slice(match.index + match[0].length + 1)
     .split(new RegExp(`^ {0,${indent}}[^ #\\r\\n]`, "m"), 1)[0];
+}
+
+function nestedBlock(source, path) {
+  return path.reduce(
+    (current, [key, indent]) => block(current, key, indent),
+    source,
+  );
+}
+
+function jobBlock(workflowSource, jobName) {
+  return nestedBlock(workflowSource, [
+    ["jobs", 0],
+    [jobName, 2],
+  ]);
+}
+
+function splitSteps(stepsSource) {
+  return stepsSource.split(/^ {6}- /m).slice(1);
+}
+
+function stepsOf(workflowSource, jobName) {
+  return splitSteps(
+    nestedBlock(workflowSource, [
+      ["jobs", 0],
+      [jobName, 2],
+      ["steps", 4],
+    ]),
+  );
 }
 
 function field(source, key, indent) {
@@ -33,9 +109,7 @@ function condition(source) {
 }
 
 function pinnedActionStep(job, action) {
-  const steps = block(job, "steps", 4)
-    .split(/^ {6}- /m)
-    .slice(1);
+  const steps = splitSteps(block(job, "steps", 4));
   const prefix = `uses: ${action}@`;
   const matches = steps.filter((step) => step.startsWith(prefix));
   assert.equal(matches.length, 1, `expected exactly one ${action} step`);
@@ -54,13 +128,73 @@ assert.deepEqual(
   list(field(block(labelEvents, "pull_request", 2), "types", 4)).sort(),
   ["opened", "reopened", "synchronize"],
 );
-const labelJob = block(block(labeler, "jobs", 0), "labeler", 2);
+const labelJob = jobBlock(labeler, "labeler");
 assert.equal(
   condition(labelJob),
   "github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]'",
   "only same-repository PRs without a Dependabot author or actor may run the labeler",
 );
 assert.doesNotMatch(labelJob, /actions\/checkout@/);
+
+const security = readFileSync(".github/workflows/security.yml", "utf8");
+assert.equal(
+  field(
+    nestedBlock(security, [
+      ["on", 0],
+      ["push", 2],
+    ]),
+    "tags",
+    4,
+  ),
+  '["v*"]',
+  "release tags must trigger the Security workflow",
+);
+assert.equal(
+  condition(jobBlock(security, "codeql")),
+  "github.ref_type != 'tag'",
+  "CodeQL must not run for release tags",
+);
+const auditSteps = stepsOf(security, "rustsec");
+const auditDecision = auditSteps.find((step) =>
+  step.startsWith("name: Decide whether to audit Cargo dependencies"),
+);
+assert.ok(auditDecision, "rustsec must decide whether to audit once");
+assert.equal(
+  field(auditDecision, "id", 8),
+  "audit",
+  "rustsec decision step must publish its output",
+);
+assert.equal(
+  field(auditDecision, "if", 8),
+  undefined,
+  "rustsec decision step must run on every event",
+);
+assert.equal(
+  field(auditDecision, "REF_TYPE", 10),
+  `\${{ github.ref_type }}`,
+  "rustsec decision must inspect the ref type",
+);
+assert.equal(
+  field(auditDecision, "EVENT_NAME", 10),
+  `\${{ github.event_name }}`,
+  "rustsec decision must inspect the event name",
+);
+assert.match(
+  auditDecision,
+  /if \[\[ "\$REF_TYPE" == "tag" \|\| "\$EVENT_NAME" == "schedule" \|\| "\$EVENT_NAME" == "workflow_dispatch" \]\]; then\n\s+echo "required=true" >> "\$GITHUB_OUTPUT"/,
+  "release tags and scheduled/manual runs must force the advisory audit",
+);
+for (const stepPrefix of [
+  "uses: taiki-e/install-action@",
+  "name: Audit Rust dependencies",
+]) {
+  const step = auditSteps.find((candidate) => candidate.startsWith(stepPrefix));
+  assert.equal(
+    step ? field(step, "if", 8) : undefined,
+    "steps.audit.outputs.required == 'true'",
+    "rustsec install and audit steps must share the decision output",
+  );
+}
 
 const triggers = block(workflow, "on", 0);
 const pullRequest = block(triggers, "pull_request", 2);
@@ -106,7 +240,7 @@ assert.equal(
   `\${{ ${isPullRequest} && ${isLabelChange} && ${labelName} != 'release-bundle' && ' (unrelated label)' || '' }}`,
   "only unrelated PR label changes may get distinct check names",
 );
-const steps = plan.split(/^ {6}- /m).slice(1);
+const steps = splitSteps(block(plan, "steps", 4));
 const checkoutIndex = steps.indexOf(pinnedActionStep(plan, "actions/checkout"));
 assert.notEqual(checkoutIndex, -1, "plan must check out the repository");
 assert.match(steps[checkoutIndex], /^ {10}fetch-depth: 0$/m);
@@ -271,16 +405,40 @@ assert.throws(
   "workflow fixtures must reject Rust scripts that run before npm ci",
 );
 
+const rustToolchainAction = readFileSync(
+  ".github/actions/check-rust-toolchain/action.yml",
+  "utf8",
+);
+assert.match(
+  rustToolchainAction,
+  /^\s+using: composite$/m,
+  "Rust toolchain verification must be a composite action",
+);
+assert.match(
+  rustToolchainAction,
+  /^\s+run: bash scripts\/check-rust-toolchain\.sh$/m,
+  "the composite action must run the checked-in toolchain verifier",
+);
+
 function assertRustCacheWorkspace(jobBlock, jobName) {
-  const cacheUses = [
-    ...jobBlock.matchAll(/- uses:\s*Swatinem\/rust-cache@v2/g),
-  ];
-  assert.equal(cacheUses.length, 1, `${jobName} must configure one Rust cache`);
-  const cacheStart = cacheUses[0].index;
-  const nextStep = jobBlock.indexOf("\n      - ", cacheStart + 1);
-  const cacheStep = jobBlock.slice(
-    cacheStart,
-    nextStep < 0 ? undefined : nextStep,
+  const cacheStep = pinnedActionStep(jobBlock, "Swatinem/rust-cache");
+  const verifySteps = splitSteps(block(jobBlock, "steps", 4)).filter((step) =>
+    step
+      .split(/\r?\n/)
+      .some(
+        (line) =>
+          line.trim() === "uses: ./.github/actions/check-rust-toolchain",
+      ),
+  );
+  assert.equal(
+    verifySteps.length,
+    1,
+    `${jobName} must verify the pinned toolchain through the composite action`,
+  );
+  const verify = jobBlock.indexOf(verifySteps[0]);
+  assert.ok(
+    verify >= 0 && verify < jobBlock.indexOf(cacheStep),
+    `${jobName} must select the pinned compiler before caching`,
   );
   assert.equal(
     field(block(cacheStep, "with", 8), "cache-on-failure", 10),
@@ -303,6 +461,19 @@ assert.match(
   /if: github\.ref_type == 'tag'\s+shell: bash\s+run: node scripts\/release-version\.mjs "\$GITHUB_REF_NAME"/,
 );
 const upload = pinnedActionStep(packageBlock, "actions/upload-artifact");
+assert.deepEqual(
+  list(
+    field(
+      nestedBlock(packageBlock, [
+        ["strategy", 4],
+        ["matrix", 6],
+      ]),
+      "os",
+      8,
+    ),
+  ).sort(),
+  ["macos-latest", "ubuntu-22.04", "windows-latest"],
+);
 const buildIndex = packageBlock.indexOf("npm run tauri build -- --ci");
 const verifyIndex = packageBlock.search(
   /node scripts\/release-bundles\.mjs "\$\{\{ runner\.os \}\}"/,
@@ -320,9 +491,12 @@ execFileSync(
     "--test",
     "scripts/ci-plan.test.mjs",
     "scripts/check-clippy-baseline.test.mjs",
+    "scripts/measure-memory.test.mjs",
+    "scripts/rust-toolchain.test.mjs",
     "scripts/biome-budget.test.mjs",
     "scripts/release-version.test.mjs",
     "scripts/release-bundles.test.mjs",
+    "scripts/sample-native-resources.test.mjs",
   ],
   { stdio: "inherit" },
 );
