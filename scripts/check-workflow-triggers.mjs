@@ -367,6 +367,7 @@ execFileSync(
     "--test",
     "scripts/ci-plan.test.mjs",
     "scripts/check-clippy-baseline.test.mjs",
+    "scripts/measure-memory.test.mjs",
     "scripts/biome-budget.test.mjs",
     "scripts/release-version.test.mjs",
     "scripts/release-bundles.test.mjs",

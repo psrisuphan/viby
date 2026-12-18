@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const appDir = process.argv[2] ?? process.cwd();
 const route = process.argv[3] ?? "/?vibyTest=home";
@@ -99,6 +100,30 @@ function chromeProcessType(proc, rootPid) {
   if (type) return type;
   if (proc.comm === "cat") return "stdio-helper";
   return "unknown";
+}
+
+export async function cleanupBrowserProfile(
+  profileDir,
+  {
+    remove = (dir) =>
+      rm(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 4,
+        retryDelay: 250,
+      }),
+    reportError = (message, error) => {
+      console.error(message, error);
+      process.exitCode = 1;
+    },
+  } = {},
+) {
+  try {
+    await remove(profileDir);
+  } catch (error) {
+    // Report cleanup failure without replacing the benchmark's error.
+    reportError("Could not remove the browser profile:", error);
+  }
 }
 
 async function main() {
@@ -207,20 +232,16 @@ async function main() {
   } finally {
     if (chrome && chrome.exitCode === null) chrome.kill("SIGTERM");
     if (preview.exitCode === null) preview.kill("SIGTERM");
-    await rm(userDataDir, {
-      recursive: true,
-      force: true,
-      maxRetries: 4,
-      retryDelay: 250,
-    }).catch((error) => {
-      // Report cleanup failure without replacing the benchmark's error.
-      console.error("Could not remove the browser profile:", error);
-      process.exitCode = 1;
-    });
+    await cleanupBrowserProfile(userDataDir);
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
