@@ -64,6 +64,10 @@ export async function addToSavedPlaylist(id: string, trackIds: string[]) {
   );
 }
 
+export function clearIfSame<T>(current: T | null, completed: T): T | null {
+  return current === completed ? null : current;
+}
+
 export async function deleteSavedPlaylist({ id, name }: Playlist) {
   try {
     await writePlaylist(async () => {

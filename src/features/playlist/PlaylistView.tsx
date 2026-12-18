@@ -31,7 +31,7 @@ import {
 import { formatTime } from "../../shared/utils/formatTime";
 import SongTable from "../library/SongTable";
 import { useSettingsStore } from "../settings/settingsStore";
-import { deleteSavedPlaylist } from "./playlistMutations";
+import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
 import "./PlaylistView.css";
 
@@ -222,7 +222,7 @@ export default function PlaylistView() {
 
   const handleDeletePlaylist = async () => {
     if (activePlaylist && (await deleteSavedPlaylist(activePlaylist))) {
-      setDeletePlaylistId((id) => (id === activePlaylist.id ? null : id));
+      setDeletePlaylistId((id) => clearIfSame(id, activePlaylist.id));
     }
   };
 

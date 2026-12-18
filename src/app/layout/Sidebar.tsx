@@ -14,6 +14,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import FolderManagementModal from "../../features/library/FolderManagementModal";
 import { useLibraryStore } from "../../features/library/libraryStore";
 import {
+  clearIfSame,
   createSavedPlaylist,
   deleteSavedPlaylist,
 } from "../../features/playlist/playlistMutations";
@@ -65,9 +66,7 @@ export default function Sidebar() {
 
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [contextPlaylist, setContextPlaylist] = useState<Playlist | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{
-    playlist: Playlist;
-  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
   const [isToggleHovered, setIsToggleHovered] = useState(false);
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
 
@@ -109,8 +108,8 @@ export default function Sidebar() {
   };
 
   const handleDeletePlaylist = async () => {
-    if (deleteTarget && (await deleteSavedPlaylist(deleteTarget.playlist))) {
-      setDeleteTarget((target) => (target === deleteTarget ? null : target));
+    if (deleteTarget && (await deleteSavedPlaylist(deleteTarget))) {
+      setDeleteTarget((target) => clearIfSame(target, deleteTarget));
     }
   };
 
@@ -125,7 +124,7 @@ export default function Sidebar() {
       icon: <Trash2 size={14} />,
       isDanger: true,
       onClick: () => {
-        if (contextPlaylist) setDeleteTarget({ playlist: contextPlaylist });
+        if (contextPlaylist) setDeleteTarget(contextPlaylist);
         setMenuPos(null);
       },
     },
@@ -353,7 +352,7 @@ export default function Sidebar() {
       {deleteTarget && (
         <ConfirmDialog
           title="Delete Playlist?"
-          description={`Are you sure you want to delete “${deleteTarget.playlist.name}”? This action cannot be undone.`}
+          description={`Are you sure you want to delete “${deleteTarget.name}”? This action cannot be undone.`}
           confirmLabel="Delete"
           onConfirm={handleDeletePlaylist}
           onCancel={() => setDeleteTarget(null)}
