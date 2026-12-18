@@ -23,6 +23,10 @@ enum PlayHistoryCommand {
         aliases: HashMap<String, String>,
         acknowledgement: SyncSender<()>,
     },
+    RemoveAliases {
+        track_ids: Vec<String>,
+        acknowledgement: SyncSender<()>,
+    },
     Clear(SyncSender<Result<(), String>>),
     #[cfg(test)]
     Flush(SyncSender<()>),
@@ -134,6 +138,15 @@ impl PlayHistoryWriter {
                             aliases.extend(incoming);
                             let _ = acknowledgement.send(());
                         }
+                        PlayHistoryCommand::RemoveAliases {
+                            track_ids,
+                            acknowledgement,
+                        } => {
+                            for track_id in track_ids {
+                                aliases.remove(&track_id);
+                            }
+                            let _ = acknowledgement.send(());
+                        }
                         PlayHistoryCommand::Clear(acknowledgement) => {
                             let result = database
                                 .clear_play_history()
@@ -223,35 +236,30 @@ impl PlayHistoryWriter {
             return Ok(());
         }
         let (acknowledgement, installed) = mpsc::sync_channel(0);
-        let mut command = PlayHistoryCommand::Rekey {
+        self.enqueue_command_with_backpressure(PlayHistoryCommand::Rekey {
             aliases: aliases.clone(),
             acknowledgement,
-        };
-        loop {
-            let send_result = {
-                let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(sender) = sender.as_ref() else {
-                    return Err("play history writer has stopped".to_string());
-                };
-                self.stats.pending_commands.fetch_add(1, Ordering::SeqCst);
-                sender.try_send(command)
-            };
-            match send_result {
-                Ok(()) => break,
-                Err(TrySendError::Full(returned_command)) => {
-                    self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
-                    command = returned_command;
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
-                    return Err("play history writer has stopped".to_string());
-                }
-            }
-        }
+        })?;
         installed
             .recv()
             .map_err(|_| "play history writer stopped before aliases were installed".to_string())
+    }
+
+    /// Remove previously installed track ID aliases in worker FIFO order so a
+    /// failed reconciliation can restore duplicate IDs without leaving live
+    /// redirects behind.
+    pub(crate) fn remove_track_aliases(&self, track_ids: &[String]) -> Result<(), String> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let (acknowledgement, removed) = mpsc::sync_channel(0);
+        self.enqueue_command_with_backpressure(PlayHistoryCommand::RemoveAliases {
+            track_ids: track_ids.to_vec(),
+            acknowledgement,
+        })?;
+        removed
+            .recv()
+            .map_err(|_| "play history writer stopped before aliases were removed".to_string())
     }
 
     /// Clear history in the same FIFO as plays and wait until the clear commits.
@@ -261,9 +269,10 @@ impl PlayHistoryWriter {
             .map_err(|_| "play history writer stopped before clear completed".to_string())?
     }
 
-    fn enqueue_clear(&self) -> Result<Receiver<Result<(), String>>, String> {
-        let (acknowledgement, received) = mpsc::sync_channel(0);
-        let mut command = PlayHistoryCommand::Clear(acknowledgement);
+    fn enqueue_command_with_backpressure(
+        &self,
+        mut command: PlayHistoryCommand,
+    ) -> Result<(), String> {
         loop {
             let send_result = {
                 let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
@@ -274,7 +283,7 @@ impl PlayHistoryWriter {
                 sender.try_send(command)
             };
             match send_result {
-                Ok(()) => return Ok(received),
+                Ok(()) => return Ok(()),
                 Err(TrySendError::Full(returned_command)) => {
                     self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
                     command = returned_command;
@@ -286,6 +295,12 @@ impl PlayHistoryWriter {
                 }
             }
         }
+    }
+
+    fn enqueue_clear(&self) -> Result<Receiver<Result<(), String>>, String> {
+        let (acknowledgement, received) = mpsc::sync_channel(0);
+        self.enqueue_command_with_backpressure(PlayHistoryCommand::Clear(acknowledgement))?;
+        Ok(received)
     }
 
     /// Stop accepting commands and wait at most two seconds for the accepted
@@ -551,6 +566,32 @@ mod tests {
         assert_eq!(
             database.play_history_entries_for_test().unwrap(),
             [("survivor".to_string(), 111)]
+        );
+        writer.shutdown();
+    }
+
+    #[test]
+    fn removed_track_aliases_stop_redirecting_future_plays() {
+        let database = Database::open(":memory:").expect("in-memory database");
+        database.upsert_track(&sample_track("survivor")).unwrap();
+        database.upsert_track(&sample_track("duplicate")).unwrap();
+        let writer = PlayHistoryWriter::new(database.clone()).unwrap();
+
+        writer
+            .install_track_aliases(&HashMap::from([(
+                "duplicate".to_string(),
+                "survivor".to_string(),
+            )]))
+            .unwrap();
+        writer
+            .remove_track_aliases(&["duplicate".to_string()])
+            .unwrap();
+        writer.try_record_play_at("duplicate", "test", 222).unwrap();
+        writer.flush_for_test();
+
+        assert_eq!(
+            database.play_history_entries_for_test().unwrap(),
+            [("duplicate".to_string(), 222)]
         );
         writer.shutdown();
     }

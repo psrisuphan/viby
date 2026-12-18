@@ -18,6 +18,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::models::{RepeatMode, Track};
+use crate::playback::track_references::{
+    refresh_track_from_updates, replace_track_from_map, replace_tracks_in_place,
+    same_track_metadata, track_updates_by_id,
+};
 
 // =============================================================================
 // PlaybackQueue — the queue data structure
@@ -497,36 +501,57 @@ impl PlaybackQueue {
         if self.tracks.is_empty() || tracks.is_empty() {
             return false;
         }
-
-        let mut updates_by_id = HashMap::with_capacity(tracks.len());
-        for track in tracks {
-            // The first update for an ID wins, as with a linear search.
-            updates_by_id.entry(track.id.as_str()).or_insert(track);
-        }
-
+        let updates_by_id = track_updates_by_id(tracks);
         let mut changed = false;
         for current in &mut self.tracks {
-            if let Some(&updated) = updates_by_id.get(current.id.as_str())
-                && !same_track_metadata(current, updated)
-            {
-                *current = updated.clone();
-                changed = true;
-            }
+            changed |= refresh_track_from_updates(current, &updates_by_id);
         }
         changed
     }
 
     pub fn replace_track_references(&mut self, replacements: &HashMap<String, Track>) -> bool {
-        if self.tracks.is_empty() || replacements.is_empty() {
+        if self.tracks.is_empty() {
             return false;
         }
+        replace_tracks_in_place(&mut self.tracks, replacements)
+    }
 
+    pub(crate) fn replace_track_references_with_snapshot(
+        &mut self,
+        replacements: &HashMap<String, Track>,
+    ) -> (bool, QueueTrackReferenceSnapshot) {
+        if self.tracks.is_empty() || replacements.is_empty() {
+            return (false, QueueTrackReferenceSnapshot::default());
+        }
+        let mut changes = Vec::new();
+        for (index, current) in self.tracks.iter_mut().enumerate() {
+            let Some(replacement) = replacements.get(&current.id).cloned() else {
+                continue;
+            };
+            let original = current.clone();
+            if replace_track_from_map(current, replacements) {
+                changes.push(QueueTrackReferenceChange {
+                    index,
+                    original,
+                    replacement,
+                });
+            }
+        }
+        let changed = !changes.is_empty();
+        (changed, QueueTrackReferenceSnapshot(changes))
+    }
+
+    pub(crate) fn restore_track_references(
+        &mut self,
+        snapshot: &QueueTrackReferenceSnapshot,
+    ) -> bool {
         let mut changed = false;
-        for current in &mut self.tracks {
-            if let Some(updated) = replacements.get(&current.id)
-                && (current.id != updated.id || !same_track_metadata(current, updated))
+        for change in &snapshot.0 {
+            if let Some(current) = self.tracks.get_mut(change.index)
+                && current.id == change.replacement.id
+                && same_track_metadata(current, &change.replacement)
             {
-                *current = updated.clone();
+                *current = change.original.clone();
                 changed = true;
             }
         }
@@ -652,6 +677,15 @@ impl PlaybackQueue {
     }
 }
 
+struct QueueTrackReferenceChange {
+    index: usize,
+    original: Track,
+    replacement: Track,
+}
+
+#[derive(Default)]
+pub(crate) struct QueueTrackReferenceSnapshot(Vec<QueueTrackReferenceChange>);
+
 fn shuffle_indices(indices: &mut [usize]) {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -676,25 +710,6 @@ fn shuffle_indices(indices: &mut [usize]) {
         let j = (rng_state as usize) % (i + 1);
         indices.swap(i, j);
     }
-}
-
-fn same_track_metadata(left: &Track, right: &Track) -> bool {
-    left.title == right.title
-        && left.artist == right.artist
-        && left.album == right.album
-        && left.album_artist == right.album_artist
-        && left.genre == right.genre
-        && left.year == right.year
-        && left.track_number == right.track_number
-        && left.disc_number == right.disc_number
-        && left.duration_secs == right.duration_secs
-        && left.file_path == right.file_path
-        && left.file_size == right.file_size
-        && left.replaygain_track_gain == right.replaygain_track_gain
-        && left.replaygain_track_peak == right.replaygain_track_peak
-        && left.normalization_source == right.normalization_source
-        && left.file_modified_unix == right.file_modified_unix
-        && left.date_added == right.date_added
 }
 
 // Implement Default so callers can use PlaybackQueue::default()

@@ -4,20 +4,57 @@ use std::collections::HashMap;
 
 use tauri::{AppHandle, Manager};
 
-use crate::audio::player::AudioPlayer;
+use crate::audio::player::{AudioPlayer, PlayerTrackReferenceSnapshot};
 use crate::error::AppError;
 use crate::library::database::Database;
 use crate::models::{QueuePayload, Track};
 
 use super::controls::emit_current_playback_state;
 use super::events::emit_queue_payload_changed;
-use super::queue::QueueState;
+use super::queue::{PlaybackQueue, QueueState, QueueTrackReferenceSnapshot};
 use super::transition::lock_playback_transition;
 
 /// What a metadata refresh changed, so the caller decides which events to emit.
 struct MetadataRefresh {
     player_changed: bool,
     queue_payload: Option<QueuePayload>,
+}
+
+impl MetadataRefresh {
+    fn unchanged() -> Self {
+        Self {
+            player_changed: false,
+            queue_payload: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct PlaybackRekeySnapshot {
+    player: PlayerTrackReferenceSnapshot,
+    queue: QueueTrackReferenceSnapshot,
+}
+
+fn queue_payload_if_changed(queue: &PlaybackQueue, changed: bool) -> Option<QueuePayload> {
+    changed.then(|| QueuePayload {
+        tracks: queue.get_play_order_tracks(),
+        current_index: queue.get_current_index(),
+    })
+}
+
+fn publish_metadata_refresh(
+    app: &AppHandle,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    refresh: MetadataRefresh,
+) {
+    let queue_changed = refresh.queue_payload.is_some();
+    if let Some(payload) = refresh.queue_payload {
+        emit_queue_payload_changed(app, &payload);
+    }
+    if refresh.player_changed || queue_changed {
+        emit_current_playback_state(app, player, queue);
+    }
 }
 
 /// Re-reads the rows for tracks held by the player or queue and applies them to both.
@@ -38,10 +75,7 @@ fn refresh_playback_metadata_from_database(
     track_ids.sort_unstable();
     track_ids.dedup();
     if track_ids.is_empty() {
-        return Ok(MetadataRefresh {
-            player_changed: false,
-            queue_payload: None,
-        });
+        return Ok(MetadataRefresh::unchanged());
     }
 
     let tracks = db
@@ -57,10 +91,8 @@ fn refresh_playback_metadata_from_database(
             .0
             .lock()
             .map_err(|error| AppError::Other(error.to_string()))?;
-        q.refresh_track_metadata(&tracks).then(|| QueuePayload {
-            tracks: q.get_play_order_tracks(),
-            current_index: q.get_current_index(),
-        })
+        let changed = q.refresh_track_metadata(&tracks);
+        queue_payload_if_changed(&q, changed)
     };
     Ok(MetadataRefresh {
         player_changed,
@@ -75,56 +107,67 @@ pub(crate) fn refresh_playback_metadata(
     db: &Database,
 ) -> Result<(), AppError> {
     let refresh = refresh_playback_metadata_from_database(db, player, queue)?;
-    let queue_changed = refresh.queue_payload.is_some();
-    if let Some(payload) = refresh.queue_payload {
-        emit_queue_payload_changed(app, &payload);
-    }
-    if refresh.player_changed || queue_changed {
-        emit_current_playback_state(app, player, queue);
-    }
+    publish_metadata_refresh(app, player, queue, refresh);
     Ok(())
 }
 
-fn rekey_playback_tracks_from_database(
-    db: &Database,
+fn rekey_playback_tracks_from_replacements(
     player: &AudioPlayer,
     queue: &QueueState,
-    aliases: &HashMap<String, String>,
-) -> Result<MetadataRefresh, AppError> {
-    if aliases.is_empty() {
-        return Ok(MetadataRefresh {
-            player_changed: false,
-            queue_payload: None,
-        });
-    }
-    let mut survivor_ids: Vec<String> = aliases.values().cloned().collect();
-    survivor_ids.sort_unstable();
-    survivor_ids.dedup();
-    let survivors_by_id: HashMap<String, Track> = db
-        .get_tracks_by_ids(&survivor_ids)
-        .map_err(AppError::from)?
-        .into_iter()
-        .flatten()
-        .map(|track| (track.id.clone(), track))
-        .collect();
-    let mut replacements = HashMap::new();
-    for (duplicate, survivor) in aliases {
-        if let Some(track) = survivors_by_id.get(survivor) {
-            replacements.insert(duplicate.clone(), track.clone());
-        }
+    replacements: &HashMap<String, Track>,
+) -> Result<(MetadataRefresh, PlaybackRekeySnapshot), AppError> {
+    if replacements.is_empty() {
+        return Ok((
+            MetadataRefresh::unchanged(),
+            PlaybackRekeySnapshot::default(),
+        ));
     }
 
-    let player_changed = player.replace_track_references(&replacements);
+    let (player_changed, player_snapshot) =
+        player.replace_track_references_with_snapshot(replacements);
+    let queue_update = {
+        let mut q = queue
+            .0
+            .lock()
+            .map_err(|error| AppError::Other(error.to_string()));
+        q.map(|mut q| {
+            let (changed, snapshot) = q.replace_track_references_with_snapshot(replacements);
+            let payload = queue_payload_if_changed(&q, changed);
+            (payload, snapshot)
+        })
+    };
+    let (queue_payload, queue_snapshot) = match queue_update {
+        Ok(update) => update,
+        Err(error) => {
+            player.restore_track_references(&player_snapshot);
+            return Err(error);
+        }
+    };
+    Ok((
+        MetadataRefresh {
+            player_changed,
+            queue_payload,
+        },
+        PlaybackRekeySnapshot {
+            player: player_snapshot,
+            queue: queue_snapshot,
+        },
+    ))
+}
+
+fn restore_playback_tracks(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    snapshot: &PlaybackRekeySnapshot,
+) -> Result<MetadataRefresh, AppError> {
+    let player_changed = player.restore_track_references(&snapshot.player);
     let queue_payload = {
         let mut q = queue
             .0
             .lock()
             .map_err(|error| AppError::Other(error.to_string()))?;
-        q.replace_track_references(&replacements)
-            .then(|| QueuePayload {
-                tracks: q.get_play_order_tracks(),
-                current_index: q.get_current_index(),
-            })
+        let changed = q.restore_track_references(&snapshot.queue);
+        queue_payload_if_changed(&q, changed)
     };
     Ok(MetadataRefresh {
         player_changed,
@@ -132,38 +175,53 @@ fn rekey_playback_tracks_from_database(
     })
 }
 
-/// Re-key live player and queue references after duplicate alias tracks were
-/// merged, so the currently playing or queued duplicate IDs point at the
-/// survivor that still exists in the library.
+/// Re-key live player and queue references to the survivor's merged records so
+/// the currently playing or queued duplicate IDs point at the row that will
+/// remain after reconciliation. Returns a rollback action for failed merges.
 pub(crate) fn rekey_playback_track_aliases(
     app: &AppHandle,
-    db: &Database,
-    aliases: &HashMap<String, String>,
-) -> Result<(), AppError> {
-    if aliases.is_empty() {
-        return Ok(());
+    replacements: &HashMap<String, Track>,
+) -> Result<Box<dyn FnOnce() + Send>, AppError> {
+    if replacements.is_empty() {
+        return Ok(Box::new(|| {}));
     }
     let Some(player) = app.try_state::<AudioPlayer>() else {
-        return Ok(());
+        return Ok(Box::new(|| {}));
     };
     let Some(queue) = app.try_state::<QueueState>() else {
-        return Ok(());
+        return Ok(Box::new(|| {}));
     };
     let _transition = lock_playback_transition()?;
-    let refresh = rekey_playback_tracks_from_database(db, &player, &queue, aliases)?;
-    let queue_changed = refresh.queue_payload.is_some();
-    if let Some(payload) = refresh.queue_payload {
-        emit_queue_payload_changed(app, &payload);
-    }
-    if refresh.player_changed || queue_changed {
-        emit_current_playback_state(app, &player, &queue);
-    }
-    Ok(())
+    let (refresh, snapshot) =
+        rekey_playback_tracks_from_replacements(&player, &queue, replacements)?;
+    publish_metadata_refresh(app, &player, &queue, refresh);
+
+    let app = app.clone();
+    Ok(Box::new(move || {
+        let Some(player) = app.try_state::<AudioPlayer>() else {
+            return;
+        };
+        let Some(queue) = app.try_state::<QueueState>() else {
+            return;
+        };
+        let Ok(_transition) = lock_playback_transition() else {
+            return;
+        };
+        match restore_playback_tracks(&player, &queue, &snapshot) {
+            Ok(refresh) => publish_metadata_refresh(&app, &player, &queue, refresh),
+            Err(error) => {
+                eprintln!("[Playback] Failed to roll back track alias rekey: {error}");
+            }
+        }
+    }))
 }
 
 #[cfg(test)]
 mod metadata_refresh_tests {
-    use super::refresh_playback_metadata_from_database;
+    use super::{
+        refresh_playback_metadata_from_database, rekey_playback_tracks_from_replacements,
+        restore_playback_tracks,
+    };
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
     use crate::models::Track;
@@ -195,24 +253,22 @@ mod metadata_refresh_tests {
 
     #[test]
     fn reconciled_alias_rows_replace_live_player_and_queue_references() {
-        use super::rekey_playback_tracks_from_database;
         use std::collections::HashMap;
 
-        let db = Database::open(":memory:").expect("open library database");
         let survivor = track("survivor", "Survivor title");
-        db.upsert_track(&survivor).expect("seed survivor row");
         let duplicate = track("duplicate", "Duplicate title");
         let prefs_path =
             std::env::temp_dir().join(format!("viby-alias-rekey-{}.json", uuid::Uuid::new_v4()));
         let preferences = PlaybackPreferencesStore::open(&prefs_path);
         let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
         player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        player.seed_queued_track_for_tests(duplicate.clone());
         let queue = QueueState(Mutex::new(PlaybackQueue::new()));
-        queue.0.lock().expect("queue lock").add(duplicate);
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
 
-        let aliases = HashMap::from([("duplicate".to_string(), "survivor".to_string())]);
-        let refresh =
-            rekey_playback_tracks_from_database(&db, &player, &queue, &aliases).expect("rekey");
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let (refresh, _snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &queue, &replacements).expect("rekey");
         assert!(refresh.player_changed);
         let payload = refresh.queue_payload.expect("queue changed");
         assert_eq!(payload.tracks[0].id, "survivor");
@@ -222,8 +278,123 @@ mod metadata_refresh_tests {
         assert_eq!(current.id, "survivor");
         assert_eq!(current.title, "Survivor title");
         assert_eq!(snapshot.position_secs, 12.0);
+        assert_eq!(
+            player.track_paths_for_tests(),
+            (
+                Some(survivor.file_path.clone()),
+                Some(survivor.file_path.clone())
+            )
+        );
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn rekey_rollback_restores_player_and_queue_references() {
+        use std::collections::HashMap;
+
+        let survivor = track("survivor", "Survivor title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-alias-rollback-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        player.seed_queued_track_for_tests(duplicate.clone());
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+        let (_refresh, snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &queue, &replacements).expect("rekey");
+        let restored = restore_playback_tracks(&player, &queue, &snapshot).expect("restore");
+        assert!(restored.player_changed);
+        let payload = restored.queue_payload.expect("queue restored");
+        assert_eq!(payload.tracks[0].id, "duplicate");
+        assert_eq!(payload.tracks[0].title, "Duplicate title");
+        let state = player.get_state();
+        assert_eq!(state.current_track.expect("current track").id, "duplicate");
+        assert_eq!(
+            player.track_paths_for_tests(),
+            (
+                Some(duplicate.file_path.clone()),
+                Some(duplicate.file_path.clone())
+            )
+        );
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconciled_alias_rekey_uses_merged_plan_metadata_before_database_commit() {
+        use crate::library::path_identity::CanonicalTargetCache;
+        use std::os::unix::fs::symlink;
+
+        let directory =
+            std::env::temp_dir().join(format!("viby-metadata-plan-rekey-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).expect("create temp directory");
+        let directory = directory.canonicalize().expect("canonical temp directory");
+        let target = directory.join("survivor.wav");
+        let alias = directory.join("duplicate.wav");
+        std::fs::write(&target, b"audio fixture").expect("write target fixture");
+        symlink(&target, &alias).expect("create alias symlink");
+
+        let db = Database::open(":memory:").expect("open library database");
+        let mut survivor = track("survivor", "Survivor title");
+        survivor.file_path = target.to_string_lossy().into_owned();
+        survivor.date_added = "2024-02-01T00:00:00Z".to_string();
+        survivor.file_modified_unix = Some(10);
+        let mut duplicate = track("duplicate", "Duplicate title");
+        duplicate.file_path = alias.to_string_lossy().into_owned();
+        duplicate.date_added = "2024-01-01T00:00:00Z".to_string();
+        duplicate.replaygain_track_gain = Some(-7.5);
+        duplicate.replaygain_track_peak = Some(0.9);
+        duplicate.normalization_source = Some("replaygain".to_string());
+        duplicate.file_modified_unix = Some(20);
+        db.upsert_track(&survivor).expect("seed survivor");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-plan-rekey-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 7.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db
+            .plan_duplicate_alias_reconciliation(&mut cache)
+            .expect("plan reconciliation");
+        let replacements = plan.replacements();
+        // The database still holds the pre-merge survivor row here.
+        let stored_before = db.get_track("survivor").expect("read survivor").unwrap();
+        assert_eq!(stored_before.normalization_source, None);
+
+        let (refresh, _snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &queue, &replacements).expect("rekey");
+        let payload = refresh.queue_payload.expect("queue changed");
+        let rekeyed = &payload.tracks[0];
+        assert_eq!(rekeyed.id, "survivor");
+        assert_eq!(rekeyed.file_path, survivor.file_path);
+        assert_eq!(rekeyed.date_added, "2024-01-01T00:00:00Z");
+        assert_eq!(rekeyed.file_modified_unix, Some(20));
+        assert_eq!(rekeyed.replaygain_track_gain, Some(-7.5));
+        assert_eq!(rekeyed.replaygain_track_peak, Some(0.9));
+        assert_eq!(rekeyed.normalization_source.as_deref(), Some("replaygain"));
+
+        let snapshot = player.get_state();
+        let current = snapshot.current_track.expect("current track");
+        assert_eq!(current.id, "survivor");
+        assert_eq!(current.normalization_source.as_deref(), Some("replaygain"));
+        assert_eq!(current.replaygain_track_gain, Some(-7.5));
+        assert_eq!(
+            player.track_paths_for_tests().0.as_deref(),
+            Some(survivor.file_path.as_str())
+        );
+
         drop(db);
-        let _ = std::fs::remove_file(&prefs_path);
+        let _ = std::fs::remove_file(prefs_path);
+        std::fs::remove_dir_all(directory).expect("remove temp directory");
     }
 
     #[test]

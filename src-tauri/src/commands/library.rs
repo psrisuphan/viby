@@ -445,7 +445,15 @@ async fn run_bounded_scan_tasks<J, I, O, W, C>(
     }
 }
 
-type AliasRemapHook = Arc<dyn Fn(&HashMap<String, String>) + Send + Sync>;
+type AliasRemapRollback = Box<dyn FnOnce() + Send>;
+type AliasRemapHook = Arc<
+    dyn Fn(
+            &HashMap<String, String>,
+            &HashMap<String, Track>,
+        ) -> Result<AliasRemapRollback, AppError>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Debug, Default)]
 struct ScanSummary {
@@ -806,21 +814,48 @@ async fn run_guarded_library_scan(
 ) -> Result<ScanPayload, AppError> {
     let history_app = app.clone();
     let playback_app = app.clone();
-    let playback_db = db.clone();
-    let alias_hook: AliasRemapHook = Arc::new(move |aliases: &HashMap<String, String>| {
+    let alias_hook: AliasRemapHook = Arc::new(move |aliases, replacements| {
         if aliases.is_empty() {
-            return;
+            return Ok(Box::new(|| {}));
         }
-        if let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
-            && let Err(error) = writer.install_track_aliases(aliases)
-        {
-            eprintln!("[LibraryScan] Failed to install play-history track aliases: {error}");
+        let history_app = history_app.clone();
+        let playback_app = playback_app.clone();
+        let alias_keys: Vec<String> = aliases.keys().cloned().collect();
+        let mut history_installed = false;
+        if let Some(writer) = history_app.try_state::<PlayHistoryWriter>() {
+            writer.install_track_aliases(aliases).map_err(|error| {
+                AppError::Other(format!(
+                    "Failed to install play-history track aliases: {error}"
+                ))
+            })?;
+            history_installed = true;
         }
-        if let Err(error) =
-            metadata_refresh::rekey_playback_track_aliases(&playback_app, &playback_db, aliases)
-        {
-            eprintln!("[LibraryScan] Failed to rekey playback track aliases: {error}");
-        }
+        let playback_rollback = match metadata_refresh::rekey_playback_track_aliases(
+            &playback_app,
+            replacements,
+        ) {
+            Ok(rollback) => rollback,
+            Err(error) => {
+                if history_installed
+                    && let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
+                    && let Err(remove_error) = writer.remove_track_aliases(&alias_keys)
+                {
+                    eprintln!(
+                        "[LibraryScan] Failed to roll back play-history track aliases: {remove_error}"
+                    );
+                }
+                return Err(error);
+            }
+        };
+        Ok(Box::new(move || {
+            playback_rollback();
+            if history_installed
+                && let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
+                && let Err(error) = writer.remove_track_aliases(&alias_keys)
+            {
+                eprintln!("[LibraryScan] Failed to roll back play-history track aliases: {error}");
+            }
+        }))
     });
     run_guarded_library_scan_with(
         &db,
@@ -970,10 +1005,19 @@ where
         run_guarded_worker(guard.as_ref(), "Scan preparation", move || {
             let mut canonical_targets = path_identity::CanonicalTargetCache::default();
             let plan = reader.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
-            if let Some(hook) = alias_hook.as_ref() {
-                hook(plan.aliases());
-            }
-            let reconciled = reader.apply_duplicate_alias_reconciliation(&plan)?;
+            let replacements = plan.replacements();
+            let rollback: AliasRemapRollback = if let Some(hook) = alias_hook.as_ref() {
+                hook(plan.aliases(), &replacements)?
+            } else {
+                Box::new(|| {})
+            };
+            let reconciled = match reader.apply_duplicate_alias_reconciliation(&plan) {
+                Ok(reconciled) => reconciled,
+                Err(error) => {
+                    rollback();
+                    return Err(error.into());
+                }
+            };
             let existing_by_path = reader
                 .get_track_fingerprints()?
                 .into_iter()
@@ -1657,11 +1701,11 @@ pub fn get_recently_added_tracks(db: State<'_, Database>) -> Result<Vec<Track>, 
 #[cfg(test)]
 mod tests {
     use super::{
-        AliasRemapHook, FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, OwnedScanGuard,
-        STANDARD_ARTWORK_SIZE, ScanGuard, ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE,
-        artwork_size_from_query, artwork_source_key, build_reveal_command, fetch_raw_artwork,
-        fetch_sized_artwork, finish_scan, normalize_windows_explorer_path, prune_scanned_roots,
-        read_bounded_artwork, register_library_folders, resize_artwork,
+        AliasRemapHook, AliasRemapRollback, FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS,
+        OwnedScanGuard, STANDARD_ARTWORK_SIZE, ScanGuard, ScanIssue, ScanSummary,
+        THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query, artwork_source_key, build_reveal_command,
+        fetch_raw_artwork, fetch_sized_artwork, finish_scan, normalize_windows_explorer_path,
+        prune_scanned_roots, read_bounded_artwork, register_library_folders, resize_artwork,
         resolve_track_path_to_reveal, run_bounded_scan_tasks, run_clear_play_history_blocking,
         run_guarded_library_scan_with, run_guarded_worker, scan_folders, scan_library_inner,
         scan_library_inner_with_folders, scan_library_inner_with_folders_guarded,
@@ -1814,7 +1858,8 @@ mod tests {
             let guard = OwnedScanGuard::from_release(move || release_lock.release());
             let events = Arc::new(Mutex::new(Vec::new()));
             let terminal_events = Arc::clone(&events);
-            let alias_hook: AliasRemapHook = Arc::new(|_| {});
+            let alias_hook: AliasRemapHook =
+                Arc::new(|_, _| Ok(Box::new(|| {}) as AliasRemapRollback));
             let before_terminal_lock = Arc::clone(&lock);
             let terminal_lock = Arc::clone(&lock);
             let before_terminal_db = db.clone();
@@ -3059,10 +3104,13 @@ mod tests {
 
         let (hook_called_tx, hook_called_rx) = mpsc::channel();
         let scan_writer = Arc::clone(&writer);
-        let alias_hook: AliasRemapHook = Arc::new(move |aliases: &HashMap<String, String>| {
-            hook_called_tx.send(()).unwrap();
-            scan_writer.install_track_aliases(aliases).unwrap();
-        });
+        let alias_hook: AliasRemapHook = Arc::new(
+            move |aliases: &HashMap<String, String>, _replacements: &HashMap<String, Track>| {
+                hook_called_tx.send(()).unwrap();
+                scan_writer.install_track_aliases(aliases).unwrap();
+                Ok(Box::new(|| {}) as AliasRemapRollback)
+            },
+        );
         let scan_db = db.clone();
         let scan_thread = thread::spawn(move || {
             let mut summary = ScanSummary::default();
@@ -3114,6 +3162,125 @@ mod tests {
                 .iter()
                 .all(|(track_id, _)| track_id == "legacy-target")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn alias_hook_failure_aborts_reconciliation_without_deleting_duplicates() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestTempDir::new("viby-scan-hook-failure");
+        let library = temp.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let target = library.join("song.wav");
+        let alias = library.join("alias.wav");
+        write_valid_wav(&target);
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let target_track = track_for_path("legacy-target", &target);
+        let alias_track = track_for_path("legacy-alias", &alias);
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+
+        let hook_saw_alias = Arc::new(AtomicBool::new(false));
+        let check = Arc::clone(&hook_saw_alias);
+        let alias_hook: AliasRemapHook = Arc::new(move |aliases, _replacements| {
+            if aliases.get("legacy-alias").map(String::as_str) == Some("legacy-target") {
+                check.store(true, Ordering::SeqCst);
+            }
+            Err(AppError::Other("injected alias hook failure".to_string()))
+        });
+        let scan_db = db.clone();
+        let outcome = thread::spawn(move || {
+            let mut summary = ScanSummary::default();
+            let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders_guarded(
+                &scan_db,
+                &mut summary,
+                vec![library.to_string_lossy().into_owned()],
+                None,
+                Some(alias_hook),
+                |_, _| {},
+            ));
+            finish_scan(&summary, outcome, |_, _| {})
+        })
+        .join()
+        .unwrap();
+
+        assert!(outcome.is_err());
+        assert!(hook_saw_alias.load(Ordering::SeqCst));
+        assert!(db.get_track(&target_track.id).unwrap().is_some());
+        assert!(db.get_track(&alias_track.id).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_merge_transaction_rolls_back_installed_aliases_and_keeps_duplicates() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestTempDir::new("viby-scan-merge-failure");
+        let library = temp.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let target = library.join("song.wav");
+        let alias = library.join("alias.wav");
+        write_valid_wav(&target);
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let target_track = track_for_path("legacy-target", &target);
+        let alias_track = track_for_path("legacy-alias", &alias);
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        db.execute_batch_for_test(
+            "CREATE TRIGGER reject_duplicate_delete
+             BEFORE DELETE ON tracks WHEN OLD.id='legacy-alias'
+             BEGIN SELECT RAISE(ABORT, 'injected reconciliation failure'); END;",
+        )
+        .unwrap();
+        let writer = Arc::new(PlayHistoryWriter::new(db.clone()).unwrap());
+
+        let hook_writer = Arc::clone(&writer);
+        let alias_hook: AliasRemapHook = Arc::new(move |aliases, _replacements| {
+            hook_writer.install_track_aliases(aliases).unwrap();
+            let rollback_writer = Arc::clone(&hook_writer);
+            let alias_keys: Vec<String> = aliases.keys().cloned().collect();
+            Ok(Box::new(move || {
+                rollback_writer.remove_track_aliases(&alias_keys).unwrap();
+            }) as AliasRemapRollback)
+        });
+        let scan_db = db.clone();
+        let outcome = thread::spawn(move || {
+            let mut summary = ScanSummary::default();
+            let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders_guarded(
+                &scan_db,
+                &mut summary,
+                vec![library.to_string_lossy().into_owned()],
+                None,
+                Some(alias_hook),
+                |_, _| {},
+            ));
+            finish_scan(&summary, outcome, |_, _| {})
+        })
+        .join()
+        .unwrap();
+
+        assert!(outcome.is_err());
+        assert!(db.get_track(&target_track.id).unwrap().is_some());
+        assert!(db.get_track(&alias_track.id).unwrap().is_some());
+
+        writer
+            .try_record_play("legacy-alias", "after-failed-merge")
+            .unwrap();
+        assert_eq!(
+            writer.shutdown(),
+            PlayHistoryShutdownOutcome::Completed {
+                persisted_records: 1,
+                failed_records: 0,
+            }
+        );
+        let entries = db.play_history_entries_for_test().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "legacy-alias");
     }
 
     #[cfg(unix)]

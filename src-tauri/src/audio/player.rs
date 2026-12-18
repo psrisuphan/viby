@@ -27,6 +27,7 @@
 //   - `Box<dyn Error>` → like `any` for errors — can hold any error type
 // =============================================================================
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,9 @@ use crate::models::{
 };
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
 use crate::playback::queue::QueueState;
+use crate::playback::track_references::{
+    refresh_track_from_updates, same_track_metadata, track_updates_by_id,
+};
 
 pub(crate) fn playback_debug_enabled() -> bool {
     std::env::var("VIBY_PLAYBACK_DEBUG")
@@ -528,6 +532,22 @@ impl AudioPlayer {
         state.position_secs = position_secs;
     }
 
+    /// Place a track in the preloaded next slot.
+    #[cfg(test)]
+    pub(crate) fn seed_queued_track_for_tests(&self, track: Track) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.queued_path = Some(track.file_path.clone());
+        state.queued_track = Some(track);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn track_paths_for_tests(&self) -> (Option<String>, Option<String>) {
+        self.inner
+            .lock()
+            .map(|state| (state.current_path.clone(), state.queued_path.clone()))
+            .unwrap_or((None, None))
+    }
+
     // =========================================================================
     // Public API — these methods are called from Tauri command handlers
     // =========================================================================
@@ -789,14 +809,23 @@ impl AudioPlayer {
         refresh_track_metadata_in_state(&mut state, tracks)
     }
 
-    pub(crate) fn replace_track_references(
+    pub(crate) fn replace_track_references_with_snapshot(
         &self,
-        replacements: &std::collections::HashMap<String, Track>,
-    ) -> bool {
+        replacements: &HashMap<String, Track>,
+    ) -> (bool, PlayerTrackReferenceSnapshot) {
+        let Ok(mut state) = self.inner.lock() else {
+            return (false, PlayerTrackReferenceSnapshot::default());
+        };
+        let snapshot = replace_track_references_snapshot_in_state(&mut state, replacements);
+        let changed = !snapshot.is_empty();
+        (changed, snapshot)
+    }
+
+    pub(crate) fn restore_track_references(&self, snapshot: &PlayerTrackReferenceSnapshot) -> bool {
         let Ok(mut state) = self.inner.lock() else {
             return false;
         };
-        replace_track_references_in_state(&mut state, replacements)
+        restore_track_references_in_state(&mut state, snapshot)
     }
 
     /// Snapshot state for an event publication and advance its ordering cursor.
@@ -958,58 +987,121 @@ fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
     }
 }
 
-fn replace_track_references_in_state(
+#[derive(Clone)]
+struct ReplacedTrackSlot {
+    original_track: Option<Track>,
+    original_path: Option<String>,
+    replacement: Track,
+}
+
+#[derive(Default)]
+pub(crate) struct PlayerTrackReferenceSnapshot {
+    current: Option<ReplacedTrackSlot>,
+    queued: Option<ReplacedTrackSlot>,
+}
+
+impl PlayerTrackReferenceSnapshot {
+    fn is_empty(&self) -> bool {
+        self.current.is_none() && self.queued.is_none()
+    }
+}
+
+fn replace_track_reference_in_slot(
+    track: &mut Option<Track>,
+    path: &mut Option<String>,
+    replacements: &HashMap<String, Track>,
+) -> Option<ReplacedTrackSlot> {
+    let current = track.as_ref()?;
+    let updated = replacements.get(&current.id)?;
+    let track_changed = current.id != updated.id || !same_track_metadata(current, updated);
+    let path_changed = path.as_deref() != Some(updated.file_path.as_str());
+    if !track_changed && !path_changed {
+        return None;
+    }
+    let replacement = updated.clone();
+    let original = ReplacedTrackSlot {
+        original_track: track.clone(),
+        original_path: path.clone(),
+        replacement: replacement.clone(),
+    };
+    if track_changed {
+        *track = Some(replacement.clone());
+    }
+    if path_changed {
+        *path = Some(replacement.file_path.clone());
+    }
+    Some(original)
+}
+
+fn replace_track_references_snapshot_in_state(
     state: &mut AudioPlayerInner,
-    replacements: &std::collections::HashMap<String, Track>,
+    replacements: &HashMap<String, Track>,
+) -> PlayerTrackReferenceSnapshot {
+    PlayerTrackReferenceSnapshot {
+        current: replace_track_reference_in_slot(
+            &mut state.current_track,
+            &mut state.current_path,
+            replacements,
+        ),
+        queued: replace_track_reference_in_slot(
+            &mut state.queued_track,
+            &mut state.queued_path,
+            replacements,
+        ),
+    }
+}
+
+fn restore_track_reference_in_slot(
+    track: &mut Option<Track>,
+    path: &mut Option<String>,
+    change: &ReplacedTrackSlot,
+) -> bool {
+    let matches_replacement = track.as_ref().is_some_and(|current| {
+        current.id == change.replacement.id && same_track_metadata(current, &change.replacement)
+    }) && path.as_deref() == Some(change.replacement.file_path.as_str());
+    if !matches_replacement {
+        return false;
+    }
+    *track = change.original_track.clone();
+    *path = change.original_path.clone();
+    true
+}
+
+fn restore_track_references_in_state(
+    state: &mut AudioPlayerInner,
+    snapshot: &PlayerTrackReferenceSnapshot,
 ) -> bool {
     let mut changed = false;
-    for current in [&mut state.current_track, &mut state.queued_track]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(updated) = replacements.get(&current.id)
-            && (current.id != updated.id || !same_track_metadata(current, updated))
-        {
-            *current = updated.clone();
-            changed = true;
-        }
+    if let Some(change) = snapshot.current.as_ref() {
+        changed |= restore_track_reference_in_slot(
+            &mut state.current_track,
+            &mut state.current_path,
+            change,
+        );
+    }
+    if let Some(change) = snapshot.queued.as_ref() {
+        changed |= restore_track_reference_in_slot(
+            &mut state.queued_track,
+            &mut state.queued_path,
+            change,
+        );
     }
     changed
 }
 
 fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track]) -> bool {
+    if tracks.is_empty() {
+        return false;
+    }
+    let updates = track_updates_by_id(tracks);
     let mut changed = false;
     for current in [&mut state.current_track, &mut state.queued_track]
         .into_iter()
         .flatten()
     {
-        if let Some(updated) = tracks.iter().find(|track| track.id == current.id)
-            && !same_track_metadata(current, updated)
-        {
-            *current = updated.clone();
-            changed = true;
-        }
+        changed |= refresh_track_from_updates(current, &updates);
     }
     changed
-}
-
-fn same_track_metadata(left: &Track, right: &Track) -> bool {
-    left.title == right.title
-        && left.artist == right.artist
-        && left.album == right.album
-        && left.album_artist == right.album_artist
-        && left.genre == right.genre
-        && left.year == right.year
-        && left.track_number == right.track_number
-        && left.disc_number == right.disc_number
-        && left.duration_secs == right.duration_secs
-        && left.file_path == right.file_path
-        && left.file_size == right.file_size
-        && left.replaygain_track_gain == right.replaygain_track_gain
-        && left.replaygain_track_peak == right.replaygain_track_peak
-        && left.normalization_source == right.normalization_source
-        && left.file_modified_unix == right.file_modified_unix
-        && left.date_added == right.date_added
 }
 
 /// Send a Shutdown command to the audio thread when AudioPlayer is dropped
