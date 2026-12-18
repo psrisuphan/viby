@@ -865,22 +865,41 @@ async fn run_guarded_library_scan(
         let commit_replacements = replacements.clone();
         let rollback_history_app = history_app.clone();
         let rollback_alias_keys = alias_keys.clone();
+        let rollback_callback: AliasRemapCallback = Box::new(move || {
+            if history_installed
+                && let Some(writer) = rollback_history_app.try_state::<PlayHistoryWriter>()
+                && let Err(error) = writer.remove_track_aliases(&rollback_alias_keys)
+            {
+                eprintln!("[LibraryScan] Failed to roll back play-history track aliases: {error}");
+            }
+        });
+        let rollback_slot = Arc::new(Mutex::new(Some(rollback_callback)));
+        let rollback_for_commit = Arc::clone(&rollback_slot);
+        let rollback_for_remap = Arc::clone(&rollback_slot);
         Ok(AliasRemap::new(
             Box::new(move |apply| {
+                let rollback = rollback_for_commit
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
                 metadata_refresh::rekey_playback_track_aliases_with_commit(
                     &commit_app,
                     &commit_replacements,
+                    move || {
+                        if let Some(rollback) = rollback {
+                            rollback();
+                        }
+                    },
                     apply,
                 )
             }),
             Box::new(move || {
-                if history_installed
-                    && let Some(writer) = rollback_history_app.try_state::<PlayHistoryWriter>()
-                    && let Err(error) = writer.remove_track_aliases(&rollback_alias_keys)
+                if let Some(rollback) = rollback_for_remap
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
                 {
-                    eprintln!(
-                        "[LibraryScan] Failed to roll back play-history track aliases: {error}"
-                    );
+                    rollback();
                 }
             }),
         ))

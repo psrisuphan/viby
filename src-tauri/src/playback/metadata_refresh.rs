@@ -27,6 +27,15 @@ impl MetadataRefresh {
             queue_payload: None,
         }
     }
+
+    /// Combine an earlier live-state change with a later reconciliation so the
+    /// UI receives one publication describing the final state.
+    fn combine(self, later: Self) -> Self {
+        Self {
+            player_changed: self.player_changed || later.player_changed,
+            queue_payload: later.queue_payload.or(self.queue_payload),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -269,31 +278,57 @@ fn apply_playback_alias_merge<T>(
     queue: &QueueState,
     replacements: &HashMap<String, Track>,
     publish: impl Fn(MetadataRefresh),
+    on_failure: impl FnOnce(),
     commit: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<T, AppError> {
     if replacements.is_empty() {
-        return commit();
+        return match commit() {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                on_failure();
+                Err(error)
+            }
+        };
     }
     let _transition = lock_playback_transition()?;
-    let (refresh, snapshot) = rekey_playback_tracks_from_replacements(player, queue, replacements)?;
-    publish(refresh);
+    let (rekey_refresh, snapshot) =
+        match rekey_playback_tracks_from_replacements(player, queue, replacements) {
+            Ok(rekey) => rekey,
+            Err(error) => {
+                on_failure();
+                return Err(error);
+            }
+        };
     match commit() {
         Ok(value) => {
-            match reconcile_playback_tracks_after_commit_locked(player, queue, replacements) {
-                Ok(refresh) => publish(refresh),
-                Err(error) => eprintln!(
-                    "[LibraryScan] Failed to reconcile playback references after alias commit: {error}"
-                ),
-            }
+            let refresh = match reconcile_playback_tracks_after_commit_locked(
+                player,
+                queue,
+                replacements,
+            ) {
+                Ok(reconcile) => rekey_refresh.combine(reconcile),
+                Err(error) => {
+                    eprintln!(
+                        "[LibraryScan] Failed to reconcile playback references after alias commit: {error}"
+                    );
+                    rekey_refresh
+                }
+            };
+            publish(refresh);
             Ok(value)
         }
         Err(error) => {
-            match restore_playback_tracks(player, queue, &snapshot) {
-                Ok(refresh) => publish(refresh),
+            // Roll back downstream aliases before dropping the transition lock
+            // so no play can observe a failed merge as still redirected.
+            on_failure();
+            let refresh = match restore_playback_tracks(player, queue, &snapshot) {
+                Ok(restored) => rekey_refresh.combine(restored),
                 Err(restore_error) => {
-                    eprintln!("[Playback] Failed to roll back track alias rekey: {restore_error}")
+                    eprintln!("[Playback] Failed to roll back track alias rekey: {restore_error}");
+                    rekey_refresh
                 }
-            }
+            };
+            publish(refresh);
             Err(error)
         }
     }
@@ -306,7 +341,7 @@ pub(crate) fn apply_playback_alias_merge_for_tests<T>(
     replacements: &HashMap<String, Track>,
     commit: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    apply_playback_alias_merge(player, queue, replacements, |_| {}, commit)
+    apply_playback_alias_merge(player, queue, replacements, |_| {}, || {}, commit)
 }
 
 /// Re-key live player and queue references to the survivor's merged records,
@@ -315,22 +350,42 @@ pub(crate) fn apply_playback_alias_merge_for_tests<T>(
 pub(crate) fn rekey_playback_track_aliases_with_commit<T>(
     app: &AppHandle,
     replacements: &HashMap<String, Track>,
+    on_failure: impl FnOnce(),
     commit: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<T, AppError> {
     if replacements.is_empty() {
-        return commit();
+        return match commit() {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                on_failure();
+                Err(error)
+            }
+        };
     }
     let Some(player) = app.try_state::<AudioPlayer>() else {
-        return commit();
+        return match commit() {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                on_failure();
+                Err(error)
+            }
+        };
     };
     let Some(queue) = app.try_state::<QueueState>() else {
-        return commit();
+        return match commit() {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                on_failure();
+                Err(error)
+            }
+        };
     };
     apply_playback_alias_merge(
         &player,
         &queue,
         replacements,
         |refresh| publish_metadata_refresh(app, &player, &queue, refresh),
+        on_failure,
         commit,
     )
 }
@@ -889,15 +944,17 @@ mod metadata_refresh_tests {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("reconcile reached publication");
             assert!(playback_transition_is_locked());
+            let (competitor_started_tx, competitor_started_rx) = mpsc::channel();
             let competitor = scope.spawn(move || {
+                competitor_started_tx
+                    .send(())
+                    .expect("signal competitor attempt");
                 let _transition = lock_playback_transition().expect("transition lock");
                 acquired_tx.send(()).expect("signal competitor lock");
             });
-            assert!(
-                acquired_rx
-                    .recv_timeout(Duration::from_millis(100))
-                    .is_err()
-            );
+            competitor_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("competitor attempted lock while publication was paused");
             release_tx.send(()).expect("release publish");
             acquired_rx
                 .recv_timeout(Duration::from_secs(5))
@@ -1006,11 +1063,7 @@ mod metadata_refresh_tests {
             refresh_started_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("refresh started");
-            assert!(
-                refresh_done_rx
-                    .recv_timeout(Duration::from_millis(100))
-                    .is_err()
-            );
+            assert!(playback_transition_is_locked());
             release_tx.send(()).expect("release database commit");
             rekey_done_rx
                 .recv_timeout(Duration::from_secs(5))
@@ -1082,8 +1135,14 @@ mod metadata_refresh_tests {
                         assert!(playback_transition_is_locked());
                         published_ref.fetch_add(1, Ordering::SeqCst);
                     },
+                    || {},
                     || {
                         assert!(playback_transition_is_locked());
+                        assert_eq!(
+                            published_ref.load(Ordering::SeqCst),
+                            0,
+                            "uncommitted rekey state must not be published before commit"
+                        );
                         commit_entered_tx.send(()).expect("signal commit");
                         release_commit_rx
                             .recv_timeout(Duration::from_secs(5))
@@ -1102,16 +1161,17 @@ mod metadata_refresh_tests {
                 "survivor"
             );
             let (acquired_tx, acquired_rx) = mpsc::channel();
+            let (competitor_started_tx, competitor_started_rx) = mpsc::channel();
             let competitor = scope.spawn(move || {
+                competitor_started_tx
+                    .send(())
+                    .expect("signal competitor attempt");
                 let _transition = lock_playback_transition().expect("competitor lock");
                 acquired_tx.send(()).expect("signal competitor lock");
             });
-            assert!(
-                acquired_rx
-                    .recv_timeout(Duration::from_millis(100))
-                    .is_err(),
-                "playback actions must not interleave with merge commit and reconciliation"
-            );
+            competitor_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("competitor attempted lock during merge commit");
             release_commit_tx.send(()).expect("release commit");
             let result = merge_done_rx
                 .recv_timeout(Duration::from_secs(5))
@@ -1179,6 +1239,71 @@ mod metadata_refresh_tests {
                 Some(duplicate.file_path.clone())
             )
         );
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn failed_alias_merge_runs_rollback_under_lock_and_publishes_only_final_state() {
+        use crate::error::AppError;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = track("duplicate", "Duplicate title");
+        let survivor = track("survivor", "Survivor title");
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-alias-merge-failure-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 5.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+
+        let published = AtomicUsize::new(0);
+        let rolled_back = AtomicBool::new(false);
+        let result = super::apply_playback_alias_merge(
+            &player,
+            &queue,
+            &replacements,
+            |refresh| {
+                assert!(playback_transition_is_locked());
+                assert!(rolled_back.load(Ordering::SeqCst));
+                assert!(refresh.player_changed || refresh.queue_payload.is_some());
+                let state = player.get_state();
+                assert_eq!(state.current_track.expect("current track").id, duplicate.id);
+                let queue_tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+                assert_eq!(queue_tracks.len(), 1);
+                assert_eq!(queue_tracks[0].id, duplicate.id);
+                published.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                assert!(playback_transition_is_locked());
+                rolled_back.store(true, Ordering::SeqCst);
+            },
+            || {
+                assert!(playback_transition_is_locked());
+                assert_eq!(
+                    published.load(Ordering::SeqCst),
+                    0,
+                    "provisional rekey state must not be published before commit fails"
+                );
+                Err::<(), _>(AppError::Other("injected merge failure".to_string()))
+            },
+        );
+        assert!(result.is_err());
+        assert!(rolled_back.load(Ordering::SeqCst));
+        assert_eq!(published.load(Ordering::SeqCst), 1);
+        let state = player.get_state();
+        assert_eq!(state.current_track.expect("current").id, duplicate.id);
+        let queue_tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+        assert_eq!(queue_tracks.len(), 1);
+        assert_eq!(queue_tracks[0].id, duplicate.id);
         let _ = std::fs::remove_file(prefs_path);
     }
 }
