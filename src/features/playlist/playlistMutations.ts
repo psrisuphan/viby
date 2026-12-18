@@ -20,12 +20,33 @@ function writePlaylist<T>(write: () => Promise<T>): Promise<T> {
   return result;
 }
 
+function foldAsciiCase(codePoint: number) {
+  return codePoint >= 0x41 && codePoint <= 0x5a ? codePoint + 0x20 : codePoint;
+}
+
+/** Matches SQLite's `ORDER BY p.name COLLATE NOCASE` used by get_playlists. */
+export function comparePlaylistNames(left: string, right: string): number {
+  const leftChars = left[Symbol.iterator]();
+  const rightChars = right[Symbol.iterator]();
+  for (;;) {
+    const leftChar = leftChars.next();
+    const rightChar = rightChars.next();
+    if (leftChar.done && rightChar.done) return 0;
+    if (leftChar.done) return -1;
+    if (rightChar.done) return 1;
+
+    const leftCode = foldAsciiCase(leftChar.value.codePointAt(0) ?? 0);
+    const rightCode = foldAsciiCase(rightChar.value.codePointAt(0) ?? 0);
+    if (leftCode !== rightCode) return leftCode < rightCode ? -1 : 1;
+  }
+}
+
 export function createSavedPlaylist(name: string) {
   return writePlaylist(async () => {
     const playlist = await createPlaylist(name);
     updatePlaylistList((rows) =>
       [...rows.filter(({ id }) => id !== playlist.id), playlist].sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        comparePlaylistNames(a.name, b.name),
       ),
     );
     return playlist;
