@@ -100,15 +100,27 @@ fn refresh_playback_metadata_from_database(
     })
 }
 
+fn refresh_playback_metadata_with_publish(
+    db: &Database,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    publish: impl FnOnce(MetadataRefresh),
+) -> Result<(), AppError> {
+    let _transition = lock_playback_transition()?;
+    let refresh = refresh_playback_metadata_from_database(db, player, queue)?;
+    publish(refresh);
+    Ok(())
+}
+
 pub(crate) fn refresh_playback_metadata(
     app: &AppHandle,
     player: &AudioPlayer,
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
-    let refresh = refresh_playback_metadata_from_database(db, player, queue)?;
-    publish_metadata_refresh(app, player, queue, refresh);
-    Ok(())
+    refresh_playback_metadata_with_publish(db, player, queue, |refresh| {
+        publish_metadata_refresh(app, player, queue, refresh)
+    })
 }
 
 fn rekey_playback_tracks_from_replacements(
@@ -290,8 +302,8 @@ pub(crate) fn rekey_playback_track_aliases(
 mod metadata_refresh_tests {
     use super::{
         reconcile_committed_playback_tracks_with_publish, reconcile_playback_tracks_after_commit,
-        refresh_playback_metadata_from_database, rekey_playback_tracks_from_replacements,
-        restore_playback_tracks,
+        refresh_playback_metadata_from_database, refresh_playback_metadata_with_publish,
+        rekey_playback_tracks_from_replacements, restore_playback_tracks,
     };
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
@@ -854,5 +866,129 @@ mod metadata_refresh_tests {
         assert_eq!(payload.len(), 1);
         assert_eq!(payload[0].id, "survivor");
         let _ = std::fs::remove_file(prefs_path);
+    }
+    #[test]
+    fn metadata_refresh_reads_and_applies_under_transition_lock() {
+        use crate::library::path_identity::CanonicalTargetCache;
+        use crate::playback::transition::{
+            lock_playback_transition, playback_transition_is_locked,
+        };
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let directory =
+            std::env::temp_dir().join(format!("viby-refresh-lock-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(directory.join("nested")).expect("create temp directory");
+        let directory = directory.canonicalize().expect("canonical temp directory");
+        let target = directory.join("song.wav");
+        std::fs::write(&target, b"audio fixture").expect("write fixture");
+        let alias_path = directory.join("nested").join("..").join("song.wav");
+
+        let db = Database::open(":memory:").expect("open library database");
+        let mut survivor = track("survivor", "Survivor title");
+        survivor.file_path = target.to_string_lossy().into_owned();
+        survivor.date_added = "2024-01-01T00:00:00Z".to_string();
+        let mut duplicate = track("duplicate", "Duplicate title");
+        duplicate.file_path = alias_path.to_string_lossy().into_owned();
+        duplicate.date_added = "2024-02-01T00:00:00Z".to_string();
+        duplicate.replaygain_track_gain = Some(-5.0);
+        duplicate.replaygain_track_peak = Some(0.8);
+        duplicate.normalization_source = Some("replaygain".to_string());
+        duplicate.file_modified_unix = Some(20);
+        db.upsert_track(&survivor).expect("seed survivor");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db
+            .plan_duplicate_alias_reconciliation(&mut cache)
+            .expect("plan reconciliation");
+        let replacements = plan.replacements();
+
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-refresh-lock-prefs-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate);
+
+        let (rekeyed_tx, rekeyed_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (refresh_started_tx, refresh_started_rx) = mpsc::channel();
+        let (refresh_done_tx, refresh_done_rx) = mpsc::channel();
+        let (rekey_done_tx, rekey_done_rx) = mpsc::channel();
+        let player_ref = &player;
+        let queue_ref = &queue;
+        let db_ref = &db;
+        let replacements_ref = &replacements;
+        let plan_ref = &plan;
+        thread::scope(|scope| {
+            let rekey = scope.spawn(move || {
+                let _transition = lock_playback_transition().expect("transition lock");
+                let (refresh, _snapshot) = rekey_playback_tracks_from_replacements(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                )
+                .expect("pre-commit rekey");
+                assert!(refresh.player_changed);
+                rekeyed_tx.send(()).expect("signal rekey");
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("wait for database commit");
+                db_ref
+                    .apply_duplicate_alias_reconciliation(plan_ref)
+                    .expect("commit merge");
+                rekey_done_tx.send(()).expect("signal rekey completion");
+            });
+            rekeyed_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("rekey completed");
+            let refresh = scope.spawn(move || {
+                refresh_started_tx.send(()).expect("signal refresh start");
+                refresh_playback_metadata_with_publish(db_ref, player_ref, queue_ref, |refresh| {
+                    assert!(playback_transition_is_locked());
+                    assert!(!refresh.player_changed);
+                    assert!(refresh.queue_payload.is_none());
+                    refresh_done_tx.send(()).expect("signal refresh done");
+                })
+                .expect("metadata refresh");
+            });
+            refresh_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("refresh started");
+            assert!(
+                refresh_done_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err()
+            );
+            release_tx.send(()).expect("release database commit");
+            rekey_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("rekey finished");
+            refresh_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("refresh completed after commit");
+            refresh.join().expect("refresh join");
+            rekey.join().expect("rekey join");
+        });
+
+        let current = player.get_state().current_track.expect("current track");
+        assert_eq!(current.id, "survivor");
+        assert_eq!(current.normalization_source.as_deref(), Some("replaygain"));
+        assert_eq!(current.replaygain_track_gain, Some(-5.0));
+        let tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "survivor");
+        assert_eq!(
+            tracks[0].normalization_source.as_deref(),
+            Some("replaygain")
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(prefs_path);
+        std::fs::remove_dir_all(directory).expect("remove temp directory");
     }
 }
