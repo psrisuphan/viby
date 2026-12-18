@@ -90,7 +90,17 @@ fn normalization_completeness(track: &Track) -> (bool, bool, bool, bool) {
     )
 }
 
-fn merge_track_rows(survivor: &Track, group: &[Track]) -> Track {
+fn normalization_changed_since_plan(fresh: &Track, planned: &Track) -> bool {
+    fresh.replaygain_track_gain != planned.replaygain_track_gain
+        || fresh.replaygain_track_peak != planned.replaygain_track_peak
+        || fresh.normalization_source != planned.normalization_source
+}
+
+fn merge_track_rows(
+    survivor: &Track,
+    group: &[Track],
+    changed_since_plan: &HashSet<String>,
+) -> Track {
     let mut merged = survivor.clone();
     for row in group {
         if row.date_added < merged.date_added {
@@ -106,10 +116,12 @@ fn merge_track_rows(survivor: &Track, group: &[Track]) -> Track {
     }
 
     // Normalization gain, peak and provenance describe one measurement and
-    // must stay together. Pick the most complete row's triple (the first row
-    // in the sorted group wins ties) instead of filling missing fields
-    // independently.
-    let mut selected_normalization: Option<&Track> = None;
+    // must stay together. Pick the most complete row's triple instead of
+    // filling missing fields independently. Equally complete triples prefer a
+    // row whose normalization changed after the plan snapshot was taken (for
+    // example an analysis update); otherwise the first row in the sorted group
+    // wins ties.
+    let mut selected_normalization: Option<(&Track, bool)> = None;
     for row in group {
         let has_normalization = row.replaygain_track_gain.is_some()
             || row.replaygain_track_peak.is_some()
@@ -117,13 +129,15 @@ fn merge_track_rows(survivor: &Track, group: &[Track]) -> Track {
         if !has_normalization {
             continue;
         }
-        if selected_normalization
-            .is_none_or(|best| normalization_completeness(row) > normalization_completeness(best))
-        {
-            selected_normalization = Some(row);
+        let changed = changed_since_plan.contains(&row.id);
+        if selected_normalization.is_none_or(|(best, best_changed)| {
+            (normalization_completeness(row), changed)
+                > (normalization_completeness(best), best_changed)
+        }) {
+            selected_normalization = Some((row, changed));
         }
     }
-    if let Some(selected) = selected_normalization {
+    if let Some((selected, _)) = selected_normalization {
         merged.replaygain_track_gain = selected.replaygain_track_gain;
         merged.replaygain_track_peak = selected.replaygain_track_peak;
         merged.normalization_source = selected.normalization_source.clone();
@@ -528,7 +542,7 @@ impl Database {
             for duplicate in &duplicates {
                 aliases.insert(duplicate.id.clone(), survivor.id.clone());
             }
-            let merged = merge_track_rows(&survivor, &group);
+            let merged = merge_track_rows(&survivor, &group, &HashSet::new());
             merged_tracks.insert(survivor.id.clone(), merged.clone());
             plans.push(ReconcileGroup {
                 survivor,
@@ -551,7 +565,9 @@ impl Database {
     /// `date_added`, the latest `file_modified_unix`, and the most complete
     /// normalization triple from the group. Each group is sorted with the direct
     /// spelling first, then by `date_added`, `id`, and `file_path`; the first row
-    /// in that sorted group wins ties.
+    /// in that sorted group wins ties unless another row's normalization changed
+    /// after the plan snapshot (such as an analysis update), which takes
+    /// precedence even when both triples are equally complete.
     pub(crate) fn apply_duplicate_alias_reconciliation(
         &self,
         plan: &DuplicateAliasPlan,
@@ -575,13 +591,20 @@ impl Database {
             let Some(fresh_survivor) = load_track_row(&tx, &survivor.id)? else {
                 continue;
             };
+            let mut changed_since_plan = HashSet::new();
+            if normalization_changed_since_plan(&fresh_survivor, survivor) {
+                changed_since_plan.insert(fresh_survivor.id.clone());
+            }
             let mut fresh_group = vec![fresh_survivor];
             for duplicate in &group.duplicates {
                 if let Some(row) = load_track_row(&tx, &duplicate.id)? {
+                    if normalization_changed_since_plan(&row, duplicate) {
+                        changed_since_plan.insert(row.id.clone());
+                    }
                     fresh_group.push(row);
                 }
             }
-            let merged = merge_track_rows(&fresh_group[0], &fresh_group);
+            let merged = merge_track_rows(&fresh_group[0], &fresh_group, &changed_since_plan);
             tx.execute(
                 "UPDATE tracks
                  SET date_added=?1,
@@ -705,7 +728,10 @@ impl Database {
             .iter()
             .map(|(root, _)| Path::new(root))
             .collect();
-        let completed_root_paths: Vec<&Path> = scanned_roots
+        // Only non-empty successful roots are pruning-eligible; empty roots
+        // are protected subtrees and file-error roots are filtered out by the
+        // caller, so they must not waive failed-ancestor protection either.
+        let completed_root_paths: Vec<&Path> = non_empty_roots
             .iter()
             .map(|(root, _)| Path::new(root))
             .collect();
