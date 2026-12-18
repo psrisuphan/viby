@@ -432,8 +432,6 @@ pub async fn fetch_itunes_info(
     let term = format!("{} {}", artist.trim(), album.trim());
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
         .build()
         .map_err(|_| ArtworkFetchError::Failed)?;
 
