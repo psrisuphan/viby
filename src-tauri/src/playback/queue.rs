@@ -83,10 +83,6 @@ impl QueueOrderRevision {
         self.signal.store(self.revision, Ordering::Release);
     }
 
-    fn publish(&self) {
-        self.signal.store(self.revision, Ordering::Release);
-    }
-
     fn current(&self) -> QueueRevision {
         QueueRevision(self.revision)
     }
@@ -133,6 +129,8 @@ pub struct PlaybackQueue {
     data: QueueData,
     // Invalidate a decoded occurrence on any edit that can change its identity.
     order_revision: QueueOrderRevision,
+    // Monotonic frontend ordering token for every queue/metadata mutation.
+    state_revision: u64,
 }
 
 impl Deref for PlaybackQueue {
@@ -146,6 +144,7 @@ impl Deref for PlaybackQueue {
 impl DerefMut for PlaybackQueue {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.order_revision.invalidate();
+        self.state_revision = self.state_revision.wrapping_add(1);
         &mut self.data
     }
 }
@@ -162,13 +161,21 @@ impl PlaybackQueue {
                 repeat_mode: RepeatMode::Off,
             },
             order_revision: QueueOrderRevision::new(),
+            state_revision: 0,
         }
     }
 
     /// Restore a queue snapshot without losing preload invalidation state.
+    /// Fresh revisions ensure pre-rollback preload tokens and delayed frontend
+    /// payloads cannot become current again.
     pub(crate) fn restore(&mut self, snapshot: PlaybackQueue) {
-        *self = snapshot;
-        self.order_revision.publish();
+        let next_state_revision = self
+            .state_revision
+            .max(snapshot.state_revision)
+            .wrapping_add(1);
+        self.data = snapshot.data;
+        self.state_revision = next_state_revision;
+        self.order_revision.invalidate();
     }
 
     // =========================================================================
@@ -479,10 +486,11 @@ impl PlaybackQueue {
         Some((self.order_revision.token(), self.peek_next(false)?))
     }
 
-    /// Monotonic identity for queue payloads. Every queue mutation advances it
-    /// so frontends can discard delayed events or snapshots from an older state.
+    /// Monotonic identity for queue payloads. Every queue or metadata mutation
+    /// advances it so frontends can discard delayed events or snapshots from an
+    /// older state, including metadata-only changes that keep preloads valid.
     pub(crate) fn revision(&self) -> u64 {
-        self.order_revision.current().0
+        self.state_revision
     }
 
     /// Check and consume the exact next occurrence while holding the queue lock.
@@ -647,6 +655,9 @@ impl PlaybackQueue {
                 *current = updated.clone();
                 changed = true;
             }
+        }
+        if changed {
+            self.state_revision = self.state_revision.wrapping_add(1);
         }
         if preload_identity_changed {
             self.order_revision.invalidate();
@@ -928,12 +939,17 @@ mod tests {
     fn metadata_only_refresh_preserves_preloaded_occurrence_revision() {
         let mut q = PlaybackQueue::new();
         q.replace(vec![make_track("A", "A"), make_track("B", "B")]);
+        let before = q.revision();
         let (token, _) = q.preload_candidate().unwrap();
 
         let mut updated = make_track("B", "Edited B");
         updated.artist = "Edited Artist".to_string();
         updated.replaygain_track_gain = Some(-4.5);
         assert!(q.refresh_track_metadata(&[updated]));
+        assert!(
+            q.revision() > before,
+            "metadata-only refresh must advance the payload revision"
+        );
 
         assert!(token.is_current());
         assert_eq!(
@@ -947,14 +963,49 @@ mod tests {
     fn file_identity_refresh_invalidates_preloaded_occurrence_revision() {
         let mut q = PlaybackQueue::new();
         q.replace(vec![make_track("A", "A"), make_track("B", "B")]);
+        let before = q.revision();
         let (token, _) = q.preload_candidate().unwrap();
 
         let mut updated = make_track("B", "B");
         updated.file_path = "/music/B-moved.flac".to_string();
         assert!(q.refresh_track_metadata(&[updated]));
+        assert!(q.revision() > before);
 
         assert!(!token.is_current());
         assert!(q.commit_preloaded_next(token).is_none());
+    }
+
+    #[test]
+    fn restore_allocates_fresh_revisions_and_invalidates_preload_tokens() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![make_track("A", "A"), make_track("B", "B")]);
+        let before = q.revision();
+        let (pre_token, _) = q.preload_candidate().unwrap();
+        let snapshot = q.clone();
+
+        q.next(true);
+        assert!(!pre_token.is_current());
+        let mutated_revision = q.revision();
+        assert!(mutated_revision > before);
+
+        q.restore(snapshot);
+        assert_eq!(q.current().map(|track| track.id.as_str()), Some("A"));
+        assert!(
+            q.revision() > mutated_revision,
+            "restore must not move the payload revision backwards"
+        );
+        assert!(
+            !pre_token.is_current(),
+            "pre-rollback preload token must stay invalid after restore"
+        );
+
+        let (fresh, _) = q.preload_candidate().unwrap();
+        assert!(fresh.is_current());
+        assert_eq!(
+            q.commit_preloaded_next(fresh)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
     }
 
     #[test]
