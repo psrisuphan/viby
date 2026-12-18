@@ -946,15 +946,20 @@ mod track_eq_command_tests {
         };
 
         let (save_ready_tx, save_ready_rx) = mpsc::channel();
-        let (delete_done_tx, delete_done_rx) = mpsc::channel();
+        let (delete_attempting_tx, delete_attempting_rx) = mpsc::channel();
         let save_db = Arc::clone(&db);
         let save_player = Arc::clone(&player);
         let saver = thread::spawn(move || {
+            let hook_db = Arc::clone(&save_db);
             set_before_track_eq_runtime_apply_hook_for_test(Box::new(move || {
                 save_ready_tx.send(()).unwrap();
-                // With the database lock held across the runtime apply, a
-                // concurrent delete cannot commit until this save finishes.
-                let _ = delete_done_rx.recv_timeout(Duration::from_millis(200));
+                delete_attempting_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("delete should attempt while save holds the database lock");
+                assert!(
+                    matches!(hook_db.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+                    "database lock must remain held across runtime apply"
+                );
             }));
             persist_track_eq_override(&save_db, &save_player, &override_).expect("save");
         });
@@ -965,8 +970,8 @@ mod track_eq_command_tests {
         let delete_db = Arc::clone(&db);
         let delete_player = Arc::clone(&player);
         let deleter = thread::spawn(move || {
+            delete_attempting_tx.send(()).unwrap();
             remove_track_eq_override(&delete_db, &delete_player, "active").expect("delete");
-            let _ = delete_done_tx.send(());
         });
 
         saver.join().unwrap();
