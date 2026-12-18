@@ -182,15 +182,18 @@ impl EqParams {
 
     pub(crate) fn set_track_override(&self, profile: Option<TrackEqProfile>) {
         if let Some(profile) = profile {
-            self.set(profile.enabled, profile.preamp_db, profile.gains_db);
+            self.write_graphic_fields(profile.enabled, profile.preamp_db, profile.gains_db);
         }
+        // Publish the flag before the single generation bump so the audio
+        // thread can never observe the new generation with a stale flag (and
+        // fall back to the global profile for a block). The release bump
+        // orders the field writes and flag store before the reader's acquire.
         self.track_override
             .store(profile.is_some(), Ordering::Release);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
-    /// Update GEQ parameters and switch to graphic mode.
-    pub fn set(&self, enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) {
+    fn write_graphic_fields(&self, enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) {
         self.enabled.store(enabled, Ordering::Relaxed);
         self.preamp_db.store(
             (quantize_db_f64(preamp_db as f64) as f32).to_bits(),
@@ -200,6 +203,11 @@ impl EqParams {
         for (atom, g) in self.gains_db.iter().zip(gains_db.iter()) {
             atom.store(g.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Update GEQ parameters and switch to graphic mode.
+    pub fn set(&self, enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) {
+        self.write_graphic_fields(enabled, preamp_db, gains_db);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -1047,6 +1055,36 @@ mod tests {
         assert!(restored.enabled);
         assert_eq!(restored.preamp_db, 3.0);
         assert_eq!(restored.gains_db, [1.0; BAND_COUNT]);
+    }
+
+    #[test]
+    fn track_override_publishes_profile_before_single_generation_bump() {
+        let global = Arc::new(EqParams::new());
+        global.set(true, 1.0, [2.0; BAND_COUNT]);
+        let track = EqParams::for_track(Arc::clone(&global));
+
+        let before = track.generation();
+        track.set_track_override(Some(crate::audio::eq::TrackEqProfile::new(
+            false,
+            4.0,
+            [-3.0; BAND_COUNT],
+        )));
+        let after_override = track.generation();
+        assert_eq!(after_override.0, before.0 + 1);
+        assert_eq!(after_override.1, before.1);
+        let snapshot = track.snapshot();
+        assert!(!snapshot.enabled);
+        assert_eq!(snapshot.preamp_db, 4.0);
+        assert_eq!(snapshot.gains_db, [-3.0; BAND_COUNT]);
+
+        track.set_track_override(None);
+        let after_clear = track.generation();
+        assert_eq!(after_clear.0, after_override.0 + 1);
+        assert_eq!(after_clear.1, before.1);
+        let inherited = track.snapshot();
+        assert!(inherited.enabled);
+        assert_eq!(inherited.preamp_db, 1.0);
+        assert_eq!(inherited.gains_db, [2.0; BAND_COUNT]);
     }
 }
 
