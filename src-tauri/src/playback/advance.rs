@@ -49,8 +49,26 @@ impl Drop for QueueTransaction<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdvanceOutcome {
+    /// The next track was committed and queued for loading.
+    Advanced,
+    /// A pending explicit play owns the source; EOF must retry later.
+    Deferred,
+    /// The queue had no next track or the transition was otherwise handled.
+    Handled,
+    /// The source ownership was revoked (for example by Stop).
+    Revoked,
+}
+
+pub(crate) enum AdvanceAttempt<T> {
+    Completed(T),
+    Terminal,
+    Superseded,
+}
+
 #[derive(Clone, Copy)]
-enum NextTransition {
+pub(crate) enum NextTransition {
     Explicit(PlaybackTransitionTicket),
     Source(PlaybackTransitionTicket),
 }
@@ -67,6 +85,42 @@ impl NextTransition {
             Self::Explicit(ticket) => tickets.is_current(ticket),
             Self::Source(owner) => tickets.for_source(owner).is_some(),
         }
+    }
+}
+
+fn classify_unavailable(
+    tickets: &PlaybackTransitionTickets,
+    transition: NextTransition,
+) -> AdvanceOutcome {
+    match transition {
+        NextTransition::Explicit(_) => AdvanceOutcome::Handled,
+        NextTransition::Source(owner) => match tickets.source_state(owner) {
+            crate::playback::transition::SourceOwnership::Owned(_) => AdvanceOutcome::Handled,
+            crate::playback::transition::SourceOwnership::PendingPlay => AdvanceOutcome::Deferred,
+            crate::playback::transition::SourceOwnership::Revoked => AdvanceOutcome::Revoked,
+        },
+    }
+}
+
+pub(crate) fn advance_with_tickets<T>(
+    tickets: &PlaybackTransitionTickets,
+    transition: NextTransition,
+    attempt: impl FnOnce(
+        &dyn Fn() -> bool,
+        PlaybackTransitionTicket,
+    ) -> Result<AdvanceAttempt<T>, AppError>,
+) -> Result<(AdvanceOutcome, Option<T>), AppError> {
+    let _transition = lock_playback_transition()?;
+    // Queue-only edits may issue a ticket while EOF waits for this lock or
+    // during source lookup. They cannot revoke an active source's ownership.
+    let current = || transition.is_current(tickets);
+    if !current() {
+        return Ok((classify_unavailable(tickets, transition), None));
+    }
+    match attempt(&current, transition.ticket())? {
+        AdvanceAttempt::Completed(value) => Ok((AdvanceOutcome::Advanced, Some(value))),
+        AdvanceAttempt::Terminal => Ok((AdvanceOutcome::Handled, None)),
+        AdvanceAttempt::Superseded => Ok((classify_unavailable(tickets, transition), None)),
     }
 }
 
@@ -106,6 +160,7 @@ pub(crate) fn advance_to_next(
         db,
         NextTransition::Explicit(ticket),
     )
+    .map(|_| ())
 }
 
 pub(crate) fn advance_to_next_from_source(
@@ -114,7 +169,7 @@ pub(crate) fn advance_to_next_from_source(
     queue: &QueueState,
     db: &Database,
     owner: PlaybackTransitionTicket,
-) -> Result<(), AppError> {
+) -> Result<AdvanceOutcome, AppError> {
     advance_to_next_impl(app, false, player, queue, db, NextTransition::Source(owner))
 }
 
@@ -125,59 +180,57 @@ fn advance_to_next_impl(
     queue: &QueueState,
     db: &Database,
     next_transition: NextTransition,
-) -> Result<(), AppError> {
-    let _transition = lock_playback_transition()?;
-    // Queue-only edits may issue a ticket while EOF waits for this lock or
-    // during source lookup. They cannot revoke an active source's ownership.
-    let current = || next_transition.is_current(&PLAYBACK_TRANSITION_TICKETS);
+) -> Result<AdvanceOutcome, AppError> {
     let explicit_ticket = match next_transition {
         NextTransition::Explicit(ticket) => Some(ticket),
         NextTransition::Source(_) => None,
     };
-    let outcome = (|| -> Result<(), AppError> {
-        if !current() {
-            return Ok(());
-        }
-        let started = Instant::now();
-        let (next, payload) = {
-            let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
-            let mut transaction = QueueTransaction::begin(&mut q);
-            let next = transaction.queue_mut().next(user_initiated).cloned();
-            if let Some(track) = &next {
-                if !commit_selected_track(player, db, next_transition.ticket(), track, current)? {
-                    return Ok(());
+    let result = advance_with_tickets(
+        &PLAYBACK_TRANSITION_TICKETS,
+        next_transition,
+        |current, ticket| {
+            let started = Instant::now();
+            let (next, payload) = {
+                let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+                let mut transaction = QueueTransaction::begin(&mut q);
+                let next = transaction.queue_mut().next(user_initiated).cloned();
+                if let Some(track) = &next {
+                    if !commit_selected_track(player, db, ticket, track, current)? {
+                        return Ok(AdvanceAttempt::Superseded);
+                    }
+                } else if !current() {
+                    return Ok(AdvanceAttempt::Superseded);
                 }
-            } else if !current() {
-                return Ok(());
+                let payload = queue_position_payload(transaction.queue());
+                transaction.commit();
+                (next, payload)
+            };
+            emit_queue_position_changed(app, &payload);
+
+            let attempt = if let Some(track) = next {
+                record_play(&app.state::<PlayHistoryWriter>(), &track.id, "next_track");
+                AdvanceAttempt::Completed(())
+            } else {
+                player.stop();
+                PLAYBACK_TRANSITION_TICKETS.source_stopped(ticket);
+                AdvanceAttempt::Terminal
+            };
+
+            if playback_debug_enabled() {
+                eprintln!(
+                    "[PlaybackCommand] next_track user_initiated={user_initiated} took={:?}",
+                    started.elapsed()
+                );
             }
-            let payload = queue_position_payload(transaction.queue());
-            transaction.commit();
-            (next, payload)
-        };
-        emit_queue_position_changed(app, &payload);
-
-        if let Some(track) = next {
-            record_play(&app.state::<PlayHistoryWriter>(), &track.id, "next_track");
-        } else {
-            player.stop();
-            PLAYBACK_TRANSITION_TICKETS.source_stopped(next_transition.ticket());
-        }
-
-        if playback_debug_enabled() {
-            eprintln!(
-                "[PlaybackCommand] next_track user_initiated={user_initiated} took={:?}",
-                started.elapsed()
-            );
-        }
-
-        Ok(())
-    })();
-    if outcome.is_err()
+            Ok(attempt)
+        },
+    );
+    if result.is_err()
         && let Some(ticket) = explicit_ticket
     {
         PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
     }
-    outcome
+    result.map(|(outcome, _)| outcome)
 }
 
 #[cfg(test)]
@@ -400,6 +453,75 @@ mod concurrency_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, mpsc};
     use std::thread;
+
+    #[test]
+    fn play_issued_between_source_check_and_commit_defers_then_retries() {
+        use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
+
+        for cancel_with_queue_edit in [false, true] {
+            let tickets = Arc::new(PlaybackTransitionTickets::default());
+            let source = tickets.issue_play();
+            tickets.commit_source(source);
+            let barrier = Arc::new(Barrier::new(2));
+            let (checked_tx, checked_rx) = mpsc::channel();
+            let (play_issued_tx, play_issued_rx) = mpsc::channel();
+            let (first_tx, first_rx) = mpsc::channel();
+            let (resolved_tx, resolved_rx) = mpsc::channel();
+            let (second_tx, second_rx) = mpsc::channel();
+
+            let eof_tickets = Arc::clone(&tickets);
+            let eof_barrier = Arc::clone(&barrier);
+            let eof = thread::spawn(move || {
+                eof_barrier.wait();
+                let (first, _) = advance_with_tickets::<()>(
+                    &eof_tickets,
+                    NextTransition::Source(source),
+                    |current, _| {
+                        checked_tx.send(()).unwrap();
+                        play_issued_rx.recv().unwrap();
+                        if current() {
+                            Ok(AdvanceAttempt::Completed(()))
+                        } else {
+                            Ok(AdvanceAttempt::Superseded)
+                        }
+                    },
+                )
+                .unwrap();
+                first_tx.send(first).unwrap();
+                resolved_rx.recv().unwrap();
+                let (second, _) = advance_with_tickets(
+                    &eof_tickets,
+                    NextTransition::Source(source),
+                    |current, _| {
+                        assert!(current());
+                        Ok(AdvanceAttempt::Completed(()))
+                    },
+                )
+                .unwrap();
+                second_tx.send(second).unwrap();
+            });
+
+            let play_tickets = Arc::clone(&tickets);
+            let play_barrier = Arc::clone(&barrier);
+            let play = thread::spawn(move || {
+                play_barrier.wait();
+                checked_rx.recv().unwrap();
+                let pending = play_tickets.issue_play();
+                play_issued_tx.send(()).unwrap();
+                assert_eq!(first_rx.recv().unwrap(), AdvanceOutcome::Deferred);
+                if cancel_with_queue_edit {
+                    play_tickets.issue_queue_edit();
+                } else {
+                    play_tickets.abandon_play(pending);
+                }
+                resolved_tx.send(()).unwrap();
+            });
+
+            eof.join().unwrap();
+            play.join().unwrap();
+            assert_eq!(second_rx.recv().unwrap(), AdvanceOutcome::Advanced);
+        }
+    }
 
     #[test]
     fn concurrent_eof_and_stop_never_resurrects_the_source() {
