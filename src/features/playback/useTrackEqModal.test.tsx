@@ -119,4 +119,41 @@ describe("useTrackEqModal", () => {
     expect(result.current.trackOverride?.preamp_db).toBe(4);
     expect(getOverride).toHaveBeenCalledTimes(2);
   });
+
+  it("marks a failed fetch loaded when a restore supplies the saved override", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    getOverride.mockRejectedValueOnce(new Error("database unavailable"));
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.overrideLoadState).toBe("failed");
+
+    const restored = override("track-a", 5);
+    act(() => result.current.onSaved(restored));
+
+    expect(result.current.overrideLoadState).toBe("loaded");
+    expect(result.current.trackOverride).toEqual(restored);
+    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    expect(result.current.isReady).toBe(true);
+  });
+
+  it("marks a failed fetch loaded with null when a restore confirms no override", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    getOverride.mockRejectedValueOnce(new Error("database unavailable"));
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.overrideLoadState).toBe("failed");
+
+    act(() => result.current.onDeleted());
+
+    expect(result.current.overrideLoadState).toBe("loaded");
+    expect(result.current.trackOverride).toBeNull();
+    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    expect(result.current.isReady).toBe(true);
+  });
 });

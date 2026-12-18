@@ -210,8 +210,10 @@ export default function TrackGraphicEqModal({
                 saved.preamp_db,
                 saved.gains,
               );
+              onSaved(saved);
             } else {
               await clearTrackEqOverride(track.id);
+              onDeleted();
             }
           }),
         { failureMessage: "Couldn't restore the previous EQ settings." },

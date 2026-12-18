@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Track, TrackEqOverride } from "../../shared/types";
+
+const mocks = vi.hoisted(() => ({
+  clear: vi.fn(),
+  delete: vi.fn(),
+  get: vi.fn(),
+  preview: vi.fn(),
+  save: vi.fn(),
+}));
+
+vi.mock("../../infrastructure/ipc/tauri", () => ({
+  clearTrackEqOverride: mocks.clear,
+  deleteTrackEqOverride: mocks.delete,
+  getTrackEqOverride: mocks.get,
+  previewTrackEqOverride: mocks.preview,
+  saveTrackEqOverride: mocks.save,
+}));
+
+vi.mock("../../shared/hooks/useArtwork", () => ({
+  useArtwork: () => ({ artworkUrl: null }),
+}));
+
+import PlayerBar from "./PlayerBar";
+import { usePlayerStore } from "./playerStore";
+
+const track: Track = {
+  id: "track-1",
+  title: "Track One",
+  artist: "Artist",
+  album: "Album",
+  album_artist: "Artist",
+  genre: "Genre",
+  year: null,
+  track_number: null,
+  disc_number: null,
+  duration_secs: 180,
+  file_path: "/music/track-1.mp3",
+  file_size: 0,
+  date_added: "2024-01-01T00:00:00Z",
+};
+
+function savedOverride(enabled: boolean): TrackEqOverride {
+  return {
+    track_id: track.id,
+    enabled,
+    preamp_db: 2.5,
+    gains: [1, 0, 0, 0, 0, 0, 0, 0, 0, -1],
+    updated_at: "2024-01-01T00:00:00Z",
+  };
+}
+
+function clickLastCancel() {
+  const cancelButtons = screen.getAllByRole("button", { name: "Cancel" });
+  const cancelButton = cancelButtons[cancelButtons.length - 1];
+  if (!cancelButton) throw new Error("expected Cancel button");
+  fireEvent.click(cancelButton);
+}
+
+beforeEach(() => {
+  mocks.clear.mockReset().mockResolvedValue(undefined);
+  mocks.delete.mockReset().mockResolvedValue(undefined);
+  mocks.get.mockReset();
+  mocks.preview.mockReset().mockResolvedValue(undefined);
+  mocks.save.mockReset();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  usePlayerStore.setState({
+    currentTrack: track,
+    isPlaying: false,
+    volume: 0.5,
+    isMuted: false,
+  });
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("PlayerBar track EQ restore after failed load", () => {
+  it("restores the saved override into hook state, button state, and a reopened modal on Cancel", async () => {
+    const saved = savedOverride(false);
+    mocks.get
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockResolvedValueOnce(saved);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        true,
+        expect.any(Number),
+        expect.any(Array),
+      ),
+    );
+    mocks.preview.mockClear();
+
+    clickLastCancel();
+
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        false,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+    const activeButton = await screen.findByRole("button", {
+      name: "Track EQ override active",
+    });
+    expect(activeButton.className).toContain("active");
+
+    fireEvent.click(activeButton);
+    await screen.findByText("Track EQ disabled");
+    expect(screen.queryByText("Couldn't load track EQ")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks the hook loaded with null after Cancel restore confirms no override", async () => {
+    mocks.get
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockResolvedValueOnce(null);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+    mocks.preview.mockClear();
+
+    clickLastCancel();
+
+    await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(track.id));
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Global EQ disabled");
+    expect(screen.queryByText("Couldn't load track EQ")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("does not refetch or touch runtime when Cancel follows no edit after a failed load", async () => {
+    mocks.get.mockRejectedValueOnce(new Error("database unavailable"));
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    clickLastCancel();
+
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load track EQ")).toBeNull(),
+    );
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+});
