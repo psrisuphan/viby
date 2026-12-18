@@ -69,8 +69,9 @@ data, including when you follow repository, release or issue links.
 
 Where supported, Viby initializes local system media controls independently
 of Discord. The OS can receive playback status and now-playing metadata
-such as title, artist, album and duration. On Linux, MPRIS can expose a
-local cover-art file URI over the desktop session bus. On supported GNOME
+such as title, artist, album, duration and a local cover-art file URI
+stored under `mpris-artwork/` in the app data directory. On Linux, MPRIS
+exposes that metadata over the desktop session bus. On supported GNOME
 sessions, desktop search can query the local index and show track titles,
 artists and albums in search results. These are local integrations, but
 information can be visible outside the Viby window. By default, closing
@@ -90,10 +91,10 @@ or upload it automatically. Review and redact logs before sharing them.
 
 - In **Settings → Storage**, clear **Play history** or **Artwork cache**
   individually. **Clear all** runs those two actions only. It does not
-  remove music, library entries, playlists, logs, backups, Linux media
-  artwork files, or the Discord and EQ caches. History can begin
-  accumulating again with playback, and artwork can be rebuilt from
-  local files as needed.
+  remove music, library entries, playlists, logs, backups, system
+  media-control artwork files under `mpris-artwork/`, or the Discord and
+  EQ caches. History can begin accumulating again with playback, and
+  artwork can be rebuilt from local files as needed.
 - Removing a folder from the library does not delete its original audio
   files. Tracks still covered by another configured folder remain indexed.
   Removing indexed tracks can also
