@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Track, TrackEqOverride } from "../../shared/types";
+
+const getOverride = vi.hoisted(() => vi.fn());
+vi.mock("../../infrastructure/ipc/tauri", () => ({
+  getTrackEqOverride: getOverride,
+}));
+
+import { usePlayerStore } from "./playerStore";
+import { useTrackEqModal } from "./useTrackEqModal";
+
+function track(id: string): Track {
+  return {
+    id,
+    title: id,
+    artist: "Artist",
+    album: "Album",
+    album_artist: "Artist",
+    genre: "Genre",
+    year: null,
+    track_number: null,
+    disc_number: null,
+    duration_secs: 180,
+    file_path: `/music/${id}.mp3`,
+    file_size: 0,
+    date_added: "2024-01-01T00:00:00Z",
+  };
+}
+
+function override(trackId: string, preamp: number): TrackEqOverride {
+  return {
+    track_id: trackId,
+    enabled: true,
+    preamp_db: preamp,
+    gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    updated_at: "2024-01-01T00:00:00Z",
+  };
+}
+
+beforeEach(() => {
+  getOverride.mockReset();
+  usePlayerStore.setState({ currentTrack: track("track-a") });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("useTrackEqModal", () => {
+  it("loads the override and ignores stale callbacks after the current track changes", async () => {
+    getOverride.mockResolvedValue(override("track-a", 1));
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.trackOverride?.preamp_db).toBe(1);
+
+    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    expect(result.current.isReady).toBe(true);
+
+    act(() =>
+      result.current.onSaved({
+        ...override("track-a", 2),
+        enabled: false,
+      }),
+    );
+    expect(result.current.trackOverride).toMatchObject({
+      preamp_db: 2,
+      enabled: false,
+    });
+
+    act(() => usePlayerStore.setState({ currentTrack: track("track-b") }));
+    act(() => result.current.onSaved(override("track-a", 3)));
+    act(() => result.current.onDeleted());
+    act(() => result.current.onClose());
+
+    expect(result.current.trackOverride?.preamp_db).toBe(2);
+    expect(result.current.isOpen).toBe(true);
+  });
+});

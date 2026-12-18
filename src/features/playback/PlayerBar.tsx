@@ -17,7 +17,6 @@ import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
 import {
   cycleRepeatPlayback,
-  getTrackEqOverride,
   nextTrack,
   pausePlayback,
   previousTrack,
@@ -31,7 +30,7 @@ import AccessibleSlider from "../../shared/components/AccessibleSlider";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
 import { useToastStore } from "../../shared/state/toastStore";
-import type { Track, TrackEqOverride } from "../../shared/types";
+import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
@@ -40,6 +39,7 @@ import { useLibraryStore } from "../library/libraryStore";
 import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
+import { useTrackEqModal } from "./useTrackEqModal";
 import { useVolumeInteraction } from "./useVolumeInteraction";
 import "./PlayerBar.css";
 
@@ -184,15 +184,8 @@ export default function PlayerBar({
   const [isVolumeHovered, setIsVolumeHovered] = useState(false);
   const { displayVolume, sliderHandlers, onInteractionChange } =
     useVolumeInteraction(isMuted ? 0 : volume, { keepCommitPreview: true });
-  const [isTrackEqOpen, setIsTrackEqOpen] = useState(false);
-  const [loadedEqTrackId, setLoadedEqTrackId] = useState<string | null>(null);
-  const [trackEqOverride, setTrackEqOverride] =
-    useState<TrackEqOverride | null>(null);
-  const [trackEqAnchorRect, setTrackEqAnchorRect] = useState<DOMRect | null>(
-    null,
-  );
-
   const currentTrackId = currentTrack?.id;
+  const trackEqModal = useTrackEqModal(currentTrackId);
   const currentTrackRef = useRef<string | undefined>(currentTrackId);
   const { artworkUrl } = useArtwork(currentTrackId || null, { size: 128 });
 
@@ -204,29 +197,6 @@ export default function PlayerBar({
       currentTrackRef.current = currentTrack.id;
     }
   }, [currentTrack]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoadedEqTrackId(null);
-    setTrackEqOverride(null);
-    setIsTrackEqOpen(false);
-    if (!currentTrackId) {
-      setTrackEqAnchorRect(null);
-      return;
-    }
-
-    getTrackEqOverride(currentTrackId)
-      .then((override) => {
-        if (cancelled) return;
-        setTrackEqOverride(override);
-        setLoadedEqTrackId(currentTrackId);
-      })
-      .catch((err) => console.error("Failed to load track EQ override:", err));
-
-    return () => {
-      cancelled = true;
-    };
-  }, [currentTrackId]);
 
   const handlePlayPause = () =>
     runActionWithFeedback(
@@ -437,14 +407,17 @@ export default function PlayerBar({
         <div className="player-right">
           <button
             type="button"
-            className={`icon-btn track-eq-btn ${trackEqOverride ? "active" : ""}`}
+            className={`icon-btn track-eq-btn ${trackEqModal.trackOverride ? "active" : ""}`}
             onClick={(event) => {
               if (!currentTrack) return;
-              setTrackEqAnchorRect(event.currentTarget.getBoundingClientRect());
-              setIsTrackEqOpen(true);
+              trackEqModal.open(event.currentTarget.getBoundingClientRect());
             }}
             disabled={!currentTrack}
-            title={trackEqOverride ? "Track EQ override active" : "Track EQ"}
+            title={
+              trackEqModal.trackOverride
+                ? "Track EQ override active"
+                : "Track EQ"
+            }
           >
             <SlidersHorizontal size={16} />
           </button>
@@ -535,33 +508,17 @@ export default function PlayerBar({
           </button>
         </div>
       </div>
-      {isTrackEqOpen &&
+      {trackEqModal.isReady &&
         currentTrack &&
-        loadedEqTrackId === currentTrack.id &&
-        trackEqAnchorRect && (
+        trackEqModal.anchorRect && (
           <TrackGraphicEqModal
             key={currentTrack.id}
             track={currentTrack}
-            trackOverride={trackEqOverride}
-            anchorRect={trackEqAnchorRect}
-            onSaved={(saved) => {
-              if (
-                usePlayerStore.getState().currentTrack?.id === currentTrack.id
-              )
-                setTrackEqOverride(saved);
-            }}
-            onDeleted={() => {
-              if (
-                usePlayerStore.getState().currentTrack?.id === currentTrack.id
-              )
-                setTrackEqOverride(null);
-            }}
-            onClose={() => {
-              if (
-                usePlayerStore.getState().currentTrack?.id === currentTrack.id
-              )
-                setIsTrackEqOpen(false);
-            }}
+            trackOverride={trackEqModal.trackOverride}
+            anchorRect={trackEqModal.anchorRect}
+            onSaved={trackEqModal.onSaved}
+            onDeleted={trackEqModal.onDeleted}
+            onClose={trackEqModal.onClose}
           />
         )}
     </div>

@@ -118,6 +118,7 @@ export default function TrackGraphicEqModal({
   const [enabled, setEnabled] = useState(startingProfile.enabled);
   const [preamp, setPreamp] = useState(startingProfile.preamp);
   const [gains, setGains] = useState(startingProfile.gains);
+  const [overrideToggled, setOverrideToggled] = useState(false);
   const eqStatus = trackOverride
     ? enabled
       ? "Overriding global EQ"
@@ -130,16 +131,29 @@ export default function TrackGraphicEqModal({
 
   useEffect(() => {
     if (!enabled) {
-      enqueueTrackEqOperation(() => clearTrackEqOverride(track.id)).catch(
-        (err) => console.error("Failed to restore global EQ:", err),
-      );
+      // A saved disabled override must stay an explicit track override while
+      // the modal is open. Only an explicit toggle-off returns to global EQ.
+      if (trackOverride && !overrideToggled) {
+        enqueueTrackEqOperation(() =>
+          previewTrackEqOverride(
+            track.id,
+            false,
+            trackOverride.preamp_db,
+            trackOverride.gains,
+          ),
+        ).catch((err) => console.error("Failed to preview track EQ:", err));
+      } else {
+        enqueueTrackEqOperation(() => clearTrackEqOverride(track.id)).catch(
+          (err) => console.error("Failed to restore global EQ:", err),
+        );
+      }
       return;
     }
 
     enqueueTrackEqOperation(() =>
       previewTrackEqOverride(track.id, enabled, preamp, gains),
     ).catch((err) => console.error("Failed to preview track EQ:", err));
-  }, [track.id, enabled, preamp, gains]);
+  }, [track.id, enabled, preamp, gains, overrideToggled, trackOverride]);
 
   const restoreAndClose = () => {
     const restore = trackOverride
@@ -183,7 +197,7 @@ export default function TrackGraphicEqModal({
     );
 
   const openGlobalEq = () => {
-    restoreAndClose();
+    onClose();
     openSettings("equalizer");
   };
 
@@ -272,7 +286,10 @@ export default function TrackGraphicEqModal({
               aria-label="Override global EQ"
               type="checkbox"
               checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
+              onChange={(event) => {
+                setOverrideToggled(true);
+                setEnabled(event.target.checked);
+              }}
             />
             <span className="track-eq-toggle-track">
               <span className="track-eq-toggle-thumb" />
