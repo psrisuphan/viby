@@ -954,7 +954,6 @@ fn same_preload_identity(left: &Track, right: &Track) -> bool {
         && left.file_modified_unix == right.file_modified_unix
 }
 
-
 // Implement Default so callers can use PlaybackQueue::default()
 impl Default for PlaybackQueue {
     fn default() -> Self {

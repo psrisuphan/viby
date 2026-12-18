@@ -451,6 +451,7 @@ mod concurrency_tests {
 
     #[test]
     fn play_issued_between_source_check_and_commit_defers_then_retries() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
 
         for cancel_with_queue_edit in [false, true] {
@@ -520,6 +521,7 @@ mod concurrency_tests {
 
     #[test]
     fn pending_play_resolution_between_eof_check_and_classify_still_defers() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
 
         for cancel_with_queue_edit in [false, true] {
@@ -581,6 +583,7 @@ mod concurrency_tests {
 
     #[test]
     fn concurrent_eof_and_stop_never_resurrects_the_source() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let source = tickets.issue_play();
         tickets.commit_source(source);
@@ -622,6 +625,7 @@ mod concurrency_tests {
 
     #[test]
     fn stop_issued_while_eof_commits_still_revokes_the_source() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let source = tickets.issue_play();
         tickets.commit_source(source);
@@ -667,6 +671,29 @@ mod concurrency_tests {
 
         assert!(eof_committed_rx.recv().unwrap());
         assert!(stopped.load(Ordering::SeqCst));
+        assert!(tickets.for_source(source).is_none());
+    }
+
+    #[test]
+    fn stop_ticket_prevents_natural_completion_from_advancing_or_enqueueing_next() {
+        use super::{AdvanceAttempt, AdvanceOutcome, advance_with_tickets};
+
+        let tickets = PlaybackTransitionTickets::default();
+        let source = tickets.issue_play();
+        tickets.commit_source(source);
+        let _stop = tickets.issue_stop();
+        let selected = AtomicBool::new(false);
+        let (outcome, _) =
+            advance_with_tickets::<()>(&tickets, NextTransition::Source(source), |_, _| {
+                selected.store(true, Ordering::SeqCst);
+                Ok(AdvanceAttempt::Completed(()))
+            })
+            .unwrap();
+        assert_eq!(outcome, AdvanceOutcome::Revoked);
+        assert!(
+            !selected.load(Ordering::SeqCst),
+            "natural completion must not select or enqueue a next track after a newer Stop"
+        );
         assert!(tickets.for_source(source).is_none());
     }
 }
