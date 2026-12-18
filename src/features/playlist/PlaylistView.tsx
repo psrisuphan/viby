@@ -13,7 +13,6 @@ import { useUiStore } from "../../app/state/uiStore";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
 import {
   addTracksToQueue,
-  deletePlaylist,
   getPlaylistEntries,
   playTracks as playTracksAtomic,
 } from "../../infrastructure/ipc/tauri";
@@ -30,9 +29,9 @@ import {
   runActionWithFeedback,
 } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
-import { useLibraryStore } from "../library/libraryStore";
 import SongTable from "../library/SongTable";
 import { useSettingsStore } from "../settings/settingsStore";
+import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
 import "./PlaylistView.css";
 
@@ -169,8 +168,6 @@ function PlaylistArtwork({ tracks }: { tracks: Track[] }) {
 export default function PlaylistView() {
   const activePlaylist = useUiStore((s) => s.activePlaylist);
   const playlistId = activePlaylist?.id;
-  const setActiveSection = useUiStore((s) => s.setActiveSection);
-  const setActivePlaylist = useUiStore((s) => s.setActivePlaylist);
   const addToast = useToastStore((s) => s.addToast);
   const [load, setLoad] = useState<PlaylistLoad | null>(null);
   const [menuPos, setMenuPos] = useState<{
@@ -221,28 +218,11 @@ export default function PlaylistView() {
   const entries =
     currentLoad?.status === "ready" ? currentLoad.entries : EMPTY_ENTRIES;
   const tracks = useMemo(() => entries.map((entry) => entry.track), [entries]);
-  const entryIds = useMemo(() => entries.map((entry) => entry.id), [entries]);
   const canPlay = currentLoad?.status === "ready" && tracks.length > 0;
 
   const handleDeletePlaylist = async () => {
-    if (!activePlaylist) return;
-
-    try {
-      await deletePlaylist(activePlaylist.id);
-      useLibraryStore.setState(({ playlists }) => ({
-        playlists: playlists.filter(({ id }) => id !== activePlaylist.id),
-      }));
-      addToast(`Deleted playlist "${activePlaylist.name}"`, "success");
-
-      // Navigate away
-      if (useUiStore.getState().activePlaylist?.id === activePlaylist.id) {
-        setActivePlaylist(null);
-        setActiveSection("home");
-      }
-      setDeletePlaylistId((id) => (id === activePlaylist.id ? null : id));
-    } catch (err) {
-      console.error("Failed to delete playlist:", err);
-      notifyActionFailure(err, "Couldn't delete the playlist.");
+    if (activePlaylist && (await deleteSavedPlaylist(activePlaylist))) {
+      setDeletePlaylistId((id) => clearIfSame(id, activePlaylist.id));
     }
   };
 
@@ -392,11 +372,7 @@ export default function PlaylistView() {
             <p>Couldn't load songs in this playlist.</p>
           </div>
         ) : tracks.length > 0 ? (
-          <SongTable
-            tracks={tracks}
-            entryIds={entryIds}
-            scrollRef={viewContentRef}
-          />
+          <SongTable playlistRows={entries} scrollRef={viewContentRef} />
         ) : (
           <div className="empty-state">
             <Music

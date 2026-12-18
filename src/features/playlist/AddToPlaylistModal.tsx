@@ -1,15 +1,11 @@
 import { ListMusic, Plus, X } from "lucide-react";
 import { useRef, useState } from "react";
-import {
-  addToPlaylist,
-  createPlaylist,
-  getPlaylists,
-} from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Track } from "../../shared/types";
 import { useLibraryStore } from "../library/libraryStore";
+import { addToSavedPlaylist, createSavedPlaylist } from "./playlistMutations";
 import "./AddToPlaylistModal.css";
 
 type AddToPlaylistModalProps =
@@ -21,7 +17,6 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
   const onClose = props.onClose;
   const trackIds = tracks.map(({ id }) => id);
   const playlists = useLibraryStore((s) => s.playlists);
-  const setPlaylists = useLibraryStore((s) => s.setPlaylists);
   const addToast = useToastStore((s) => s.addToast);
   const [isCreating, setIsCreating] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
@@ -32,7 +27,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
     playlistName: string,
   ) => {
     try {
-      await addToPlaylist(playlistId, trackIds);
+      await addToSavedPlaylist(playlistId, trackIds);
       addToast(
         tracks.length === 1
           ? `Added to ${playlistName}`
@@ -53,11 +48,8 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
     if (!newPlaylistName.trim()) return;
 
     try {
-      const newPlaylist = await createPlaylist(newPlaylistName.trim());
-      await addToPlaylist(newPlaylist.id, trackIds);
-
-      const updatedPlaylists = await getPlaylists();
-      setPlaylists(updatedPlaylists);
+      const newPlaylist = await createSavedPlaylist(newPlaylistName.trim());
+      await addToSavedPlaylist(newPlaylist.id, trackIds);
 
       addToast(
         tracks.length === 1

@@ -19,6 +19,7 @@ import {
   useState,
 } from "react";
 import { useUiStore } from "../../app/state/uiStore";
+import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
 import {
   addToQueue,
   addToQueueNext,
@@ -67,17 +68,20 @@ function isInteractiveSongRowTarget(target: EventTarget): boolean {
   );
 }
 
-interface SongTableProps {
-  tracks: Track[];
-  /** Unique playlist entry IDs, in the same order as tracks. */
-  entryIds?: string[];
+type SongTableProps = (
+  | { tracks: readonly Track[]; playlistRows?: never }
+  | {
+      playlistRows: readonly Pick<PlaylistEntry, "id" | "track">[];
+      tracks?: never;
+    }
+) & {
   defaultSort?: { field: TrackSortField; direction: SortDirection } | null;
   isLibraryEmpty?: boolean;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
   compact?: boolean;
   scrollRef?: React.RefObject<HTMLElement | null>;
-}
+};
 
 interface SongRowProps {
   track: Track;
@@ -305,7 +309,7 @@ const SongRow = memo(
 
 export default function SongTable({
   tracks,
-  entryIds,
+  playlistRows,
   defaultSort = null,
   isLibraryEmpty = false,
   hideAlbumColumn,
@@ -345,7 +349,7 @@ export default function SongTable({
     viewport: HTMLElement;
   } | null>(null);
   const focusedRowIdRef = useRef<string | null>(
-    entryIds?.[0] ?? tracks[0]?.id ?? null,
+    playlistRows?.[0]?.id ?? tracks?.[0]?.id ?? null,
   );
   const songRowHadFocusRef = useRef(false);
   const [tracksForPlaylist, setTracksForPlaylist] = useState<Track[] | null>(
@@ -357,10 +361,9 @@ export default function SongTable({
     direction: SortDirection;
   } | null>(defaultSort);
   const visibleRows = useMemo(() => {
-    const rows = tracks.map((track, index) => ({
-      id: entryIds?.[index] ?? track.id,
-      track,
-    }));
+    const rows = playlistRows
+      ? [...playlistRows]
+      : tracks.map((track) => ({ id: track.id, track }));
     if (sortConfig) {
       const compare = createTrackComparator(
         sortConfig.field,
@@ -369,7 +372,7 @@ export default function SongTable({
       rows.sort((left, right) => compare(left.track, right.track));
     }
     return rows;
-  }, [tracks, entryIds, sortConfig]);
+  }, [tracks, playlistRows, sortConfig]);
   const getItemKey = useCallback(
     (index: number) => visibleRows[index].id,
     [visibleRows],
@@ -702,7 +705,7 @@ export default function SongTable({
     );
   };
 
-  if (tracks.length === 0) {
+  if (visibleRows.length === 0) {
     return (
       <div
         className={`empty-state${isLibraryEmpty ? " empty-library-state" : ""}`}
