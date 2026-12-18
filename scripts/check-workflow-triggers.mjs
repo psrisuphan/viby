@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { parseRustToolchain } from "./rust-toolchain.mjs";
 
 const workflowDir = ".github/workflows";
 for (const file of readdirSync(workflowDir)) {
@@ -18,9 +19,12 @@ for (const file of readdirSync(workflowDir)) {
     );
   }
 }
-assert.match(
+const rustToolchain = parseRustToolchain(
   readFileSync("rust-toolchain.toml", "utf8"),
-  /^channel = "\d+\.\d+\.\d+"$/m,
+);
+assert.match(
+  rustToolchain.channel,
+  /^\d+\.\d+\.\d+$/,
   "Rust must use an exact compiler version",
 );
 
@@ -368,6 +372,7 @@ execFileSync(
     "scripts/ci-plan.test.mjs",
     "scripts/check-clippy-baseline.test.mjs",
     "scripts/measure-memory.test.mjs",
+    "scripts/rust-toolchain.test.mjs",
     "scripts/biome-budget.test.mjs",
     "scripts/release-version.test.mjs",
     "scripts/release-bundles.test.mjs",

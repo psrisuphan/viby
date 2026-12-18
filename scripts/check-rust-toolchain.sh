@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-expected=$(sed -nE 's/^channel = "([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' rust-toolchain.toml)
-if [[ ! "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if ! expected=$(node "$repo_root/scripts/rust-toolchain.mjs"); then
   echo "Expected one exact Rust channel in rust-toolchain.toml." >&2
   exit 1
 fi
