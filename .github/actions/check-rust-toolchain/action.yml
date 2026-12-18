@@ -1,0 +1,8 @@
+name: Verify Rust toolchain
+description: Verify rustc and Cargo match the pinned rust-toolchain.toml channel.
+runs:
+  using: composite
+  steps:
+    - name: Check pinned Rust compiler and Cargo
+      shell: bash
+      run: bash scripts/check-rust-toolchain.sh

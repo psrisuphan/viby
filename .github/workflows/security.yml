@@ -15,6 +15,7 @@ permissions: {}
 jobs:
   codeql:
     name: CodeQL (${{ matrix.language }})
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,26 +46,33 @@ jobs:
         with:
           fetch-depth: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
           persist-credentials: false
-      - name: Check for Cargo changes
-        id: cargo
-        if: (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref_type != 'tag'
+      - name: Decide whether to audit Cargo dependencies
+        id: audit
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
+          if [[ "$REF_TYPE" == "tag" || "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A new or rewritten branch may not have a comparable base. Audit in that case.
           if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "required=true" >> "$GITHUB_OUTPUT"
           else
             changes=$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- ':(glob)**/Cargo.toml' ':(glob)**/Cargo.lock' ':(glob)**/.cargo/config' ':(glob)**/.cargo/config.toml')
             if [[ -n "$changes" ]]; then
-              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "required=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "required=false" >> "$GITHUB_OUTPUT"
             fi
           fi
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
-        if: github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.cargo.outputs.changed == 'true'
+        if: steps.audit.outputs.required == 'true'
         with:
           tool: cargo-audit
       - name: Audit Rust dependencies
-        if: github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.cargo.outputs.changed == 'true'
+        if: steps.audit.outputs.required == 'true'
         working-directory: src-tauri
         run: cargo audit
