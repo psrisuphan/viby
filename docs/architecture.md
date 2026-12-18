@@ -234,7 +234,11 @@ Playback state also drives tray status, system media controls and optional
 [Discord presence](../src-tauri/src/app/presence.rs). The latter can request
 public artwork and links independently of the local artwork protocol.
 A failed remote lookup is not a reason to reject a local playback request.
-For network recipients and stored results see the [local data guide](../README.md#local-data--logs).
+Presence events are handed to a dedicated worker so slow Discord IPC cannot
+stall playback emission; publication checks lifecycle authorization without
+holding its lock across the native send, and disabling presence clears pending
+state once the RPC lock is available. For network recipients and stored
+results see the [local data guide](../README.md#local-data--logs).
 
 The [native metadata worker](../src-tauri/src/integrations/media.rs) is
 registered before system media controls become available and after the

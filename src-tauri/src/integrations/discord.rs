@@ -13,15 +13,53 @@ pub const CLIENT_ID: &str = "1513249496384016496";
 const MIN_ACTIVITY_UPDATE_INTERVAL: Duration = Duration::from_secs(4);
 const CONNECT_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PublicationToken(u64);
+
+impl PublicationToken {
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 #[derive(Clone)]
 struct PendingPresence {
-    revision: u64,
+    publication: PublicationToken,
     state: PlaybackState,
     artwork: Option<ArtworkInfo>,
 }
 
+impl PendingPresence {
+    fn new(
+        publication: PublicationToken,
+        state: &PlaybackState,
+        artwork: Option<&ArtworkInfo>,
+    ) -> Self {
+        Self {
+            publication,
+            state: state.clone(),
+            artwork: artwork.cloned(),
+        }
+    }
+}
+
+pub(crate) trait ActivityTransport: Send {
+    fn send(&mut self, activity: Activity<'_>) -> bool;
+    fn clear(&mut self) -> bool;
+}
+
+impl ActivityTransport for DiscordIpcClient {
+    fn send(&mut self, activity: Activity<'_>) -> bool {
+        DiscordIpcClient::set_activity(self, activity).is_ok()
+    }
+
+    fn clear(&mut self) -> bool {
+        DiscordIpcClient::clear_activity(self).is_ok()
+    }
+}
+
 pub struct DiscordRpcInner {
-    pub client: Option<DiscordIpcClient>,
+    pub(crate) client: Option<Box<dyn ActivityTransport>>,
     pub last_connect_attempt: Option<Instant>,
     pub last_track_id: Option<String>,
     pub last_is_playing: bool,
@@ -50,11 +88,11 @@ impl DiscordRpcInner {
 
 pub struct DiscordRpcState(pub Mutex<DiscordRpcInner>);
 
-pub fn try_connect() -> Option<DiscordIpcClient> {
+fn connect_client() -> Option<Box<dyn ActivityTransport>> {
     let mut client = DiscordIpcClient::new(CLIENT_ID);
     client.connect().ok()?;
     eprintln!("[Discord RPC] Connected.");
-    Some(client)
+    Some(Box::new(client))
 }
 
 fn get_quality_desc(state: &PlaybackState) -> Option<String> {
@@ -195,29 +233,29 @@ fn build_activity<'a>(
 
 // Builds and sends the activity for the given state. Returns true on success.
 fn send_activity(
-    client: &mut DiscordIpcClient,
+    client: &mut dyn ActivityTransport,
     state: &PlaybackState,
     artwork: Option<&ArtworkInfo>,
     show_quality: bool,
 ) -> bool {
     if !state.is_playing {
-        return client.clear_activity().is_ok();
+        return client.clear();
     }
 
     let Some(activity) = build_activity(state, artwork, show_quality) else {
-        return client.clear_activity().is_ok();
+        return client.clear();
     };
 
-    client.set_activity(activity).is_ok()
+    client.send(activity)
 }
 
-fn send_presence<G>(
+fn send_presence(
     guard: &mut DiscordRpcInner,
     state: &PlaybackState,
     artwork: Option<&ArtworkInfo>,
     show_quality: bool,
     now: Instant,
-    authorize: &impl Fn() -> Option<G>,
+    authorize: &impl Fn() -> bool,
 ) -> Result<(), SendFailure> {
     if guard.client.is_none() {
         if let Some(last_attempt) = guard.last_connect_attempt
@@ -229,32 +267,31 @@ fn send_presence<G>(
             )));
         }
         guard.last_connect_attempt = Some(now);
-        guard.client = try_connect();
+        guard.client = connect_client();
     }
 
-    let Some(publication_guard) = authorize() else {
+    if !authorize() {
         return Err(SendFailure::Stale);
-    };
+    }
     let mut sent = guard
         .client
         .as_mut()
-        .is_some_and(|client| send_activity(client, state, artwork, show_quality));
-    drop(publication_guard);
+        .is_some_and(|client| send_activity(client.as_mut(), state, artwork, show_quality));
     if !sent {
-        if authorize().is_none() {
+        if !authorize() {
             return Err(SendFailure::Stale);
         }
         eprintln!("[Discord RPC] Lost connection — reconnecting...");
         guard.client = None;
         guard.last_connect_attempt = Some(now);
-        guard.client = try_connect();
-        let Some(_publication_guard) = authorize() else {
+        guard.client = connect_client();
+        if !authorize() {
             return Err(SendFailure::Stale);
-        };
+        }
         sent = guard
             .client
             .as_mut()
-            .is_some_and(|client| send_activity(client, state, artwork, show_quality));
+            .is_some_and(|client| send_activity(client.as_mut(), state, artwork, show_quality));
     }
 
     sent.then_some(())
@@ -317,10 +354,10 @@ fn should_update(
 
 /// Sends now or queues the latest state for Discord's next permitted update.
 /// Returns the delay a caller should schedule for `flush_pending_presence`.
-pub fn update_presence<G>(
+pub fn update_presence(
     rpc: &DiscordRpcState,
-    revision: u64,
-    authorize: impl Fn() -> Option<G>,
+    publication: PublicationToken,
+    authorize: impl Fn() -> bool,
     quality: &AtomicBool,
     state: &PlaybackState,
     artwork: Option<&ArtworkInfo>,
@@ -329,7 +366,9 @@ pub fn update_presence<G>(
         return None;
     };
     // Recheck after waiting for the IPC lock, at the publication boundary.
-    authorize()?;
+    if !authorize() {
+        return None;
+    }
     let show_quality = quality.load(Ordering::SeqCst);
     if !should_update(&guard, state, artwork, show_quality) && guard.client.is_some() {
         guard.pending = None;
@@ -338,43 +377,46 @@ pub fn update_presence<G>(
 
     let now = Instant::now();
     if guard.client.is_some() && !activity_update_due(guard.last_activity_update, now) {
-        guard.pending = Some(PendingPresence {
-            revision,
-            state: state.clone(),
-            artwork: artwork.cloned(),
-        });
+        guard.pending = Some(PendingPresence::new(publication, state, artwork));
         return Some(activity_update_delay(guard.last_activity_update, now));
     }
 
     match send_presence(&mut guard, state, artwork, show_quality, now, &authorize) {
         Ok(()) => {
+            if !authorize() {
+                guard.pending = None;
+                return None;
+            }
             record_activity(&mut guard, state, artwork, show_quality, now);
             guard.pending = None;
             None
         }
-        Err(SendFailure::Stale) => None,
+        Err(SendFailure::Stale) => {
+            guard.pending = None;
+            None
+        }
         Err(SendFailure::Retry(delay)) => {
-            guard.pending = Some(PendingPresence {
-                revision,
-                state: state.clone(),
-                artwork: artwork.cloned(),
-            });
+            if !authorize() {
+                guard.pending = None;
+                return None;
+            }
+            guard.pending = Some(PendingPresence::new(publication, state, artwork));
             Some(delay)
         }
     }
 }
 
 /// Flushes the newest rate-limited presence update, if any.
-pub fn flush_pending_presence<G>(
+pub fn flush_pending_presence(
     rpc: &DiscordRpcState,
-    authorize: impl Fn(u64) -> Option<G>,
+    authorize: impl Fn(PublicationToken) -> bool,
     quality: &AtomicBool,
 ) -> Option<Duration> {
     let Ok(mut guard) = rpc.0.lock() else {
         return None;
     };
     let pending = guard.pending.clone()?;
-    if authorize(pending.revision).is_none() {
+    if !authorize(pending.publication) {
         guard.pending = None;
         return None;
     }
@@ -390,9 +432,13 @@ pub fn flush_pending_presence<G>(
         pending.artwork.as_ref(),
         show_quality,
         now,
-        &|| authorize(pending.revision),
+        &|| authorize(pending.publication),
     ) {
         Ok(()) => {
+            if !authorize(pending.publication) {
+                guard.pending = None;
+                return None;
+            }
             record_activity(
                 &mut guard,
                 &pending.state,
@@ -407,7 +453,13 @@ pub fn flush_pending_presence<G>(
             guard.pending = None;
             None
         }
-        Err(SendFailure::Retry(delay)) => Some(delay),
+        Err(SendFailure::Retry(delay)) => {
+            if !authorize(pending.publication) {
+                guard.pending = None;
+                return None;
+            }
+            Some(delay)
+        }
     }
 }
 
@@ -417,7 +469,7 @@ pub fn clear_disabled_presence(rpc: &DiscordRpcState, is_disabled: impl FnOnce()
         return;
     }
     if let Some(client) = guard.client.as_mut() {
-        let _ = client.clear_activity();
+        let _ = client.clear();
     }
     guard.last_track_id = None;
     guard.last_is_playing = false;
@@ -432,6 +484,8 @@ pub fn clear_disabled_presence(rpc: &DiscordRpcState, is_disabled: impl FnOnce()
 mod tests {
     use super::*;
     use crate::models::{AudioPathStatus, RepeatMode, Track};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     fn playback_state(is_playing: bool) -> PlaybackState {
         PlaybackState {
@@ -566,8 +620,8 @@ mod tests {
         assert_eq!(
             update_presence(
                 &rpc,
-                1,
-                || None::<()>,
+                PublicationToken(1),
+                || false,
                 &quality,
                 &playback_state(true),
                 None
@@ -586,13 +640,13 @@ mod tests {
     fn timed_flush_drops_obsolete_revision_without_ipc() {
         let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
         let quality = AtomicBool::new(false);
-        rpc.0.lock().unwrap().pending = Some(PendingPresence {
-            revision: 4,
-            state: playback_state(true),
-            artwork: None,
-        });
+        rpc.0.lock().unwrap().pending = Some(PendingPresence::new(
+            PublicationToken(4),
+            &playback_state(true),
+            None,
+        ));
         assert_eq!(
-            flush_pending_presence(&rpc, |id| (id == 5).then_some(()), &quality),
+            flush_pending_presence(&rpc, |token| token == PublicationToken(5), &quality),
             None
         );
         let guard = rpc.0.lock().unwrap();
@@ -628,5 +682,145 @@ mod tests {
 
         assert_ne!(cached_artwork_url, last_artwork_url);
         assert_eq!(artwork_url(None), None);
+    }
+
+    struct BlockingClient {
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        cleared: Arc<AtomicUsize>,
+    }
+
+    impl ActivityTransport for BlockingClient {
+        fn send(&mut self, _activity: Activity<'_>) -> bool {
+            self.started.send(()).unwrap();
+            self.release.recv().unwrap();
+            true
+        }
+
+        fn clear(&mut self) -> bool {
+            self.cleared.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    fn blocking_rpc() -> (
+        DiscordRpcState,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+        Arc<AtomicUsize>,
+    ) {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let cleared = Arc::new(AtomicUsize::new(0));
+        rpc.0.lock().unwrap().client = Some(Box::new(BlockingClient {
+            started: started_tx,
+            release: release_rx,
+            cleared: Arc::clone(&cleared),
+        }));
+        (rpc, started_rx, release_tx, cleared)
+    }
+
+    #[test]
+    fn blocking_send_does_not_hold_the_lifecycle_lock() {
+        let (rpc, started_rx, release_tx, _cleared) = blocking_rpc();
+        let authorization = Mutex::new(true);
+        let quality = AtomicBool::new(false);
+        let state = playback_state(true);
+        let publication = PublicationToken(1);
+
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                update_presence(
+                    &rpc,
+                    publication,
+                    || *authorization.lock().unwrap(),
+                    &quality,
+                    &state,
+                    None,
+                )
+            });
+            started_rx.recv().unwrap();
+            assert!(
+                authorization.try_lock().is_ok(),
+                "lifecycle lock must not be held across Discord IPC"
+            );
+            release_tx.send(()).unwrap();
+            assert_eq!(sender.join().unwrap(), None);
+        });
+
+        let guard = rpc.0.lock().unwrap();
+        assert_eq!(guard.last_track_id.as_deref(), Some("track-1"));
+    }
+
+    #[test]
+    fn publication_revoked_during_send_is_not_recorded() {
+        let (rpc, started_rx, release_tx, _cleared) = blocking_rpc();
+        let authorization = AtomicBool::new(true);
+        let quality = AtomicBool::new(false);
+        let state = playback_state(true);
+        let publication = PublicationToken(1);
+
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                update_presence(
+                    &rpc,
+                    publication,
+                    || authorization.load(Ordering::SeqCst),
+                    &quality,
+                    &state,
+                    None,
+                )
+            });
+            started_rx.recv().unwrap();
+            authorization.store(false, Ordering::SeqCst);
+            release_tx.send(()).unwrap();
+            assert_eq!(sender.join().unwrap(), None);
+        });
+
+        let guard = rpc.0.lock().unwrap();
+        assert!(guard.last_track_id.is_none());
+        assert!(guard.last_activity_update.is_none());
+        assert!(guard.pending.is_none());
+    }
+
+    #[test]
+    fn clear_disabled_presence_evaluates_disabled_after_acquiring_the_lock() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        rpc.0.lock().unwrap().last_track_id = Some("track-1".to_string());
+
+        clear_disabled_presence(&rpc, || {
+            assert!(
+                rpc.0.try_lock().is_err(),
+                "disabled state must be checked while holding the RPC lock"
+            );
+            false
+        });
+
+        let guard = rpc.0.lock().unwrap();
+        assert_eq!(guard.last_track_id.as_deref(), Some("track-1"));
+    }
+
+    #[test]
+    fn disabled_clear_resets_recorded_presence_and_pending_flush() {
+        let (rpc, _started_rx, _release_tx, cleared) = blocking_rpc();
+        {
+            let mut guard = rpc.0.lock().unwrap();
+            guard.last_track_id = Some("track-1".to_string());
+            guard.last_is_playing = true;
+            guard.pending = Some(PendingPresence::new(
+                PublicationToken(2),
+                &playback_state(true),
+                None,
+            ));
+        }
+
+        clear_disabled_presence(&rpc, || true);
+
+        let guard = rpc.0.lock().unwrap();
+        assert_eq!(cleared.load(Ordering::SeqCst), 1);
+        assert!(guard.last_track_id.is_none());
+        assert!(!guard.last_is_playing);
+        assert!(guard.pending.is_none());
     }
 }

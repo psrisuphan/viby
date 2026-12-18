@@ -14,8 +14,8 @@ pub mod utils;
 
 pub use app::run;
 pub use app::state::{
-    ArtworkCache, DiscordRpcEnabled, DiscordRpcQualityEnabled, FrontendVisible,
-    NormalizationAnalysisLock, ScanLock,
+    ArtworkCache, DiscordRpcQualityEnabled, FrontendVisible, NormalizationAnalysisLock,
+    PresenceState, ScanLock,
 };
 pub use commands::registry::ipc_builder;
 pub use platform::desktop::NativeWindowTheme;

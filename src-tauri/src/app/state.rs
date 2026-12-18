@@ -104,7 +104,7 @@ impl NormalizationAnalysisLock {
 }
 
 #[derive(Default)]
-pub struct DiscordRpcEnabled(pub(crate) std::sync::Mutex<super::presence::PresenceLifecycle>);
+pub struct PresenceState(pub(crate) std::sync::Mutex<super::presence::PresenceLifecycle>);
 
 pub struct DiscordRpcQualityEnabled(pub AtomicBool);
 

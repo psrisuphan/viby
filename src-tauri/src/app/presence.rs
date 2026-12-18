@@ -1,32 +1,47 @@
-use super::state::{DiscordRpcEnabled, DiscordRpcQualityEnabled, FrontendVisible};
+use super::state::{DiscordRpcQualityEnabled, FrontendVisible, PresenceState};
 use crate::audio::player::AudioPlayer;
-use crate::integrations::{discord, discord_artwork as artwork_cache};
+use crate::integrations::discord::{self, PublicationToken};
+use crate::integrations::discord_artwork as artwork_cache;
 use crate::models::PlaybackState;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Generation(u64);
+
+impl Generation {
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Publication {
-    generation: u64,
-    revision: u64,
+    generation: Generation,
+    revision: PublicationToken,
+}
+
+struct LatestPublication {
+    publication: Publication,
+    state: Arc<PlaybackState>,
 }
 
 #[derive(Default)]
 pub(crate) struct PresenceLifecycle {
     enabled: bool,
-    generation: u64,
-    revision: u64,
+    generation: Generation,
+    revision: PublicationToken,
     latest: Option<Arc<PlaybackState>>,
     fetching: bool,
 }
 
 impl PresenceLifecycle {
     fn invalidate(&mut self) {
-        self.generation += 1;
-        self.revision += 1;
+        self.generation = self.generation.next();
+        self.revision = self.revision.next();
         self.fetching = false;
     }
 
@@ -67,19 +82,23 @@ impl PresenceLifecycle {
     }
 
     fn next_publication(&mut self) -> Publication {
-        self.revision += 1;
+        self.revision = self.revision.next();
         Publication {
             generation: self.generation,
             revision: self.revision,
         }
     }
 
-    fn allows(&self, generation: u64) -> bool {
+    fn allows(&self, generation: Generation) -> bool {
         self.enabled && self.generation == generation
     }
 
+    fn is_current_revision(&self, revision: PublicationToken) -> bool {
+        self.enabled && self.revision == revision
+    }
+
     fn is_current(&self, publication: Publication) -> bool {
-        self.allows(publication.generation) && self.revision == publication.revision
+        self.allows(publication.generation) && self.is_current_revision(publication.revision)
     }
 
     fn claim_fetch(&mut self, publication: Publication) -> bool {
@@ -90,29 +109,68 @@ impl PresenceLifecycle {
         true
     }
 
-    fn finish_fetch(&mut self, generation: u64) -> Option<(Publication, Arc<PlaybackState>)> {
+    fn finish_fetch(&mut self, generation: Generation) -> Option<LatestPublication> {
         if !self.allows(generation) {
             return None;
         }
         self.fetching = false;
-        let latest = self.latest.clone()?;
-        Some((self.next_publication(), latest))
+        let state = self.latest.clone()?;
+        Some(LatestPublication {
+            publication: self.next_publication(),
+            state,
+        })
     }
 }
 
-impl DiscordRpcEnabled {
-    fn lifecycle(&self) -> MutexGuard<'_, PresenceLifecycle> {
+impl PresenceState {
+    fn lock(&self) -> MutexGuard<'_, PresenceLifecycle> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn observe(&self, state: Arc<PlaybackState>) -> Option<Publication> {
+        self.lock().observe(state)
+    }
+
+    fn claim_fetch(&self, publication: Publication) -> bool {
+        self.lock().claim_fetch(publication)
+    }
+
+    fn allows(&self, generation: Generation) -> bool {
+        self.lock().allows(generation)
+    }
+
+    fn finish_fetch(&self, generation: Generation) -> Option<LatestPublication> {
+        self.lock().finish_fetch(generation)
+    }
+
+    fn is_current(&self, publication: Publication) -> bool {
+        self.lock().is_current(publication)
+    }
+
+    fn is_current_revision(&self, revision: PublicationToken) -> bool {
+        self.lock().is_current_revision(revision)
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        self.lock().set_enabled(enabled);
+    }
+
+    fn is_disabled(&self) -> bool {
+        !self.lock().enabled
+    }
+}
+
+fn presence_state(app: &tauri::AppHandle) -> tauri::State<'_, PresenceState> {
+    app.state::<PresenceState>()
 }
 
 pub(super) fn initialize(app: &tauri::App, app_data_dir: &Path) {
     app.manage(discord::DiscordRpcState(Mutex::new(
         discord::DiscordRpcInner::new(),
     )));
-    app.manage(DiscordRpcEnabled::default());
+    app.manage(PresenceState::default());
     app.manage(DiscordRpcQualityEnabled(AtomicBool::new(false)));
     app.manage(FrontendVisible(AtomicBool::new(true)));
     app.manage(artwork_cache::DiscordArtworkCache::load(
@@ -123,75 +181,91 @@ pub(super) fn initialize(app: &tauri::App, app_data_dir: &Path) {
 pub(super) fn playback_listener(app: &tauri::App) -> impl Fn(PlaybackState) + Send + 'static {
     let app = app.handle().clone();
     let scheduled = Arc::new(AtomicBool::new(false));
+    spawn_presence_worker(move |state| {
+        observe_playback(&app, &scheduled, Arc::new(state));
+    })
+}
+
+/// Hands playback events to a dedicated thread with a non-blocking send so
+/// slow Discord IPC or lifecycle contention cannot stall playback emission.
+fn spawn_presence_worker(
+    mut handle: impl FnMut(PlaybackState) + Send + 'static,
+) -> impl Fn(PlaybackState) + Send + 'static {
+    let (tx, rx) = mpsc::channel::<PlaybackState>();
+    std::thread::Builder::new()
+        .name("viby-presence".to_string())
+        .spawn(move || {
+            for state in rx {
+                handle(state);
+            }
+        })
+        .expect("failed to spawn presence worker thread");
     move |state| {
-        let state = Arc::new(state);
-        let Some(publication) = app
-            .state::<DiscordRpcEnabled>()
-            .lifecycle()
-            .observe(state.clone())
-        else {
+        let _ = tx.send(state);
+    }
+}
+
+fn observe_playback(
+    app: &tauri::AppHandle,
+    scheduled: &Arc<AtomicBool>,
+    state: Arc<PlaybackState>,
+) {
+    let Some(publication) = presence_state(app).observe(state.clone()) else {
+        return;
+    };
+    let app = app.clone();
+    let scheduled = scheduled.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(track) = state.current_track.as_ref() else {
+            publish(&app, &scheduled, publication, &state, None);
             return;
         };
-        let app = app.clone();
-        let scheduled = scheduled.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let Some(track) = state.current_track.as_ref() else {
-                publish(&app, &scheduled, publication, &state, None);
-                return;
-            };
-            let key = artwork_cache::cache_key(&track.artist, &track.album);
-            let cached = app.state::<artwork_cache::DiscordArtworkCache>().get(&key);
-            publish(
-                &app,
-                &scheduled,
-                publication,
-                &state,
-                cached.as_ref().and_then(Option::as_ref),
-            );
-            if cached.is_some()
-                || (track.artist.trim().is_empty() && track.album.trim().is_empty())
-                || !app
-                    .state::<DiscordRpcEnabled>()
-                    .lifecycle()
-                    .claim_fetch(publication)
-            {
-                return;
-            }
-            let (artist, album) = (track.artist.clone(), track.album.clone());
-            tauri::async_runtime::spawn(async move {
-                let generation = publication.generation;
-                let result = artwork_cache::fetch_itunes_info(&artist, &album, || {
-                    app.state::<DiscordRpcEnabled>()
-                        .lifecycle()
-                        .allows(generation)
-                })
-                .await;
+        let key = artwork_cache::cache_key(&track.artist, &track.album);
+        let cached = app.state::<artwork_cache::DiscordArtworkCache>().get(&key);
+        publish(
+            &app,
+            &scheduled,
+            publication,
+            &state,
+            cached.as_ref().and_then(Option::as_ref),
+        );
+        if cached.is_some()
+            || (track.artist.trim().is_empty() && track.album.trim().is_empty())
+            || !presence_state(&app).claim_fetch(publication)
+        {
+            return;
+        }
+        let (artist, album) = (track.artist.clone(), track.album.clone());
+        tauri::async_runtime::spawn(async move {
+            let generation = publication.generation;
+            let result = artwork_cache::fetch_itunes_info(&artist, &album, || {
+                presence_state(&app).allows(generation)
+            })
+            .await;
 
-                tauri::async_runtime::spawn_blocking(move || {
-                    let enabled = app.state::<DiscordRpcEnabled>();
-                    if !enabled.lifecycle().allows(generation) {
-                        return;
-                    }
-                    let cache = app.state::<artwork_cache::DiscordArtworkCache>();
-                    match &result {
-                        Ok(info) => cache.insert_and_save(key, info.clone()),
-                        Err(artwork_cache::ArtworkFetchError::Failed) => cache.record_failure(key),
-                        Err(artwork_cache::ArtworkFetchError::Cancelled) => return,
-                    }
-                    let latest = enabled.lifecycle().finish_fetch(generation);
-                    if let Some((publication, state)) = latest {
-                        publish(
-                            &app,
-                            &scheduled,
-                            publication,
-                            &state,
-                            result.ok().flatten().as_ref(),
-                        );
-                    }
-                });
+            tauri::async_runtime::spawn_blocking(move || {
+                if !presence_state(&app).allows(generation) {
+                    return;
+                }
+                let cache = app.state::<artwork_cache::DiscordArtworkCache>();
+                match &result {
+                    Ok(info) => cache.insert_and_save(key, info.clone()),
+                    Err(artwork_cache::ArtworkFetchError::Failed) => cache.record_failure(key),
+                    Err(artwork_cache::ArtworkFetchError::Cancelled) => return,
+                }
+                let Some(latest) = presence_state(&app).finish_fetch(generation) else {
+                    return;
+                };
+                publish(
+                    &app,
+                    &scheduled,
+                    latest.publication,
+                    &latest.state,
+                    result.ok().flatten().as_ref(),
+                );
             });
         });
-    }
+    });
 }
 
 fn publish(
@@ -201,14 +275,11 @@ fn publish(
     state: &PlaybackState,
     artwork: Option<&artwork_cache::ArtworkInfo>,
 ) {
-    let enabled = app.state::<DiscordRpcEnabled>();
+    let presence = presence_state(app);
     if let Some(delay) = discord::update_presence(
         &app.state::<discord::DiscordRpcState>(),
         publication.revision,
-        || {
-            let lifecycle = enabled.lifecycle();
-            lifecycle.is_current(publication).then_some(lifecycle)
-        },
+        || presence.is_current(publication),
         &app.state::<DiscordRpcQualityEnabled>().0,
         state,
         artwork,
@@ -229,13 +300,10 @@ fn schedule_discord_presence_flush(
         tokio::time::sleep(delay).await;
         tauri::async_runtime::spawn_blocking(move || {
             scheduled.store(false, Ordering::SeqCst);
-            let enabled = app.state::<DiscordRpcEnabled>();
+            let presence = presence_state(&app);
             if let Some(delay) = discord::flush_pending_presence(
                 &app.state::<discord::DiscordRpcState>(),
-                |revision| {
-                    let lifecycle = enabled.lifecycle();
-                    (lifecycle.enabled && lifecycle.revision == revision).then_some(lifecycle)
-                },
+                |revision| presence.is_current_revision(revision),
                 &app.state::<DiscordRpcQualityEnabled>().0,
             ) {
                 schedule_discord_presence_flush(app, scheduled, delay);
@@ -247,13 +315,13 @@ fn schedule_discord_presence_flush(
 pub(crate) fn set_discord_rpc_enabled(
     app: tauri::AppHandle,
     enabled: bool,
-    rpc_enabled: tauri::State<DiscordRpcEnabled>,
+    rpc_enabled: tauri::State<PresenceState>,
     rpc: tauri::State<discord::DiscordRpcState>,
     player: tauri::State<AudioPlayer>,
 ) {
-    rpc_enabled.lifecycle().set_enabled(enabled);
+    rpc_enabled.set_enabled(enabled);
     if !enabled {
-        discord::clear_disabled_presence(&rpc, || !rpc_enabled.lifecycle().enabled);
+        discord::clear_disabled_presence(&rpc, || rpc_enabled.is_disabled());
     }
     if enabled && let Err(error) = app.emit("playback-state", player.get_state_for_event()) {
         eprintln!("[Viby] Failed to refresh playback state after RPC change: {error}");
@@ -275,6 +343,45 @@ pub(crate) fn set_discord_rpc_quality_enabled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{AudioPathStatus, RepeatMode, Track};
+
+    fn playback_state(progress_sequence: u64) -> PlaybackState {
+        PlaybackState {
+            is_playing: false,
+            current_track: Some(Track {
+                id: "track-1".to_string(),
+                title: "Test Title".to_string(),
+                artist: "Test Artist".to_string(),
+                album: "Test Album".to_string(),
+                album_artist: "Test Album Artist".to_string(),
+                genre: "Test Genre".to_string(),
+                year: Some(2026),
+                track_number: Some(1),
+                disc_number: Some(1),
+                duration_secs: 240.0,
+                file_path: "/tmp/test.flac".to_string(),
+                file_size: 1024,
+                replaygain_track_gain: None,
+                replaygain_track_peak: None,
+                normalization_source: None,
+                file_modified_unix: None,
+                date_added: "2026-06-10T00:00:00Z".to_string(),
+            }),
+            position_secs: 0.0,
+            duration_secs: 240.0,
+            progress_generation: 0,
+            progress_sequence,
+            volume: 1.0,
+            is_muted: false,
+            previous_volume: 1.0,
+            shuffle: false,
+            repeat_mode: RepeatMode::Off,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bits_per_sample: Some(16),
+            audio_path: AudioPathStatus::idle(),
+        }
+    }
 
     #[test]
     fn disable_and_reenable_never_revives_a_request_or_publication() {
@@ -312,6 +419,29 @@ mod tests {
         let publication = lifecycle.next_publication();
         lifecycle.invalidate();
         assert!(!lifecycle.is_current(publication));
+        assert!(!lifecycle.is_current_revision(publication.revision));
         assert_ne!(lifecycle.revision, publication.revision);
+    }
+
+    #[test]
+    fn playback_events_do_not_block_on_a_slow_presence_worker() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (processed_tx, processed_rx) = mpsc::channel();
+        let listener = spawn_presence_worker(move |state| {
+            if state.progress_sequence == 0 {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }
+            processed_tx.send(state.progress_sequence).unwrap();
+        });
+
+        listener(playback_state(0));
+        started_rx.recv().unwrap();
+        // The worker is blocked, but emitting the newer state still returns.
+        listener(playback_state(1));
+        release_tx.send(()).unwrap();
+        assert_eq!(processed_rx.recv().unwrap(), 0);
+        assert_eq!(processed_rx.recv().unwrap(), 1);
     }
 }
