@@ -991,4 +991,49 @@ mod metadata_refresh_tests {
         let _ = std::fs::remove_file(prefs_path);
         std::fs::remove_dir_all(directory).expect("remove temp directory");
     }
+    #[test]
+    fn rollback_after_seek_restores_duplicate_track_references() {
+        use std::collections::HashMap;
+
+        let survivor = track("survivor", "Survivor title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-alias-seek-rollback-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        player.seed_queued_track_for_tests(duplicate.clone());
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let (_refresh, snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &queue, &replacements).expect("rekey");
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            survivor.id
+        );
+
+        player.record_seek_progress_for_tests(42.0);
+        let restored = restore_playback_tracks(&player, &queue, &snapshot).expect("rollback");
+        assert!(restored.player_changed);
+        let payload = restored.queue_payload.expect("queue restored");
+        assert_eq!(payload.tracks[0].id, "duplicate");
+        assert_eq!(payload.tracks[0].title, "Duplicate title");
+        let state = player.get_state();
+        let current = state.current_track.expect("current track");
+        assert_eq!(current.id, "duplicate");
+        assert_eq!(current.title, "Duplicate title");
+        assert_eq!(state.position_secs, 42.0);
+        assert_eq!(
+            player.track_paths_for_tests(),
+            (
+                Some(duplicate.file_path.clone()),
+                Some(duplicate.file_path.clone())
+            )
+        );
+        let _ = std::fs::remove_file(prefs_path);
+    }
 }

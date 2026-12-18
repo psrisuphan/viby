@@ -1237,6 +1237,7 @@ mod play_tracks_tests {
             position_secs: 14.0,
             duration_secs: old_track.duration_secs,
             progress_generation: 7,
+            track_revision: 0,
             progress_sequence: 11,
             volume: 0.55,
             is_muted: false,

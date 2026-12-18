@@ -24,11 +24,11 @@ use crate::playback::queue::QueueState;
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
-    advance_progress_generation, advance_progress_sequence, apply_failed_load,
-    apply_volume_transition, audio_command_timeout, audio_output_should_release, debug_log_event,
-    emit_playback_state, media_progress_due, next_preload_candidate, playback_debug_enabled,
-    playback_progress_due, playback_signature, playback_state_from_inner, publish_command_state,
-    record_play, restore_volume_state, update_output_state,
+    advance_progress_generation, advance_progress_sequence, advance_track_revision,
+    apply_failed_load, apply_volume_transition, audio_command_timeout, audio_output_should_release,
+    debug_log_event, emit_playback_state, media_progress_due, next_preload_candidate,
+    playback_debug_enabled, playback_progress_due, playback_signature, playback_state_from_inner,
+    publish_command_state, record_play, restore_volume_state, update_output_state,
 };
 
 mod load_queue;
@@ -622,6 +622,7 @@ impl AudioRuntime {
 
         // Update shared state
         if let Ok(mut state) = self.inner.lock() {
+            advance_track_revision(&mut state);
             state.is_playing = play_after_load;
             state.current_track = Some(track.as_ref().clone());
             state.duration_secs = track.duration_secs;
@@ -809,6 +810,7 @@ impl AudioRuntime {
         }
         if let Ok(mut state) = self.inner.lock() {
             advance_progress_generation(&mut state);
+            advance_track_revision(&mut state);
             state.is_playing = false;
             state.current_track = None;
             state.current_path = None;
@@ -1074,6 +1076,7 @@ impl AudioRuntime {
                     && let Some(next_track) = state.queued_track.take()
                 {
                     advance_progress_generation(&mut state);
+                    advance_track_revision(&mut state);
                     let next_path = state.queued_path.take();
                     state.current_path = next_path;
                     state.duration_secs = next_track.duration_secs;

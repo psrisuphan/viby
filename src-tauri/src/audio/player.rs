@@ -103,6 +103,7 @@ pub(crate) fn next_preload_candidate(app: &AppHandle) -> Option<Track> {
 
 /// Clear the shared playback state when the requested track cannot be loaded.
 pub(crate) fn apply_failed_load(state: &mut AudioPlayerInner) {
+    advance_track_revision(state);
     state.is_playing = false;
     state.current_track = None;
     state.current_path = None;
@@ -166,6 +167,9 @@ pub(crate) struct AudioPlayerInner {
     pub(crate) duration_secs: f64,
     /// Identifies a continuous playback segment across track changes and seeks.
     pub(crate) progress_generation: u64,
+    /// Identifies the currently assigned track slots across loads, stops, and
+    /// track transitions. Progress-only updates such as seeks do not advance it.
+    pub(crate) track_revision: u64,
     /// Orders progress snapshots within and across playback segments.
     pub(crate) progress_sequence: u64,
     /// Current volume level (0.0 to 1.0)
@@ -213,6 +217,10 @@ pub(crate) fn advance_progress_sequence(state: &mut AudioPlayerInner) {
 pub(crate) fn advance_progress_generation(state: &mut AudioPlayerInner) {
     state.progress_generation = state.progress_generation.wrapping_add(1);
     advance_progress_sequence(state);
+}
+
+pub(crate) fn advance_track_revision(state: &mut AudioPlayerInner) {
+    state.track_revision = state.track_revision.wrapping_add(1);
 }
 
 pub(crate) fn update_output_state(state: &mut AudioPlayerInner, output: &OutputSummary) {
@@ -538,6 +546,14 @@ impl AudioPlayer {
         let mut state = self.inner.lock().expect("state lock");
         state.queued_path = Some(track.file_path.clone());
         state.queued_track = Some(track);
+    }
+
+    /// Advance progress state as a seek does without changing track slots.
+    #[cfg(test)]
+    pub(crate) fn record_seek_progress_for_tests(&self, position_secs: f64) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.position_secs = position_secs;
+        advance_progress_generation(&mut state);
     }
 
     #[cfg(test)]
@@ -882,6 +898,7 @@ fn enqueue_track_request(
     })?;
 
     advance_progress_generation(state);
+    advance_track_revision(state);
     state.current_track = Some(current_track.clone());
     state.duration_secs = current_track.duration_secs;
     state.position_secs = 0.0;
@@ -967,6 +984,7 @@ fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
         position_secs: 0.0,
         duration_secs: 0.0,
         progress_generation: 0,
+        track_revision: 0,
         progress_sequence: 0,
         volume: preferences.volume,
         is_muted: preferences.is_muted,
@@ -996,7 +1014,7 @@ struct ReplacedTrackSlot {
 
 #[derive(Default)]
 pub(crate) struct PlayerTrackReferenceSnapshot {
-    progress_generation: u64,
+    track_revision: u64,
     current: Option<ReplacedTrackSlot>,
     queued: Option<ReplacedTrackSlot>,
 }
@@ -1039,7 +1057,7 @@ fn replace_track_references_snapshot_in_state(
     replacements: &HashMap<String, Track>,
 ) -> PlayerTrackReferenceSnapshot {
     PlayerTrackReferenceSnapshot {
-        progress_generation: state.progress_generation,
+        track_revision: state.track_revision,
         current: replace_track_reference_in_slot(
             &mut state.current_track,
             &mut state.current_path,
@@ -1075,8 +1093,9 @@ fn restore_track_references_in_state(
 ) -> bool {
     // Any load, stop, or track transition after the provisional rekey means the
     // live slot now reflects a newer user/runtime action and must not be rolled
-    // back to the pre-merge duplicate row.
-    if state.progress_generation != snapshot.progress_generation {
+    // back to the pre-merge duplicate row. Progress-only updates such as seeks
+    // leave the track revision unchanged.
+    if state.track_revision != snapshot.track_revision {
         return false;
     }
     let mut changed = false;
@@ -1283,6 +1302,7 @@ mod tests {
             position_secs: 12.0,
             duration_secs: 180.0,
             progress_generation: 0,
+            track_revision: 0,
             progress_sequence: 0,
             volume: 0.5,
             is_muted: false,
@@ -1331,6 +1351,7 @@ mod tests {
             position_secs: 0.0,
             duration_secs: 0.0,
             progress_generation: 0,
+            track_revision: 0,
             progress_sequence: 0,
             volume: 0.5,
             is_muted: false,
@@ -1442,6 +1463,7 @@ mod tests {
             position_secs: 42.0,
             duration_secs: 180.0,
             progress_generation: 4,
+            track_revision: 0,
             progress_sequence: 9,
             volume: 0.5,
             is_muted: false,
