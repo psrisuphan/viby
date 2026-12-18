@@ -936,6 +936,7 @@ impl AudioPlayer {
                     .current_track
                     .iter()
                     .chain(state.queued_track.iter())
+                    .chain(state.pending_load.iter().map(|pending| &pending.track))
                     .map(|track| track.id.clone())
                     .collect()
             })
@@ -1302,9 +1303,16 @@ fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track
     }
     let updates = track_updates_by_id(tracks);
     let mut changed = false;
-    for current in [&mut state.current_track, &mut state.queued_track]
-        .into_iter()
-        .flatten()
+    for current in [
+        state.current_track.as_mut(),
+        state.queued_track.as_mut(),
+        state
+            .pending_load
+            .as_mut()
+            .map(|pending| &mut pending.track),
+    ]
+    .into_iter()
+    .flatten()
     {
         changed |= refresh_track_from_updates(current, &updates);
     }

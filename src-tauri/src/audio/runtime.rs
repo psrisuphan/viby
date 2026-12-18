@@ -3929,6 +3929,65 @@ mod tests {
     }
 
     #[test]
+    fn metadata_refresh_while_load_pending_survives_load_completion() {
+        use crate::audio::output::OutputSummary;
+        use crate::audio::player::AudioCommand;
+        use crate::audio::session::DecodedTrackSpec;
+
+        let original = test_track("pending", 180.0);
+        let (player, commands) = AudioPlayer::new_for_test();
+        player
+            .load_track(&original.file_path, original.clone())
+            .expect("enqueue load");
+        let AudioCommand::LoadTrack(request) = commands.try_recv().expect("queued load") else {
+            panic!("expected a queued LoadTrack request");
+        };
+        assert!(player.metadata_track_ids().contains(&original.id));
+
+        let mut refreshed = original.clone();
+        refreshed.title = "Refreshed title".to_string();
+        refreshed.replaygain_track_gain = Some(-4.5);
+        refreshed.replaygain_track_peak = Some(0.8);
+        refreshed.normalization_source = Some("analysis".to_string());
+        assert!(player.refresh_track_metadata(std::slice::from_ref(&refreshed)));
+
+        let spec = DecodedTrackSpec {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: Some(16),
+        };
+        let output = OutputSummary {
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "f32".to_string(),
+            fallback_reason: None,
+        };
+        let installed = player.with_inner_for_tests(|inner| {
+            let mut state = inner.lock().expect("state lock");
+            super::install_loaded_track_state(
+                &mut state,
+                super::LoadedTrackInstall {
+                    load_id: request.load_id,
+                    fallback_path: &request.path,
+                    fallback_track: request.track.as_ref(),
+                    play_after_load: true,
+                    seek_after_load: Some(1.0),
+                    current_baseline: 0.0,
+                    source_spec: spec,
+                    output_summary: &output,
+                    seek_used_fallback: false,
+                },
+            )
+        });
+        assert!(installed);
+        let current = player.get_state().current_track.expect("current track");
+        assert_eq!(current.title, "Refreshed title");
+        assert_eq!(current.replaygain_track_gain, Some(-4.5));
+        assert_eq!(current.replaygain_track_peak, Some(0.8));
+        assert_eq!(current.normalization_source.as_deref(), Some("analysis"));
+    }
+
+    #[test]
     fn stale_queued_load_cannot_resurrect_alias_after_transition_rekey() {
         use crate::audio::output::OutputSummary;
         use crate::audio::player::AudioCommand;
