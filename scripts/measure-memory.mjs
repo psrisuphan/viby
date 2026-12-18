@@ -33,7 +33,10 @@ function run(command, args, options = {}) {
   });
 }
 
-async function waitForPreview(child) {
+export async function waitForPreview(
+  child,
+  { port = 4173, waitFor = wait, attempts = 80 } = {},
+) {
   let output = "";
   child.stdout.on("data", (chunk) => {
     output += chunk;
@@ -42,12 +45,12 @@ async function waitForPreview(child) {
     output += chunk;
   });
 
-  for (let i = 0; i < 80; i += 1) {
+  for (let i = 0; i < attempts; i += 1) {
     if (output.includes(`:${port}`) || output.includes("Local:")) return;
     if (child.exitCode !== null) {
       throw new Error(`preview exited early\n${output}`);
     }
-    await wait(100);
+    await waitFor(100);
   }
   throw new Error(`preview did not start\n${output}`);
 }
@@ -128,7 +131,7 @@ export async function runMemoryBenchmark({
   chromePath = process.env.CHROME_PATH ?? "google-chrome",
   createProfile = () => mkdtemp(path.join(tmpdir(), "viby-chrome-")),
   spawnProcess = spawn,
-  waitForPreviewProcess = waitForPreview,
+  waitForPreviewProcess = (child) => waitForPreview(child, { port }),
   waitForMeasurement = wait,
   measureProcesses = descendants,
   log = console.log,
