@@ -34,8 +34,6 @@ fn artwork_protocol_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::state::{claim_artwork_fetch, release_artwork_fetch};
-    use std::collections::HashSet;
 
     #[test]
     fn artwork_cache_enforces_byte_and_entry_limits() {
@@ -110,20 +108,6 @@ mod tests {
     }
 
     #[test]
-    fn artwork_fetches_are_deduplicated_per_cache_key() {
-        let mut in_flight = HashSet::new();
-
-        assert!(claim_artwork_fetch(&mut in_flight, "artist||album"));
-        assert!(!claim_artwork_fetch(&mut in_flight, "artist||album"));
-        assert!(claim_artwork_fetch(&mut in_flight, "other||album"));
-
-        release_artwork_fetch(&mut in_flight, "artist||album");
-        assert!(in_flight.contains("other||album"));
-        release_artwork_fetch(&mut in_flight, "other||album");
-        assert!(in_flight.is_empty());
-    }
-
-    #[test]
     fn playback_debug_diagnostic_contains_only_non_identifying_signals() {
         let diagnostic = playback_debug_diagnostic(true, 12.345);
 
@@ -185,6 +169,7 @@ pub fn run() {
 
             window_lifecycle::initialize_main_window(app);
             target_reference::install_missing(app, &app_data_dir);
+            app.manage(Mutex::new(ArtworkCache::new(128, 64 * 1024 * 1024)));
             runtime::initialize_playback(app, &app_data_dir)?;
             external_launch::start_worker(app);
             media_controls::initialize(app);
@@ -192,7 +177,6 @@ pub fn run() {
             app.manage(NormalizationAnalysisLock(AtomicBool::new(false)));
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
-            app.manage(Mutex::new(ArtworkCache::new(128, 64 * 1024 * 1024)));
 
             presence::initialize(app, &app_data_dir);
             let (_tray, play_pause) = tray::initialize(app)?;

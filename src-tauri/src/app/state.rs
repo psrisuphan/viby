@@ -23,17 +23,6 @@ pub struct ArtworkCache {
     revision: u64,
 }
 
-pub(crate) fn claim_artwork_fetch(
-    in_flight: &mut std::collections::HashSet<String>,
-    key: &str,
-) -> bool {
-    in_flight.insert(key.to_string())
-}
-
-pub(crate) fn release_artwork_fetch(in_flight: &mut std::collections::HashSet<String>, key: &str) {
-    in_flight.remove(key);
-}
-
 impl ArtworkCache {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
@@ -132,7 +121,11 @@ impl NormalizationAnalysisLock {
     }
 }
 
-pub struct DiscordRpcEnabled(pub AtomicBool);
+#[derive(Default)]
+pub struct PresenceState(
+    pub(crate) std::sync::Mutex<super::presence::PresenceLifecycle>,
+    #[cfg(test)] pub(crate) std::sync::Mutex<Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>>,
+);
 
 pub struct DiscordRpcQualityEnabled(pub AtomicBool);
 

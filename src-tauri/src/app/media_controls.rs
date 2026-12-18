@@ -110,6 +110,7 @@ pub(super) fn initialize(app: &tauri::App) {
                 }) {
                     eprintln!("[Viby] System media controls unavailable: {err}");
                 } else {
+                    app.manage(crate::integrations::media::NativeMetadataWorker::default());
                     app.manage(Mutex::new(controls));
                 }
             }

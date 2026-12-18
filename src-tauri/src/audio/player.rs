@@ -39,6 +39,7 @@ use crate::audio::eq::{BAND_COUNT, BandConfig, EqParams, PEQ_BAND_COUNT, TrackEq
 use crate::audio::normalization::NormalizationParams;
 use crate::audio::output::OutputSummary;
 use crate::audio::runtime::run_audio_thread;
+use crate::integrations::media::queue_metadata;
 use crate::library::play_history::queue_play_history;
 use crate::models::{
     AudioPathStatus, PlaybackProgressPayload, PlaybackState, RepeatMode, Track, TrackEqOverride,
@@ -538,6 +539,29 @@ pub(crate) fn playback_signature(state: &AudioPlayerInner) -> PlaybackSignature 
     )
 }
 
+fn update_command_media_controls(
+    playback_state: &PlaybackState,
+    apply_playback: impl FnOnce(souvlaki::MediaPlayback),
+    queue_metadata_change: impl FnOnce(Option<Track>),
+) {
+    let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
+        playback_state.position_secs.max(0.0),
+    )));
+    let playback = if playback_state.is_playing {
+        souvlaki::MediaPlayback::Playing { progress }
+    } else if playback_state.current_track.is_some() {
+        souvlaki::MediaPlayback::Paused { progress }
+    } else {
+        souvlaki::MediaPlayback::Stopped
+    };
+    apply_playback(playback);
+    if playback_state.current_track.is_none() {
+        // Submit the clear through the metadata worker while holding the
+        // controls lock so a stale in-flight track cannot publish after it.
+        queue_metadata_change(None);
+    }
+}
+
 pub(crate) fn publish_command_state(app: &AppHandle, playback_state: &PlaybackState) -> Instant {
     let mut playback_state = playback_state.clone();
     emit_playback_state(app, &mut playback_state);
@@ -551,24 +575,15 @@ pub(crate) fn publish_command_state(app: &AppHandle, playback_state: &PlaybackSt
     if let Some(controls_state) = app.try_state::<Mutex<souvlaki::MediaControls>>()
         && let Ok(mut controls) = controls_state.lock()
     {
-        let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
-            playback_state.position_secs.max(0.0),
-        )));
-        let playback = if playback_state.is_playing {
-            souvlaki::MediaPlayback::Playing { progress }
-        } else if playback_state.current_track.is_some() {
-            souvlaki::MediaPlayback::Paused { progress }
-        } else {
-            souvlaki::MediaPlayback::Stopped
-        };
-        if let Err(error) = controls.set_playback(playback) {
-            eprintln!("[AudioPlayer] Failed to update media playback state: {error}");
-        }
-        if playback_state.current_track.is_none()
-            && let Err(error) = controls.set_metadata(souvlaki::MediaMetadata::default())
-        {
-            eprintln!("[AudioPlayer] Failed to clear media metadata: {error}");
-        }
+        update_command_media_controls(
+            &playback_state,
+            |playback| {
+                if let Err(error) = controls.set_playback(playback) {
+                    eprintln!("[AudioPlayer] Failed to update media playback state: {error}");
+                }
+            },
+            |track| queue_metadata(app, track),
+        );
     }
     Instant::now()
 }
@@ -1415,8 +1430,9 @@ mod tests {
     use super::{
         AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, PAUSED_AUDIO_RELEASE_DELAY,
         apply_volume_command, apply_volume_transition, audio_command_timeout,
-        audio_output_should_release, clear_playback_if_owned, media_progress_due,
-        refresh_track_metadata_in_state, toggle_mute_state,
+        audio_output_should_release, clear_playback_if_owned, default_playback_state,
+        media_progress_due, refresh_track_metadata_in_state, toggle_mute_state,
+        update_command_media_controls,
     };
     use std::sync::Arc;
     use std::sync::mpsc;
@@ -1442,6 +1458,34 @@ mod tests {
             file_modified_unix: None,
             date_added: "2024-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    #[test]
+    fn command_state_clear_is_queued_for_the_metadata_worker() {
+        let stopped = default_playback_state();
+        let mut playback_updates = 0;
+        let mut metadata_updates = Vec::new();
+        update_command_media_controls(
+            &stopped,
+            |_| playback_updates += 1,
+            |track| metadata_updates.push(track),
+        );
+        assert_eq!(playback_updates, 1);
+        assert_eq!(metadata_updates.len(), 1);
+        assert!(metadata_updates[0].is_none());
+
+        let mut playing = stopped;
+        playing.is_playing = true;
+        playing.current_track = Some(make_track("track-1", "Title"));
+        let mut playback_updates = 0;
+        let mut metadata_updates = 0;
+        update_command_media_controls(
+            &playing,
+            |_| playback_updates += 1,
+            |_| metadata_updates += 1,
+        );
+        assert_eq!(playback_updates, 1);
+        assert_eq!(metadata_updates, 0);
     }
 
     #[test]

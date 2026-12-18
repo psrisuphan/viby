@@ -16,7 +16,7 @@ use crate::audio::session::{
     append_preloaded_source, decode_preload_track, normalized_seek_position, open_session_at,
     stop_audio_session,
 };
-use crate::integrations::media::mpris_cover_url;
+use crate::integrations::media::queue_metadata;
 use crate::library::database::Database;
 use crate::models::{
     PlaybackProgressPayload, PlaybackState, QueuePositionPayload, Track, TrackEqOverride,
@@ -2192,27 +2192,7 @@ impl AudioRuntime {
                         let track_changed = prior_emit_sig.as_ref().and_then(|sig| sig.1.as_ref())
                             != playback_state.current_track.as_ref().map(|track| &track.id);
                         if track_changed || prior_emit_sig.is_none() {
-                            if let Some(ref track) = playback_state.current_track {
-                                let cover_url = mpris_cover_url(&app_handle, track);
-                                let metadata = souvlaki::MediaMetadata {
-                                    title: Some(&track.title),
-                                    artist: Some(&track.artist),
-                                    album: Some(&track.album),
-                                    cover_url: cover_url.as_deref(),
-                                    duration: Some(Duration::from_secs_f64(
-                                        track.duration_secs.max(0.0),
-                                    )),
-                                };
-                                if let Err(_error) = controls.set_metadata(metadata) {
-                                    eprintln!(
-                                        "[AudioPlayer][ERROR] Failed to update media metadata."
-                                    );
-                                }
-                            } else if let Err(_error) =
-                                controls.set_metadata(souvlaki::MediaMetadata::default())
-                            {
-                                eprintln!("[AudioPlayer][ERROR] Failed to clear media metadata.");
-                            }
+                            queue_metadata(&app_handle, playback_state.current_track.clone());
                         }
                     }
                     PublishedUpdate {
