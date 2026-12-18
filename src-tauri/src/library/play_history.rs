@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, PoisonError};
@@ -18,9 +19,24 @@ struct PlayHistoryEntry {
 
 enum PlayHistoryCommand {
     Record(PlayHistoryEntry),
+    Rekey {
+        aliases: HashMap<String, String>,
+        acknowledgement: SyncSender<()>,
+    },
     Clear(SyncSender<Result<(), String>>),
     #[cfg(test)]
     Flush(SyncSender<()>),
+}
+
+fn resolve_track_alias(aliases: &HashMap<String, String>, track_id: &str) -> String {
+    let mut current = track_id;
+    for _ in 0..aliases.len() {
+        match aliases.get(current) {
+            Some(next) if next != current => current = next,
+            _ => break,
+        }
+    }
+    current.to_string()
 }
 
 #[derive(Default)]
@@ -90,10 +106,12 @@ impl PlayHistoryWriter {
         let worker = std::thread::Builder::new()
             .name("viby-play-history".into())
             .spawn(move || {
+                let mut aliases = HashMap::new();
                 while let Ok(command) = receiver.recv() {
                     match command {
                         PlayHistoryCommand::Record(entry) => {
-                            match database.record_play_at(&entry.track_id, entry.played_at) {
+                            let track_id = resolve_track_alias(&aliases, &entry.track_id);
+                            match database.record_play_at(&track_id, entry.played_at) {
                                 Ok(()) => {
                                     worker_stats
                                         .persisted_records
@@ -103,11 +121,18 @@ impl PlayHistoryWriter {
                                     worker_stats.failed_records.fetch_add(1, Ordering::SeqCst);
                                     eprintln!(
                                         "[PlayHistory] Failed to record {} from {}: {error}",
-                                        entry.track_id, entry.context
+                                        track_id, entry.context
                                     );
                                 }
                             }
                             worker_stats.pending_records.fetch_sub(1, Ordering::SeqCst);
+                        }
+                        PlayHistoryCommand::Rekey {
+                            aliases: incoming,
+                            acknowledgement,
+                        } => {
+                            aliases.extend(incoming);
+                            let _ = acknowledgement.send(());
                         }
                         PlayHistoryCommand::Clear(acknowledgement) => {
                             let result = database
@@ -182,6 +207,51 @@ impl PlayHistoryWriter {
             .as_ref()
             .cloned()
             .ok_or_else(|| "play history writer has stopped".to_string())
+    }
+
+    /// Install duplicate-to-survivor track ID aliases in worker FIFO order.
+    ///
+    /// The acknowledgement is delivered only after every earlier queued play
+    /// has been processed and future plays will resolve through the mapping.
+    /// Reconciliation calls this before deleting duplicate track rows so a
+    /// later FK insert cannot target a deleted track ID.
+    pub(crate) fn install_track_aliases(
+        &self,
+        aliases: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        if aliases.is_empty() {
+            return Ok(());
+        }
+        let (acknowledgement, installed) = mpsc::sync_channel(0);
+        let mut command = PlayHistoryCommand::Rekey {
+            aliases: aliases.clone(),
+            acknowledgement,
+        };
+        loop {
+            let send_result = {
+                let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(sender) = sender.as_ref() else {
+                    return Err("play history writer has stopped".to_string());
+                };
+                self.stats.pending_commands.fetch_add(1, Ordering::SeqCst);
+                sender.try_send(command)
+            };
+            match send_result {
+                Ok(()) => break,
+                Err(TrySendError::Full(returned_command)) => {
+                    self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
+                    command = returned_command;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
+                    return Err("play history writer has stopped".to_string());
+                }
+            }
+        }
+        installed
+            .recv()
+            .map_err(|_| "play history writer stopped before aliases were installed".to_string())
     }
 
     /// Clear history in the same FIFO as plays and wait until the clear commits.
@@ -455,6 +525,34 @@ mod tests {
                 ("a".to_string(), 303)
             ]
         );
+    }
+
+    #[test]
+    fn installed_track_aliases_rekey_future_plays_and_follow_chain_updates() {
+        let database = Database::open(":memory:").expect("in-memory database");
+        database.upsert_track(&sample_track("survivor")).unwrap();
+        let writer = PlayHistoryWriter::new(database.clone()).unwrap();
+
+        writer
+            .install_track_aliases(&HashMap::from([(
+                "duplicate".to_string(),
+                "middle".to_string(),
+            )]))
+            .unwrap();
+        writer
+            .install_track_aliases(&HashMap::from([(
+                "middle".to_string(),
+                "survivor".to_string(),
+            )]))
+            .unwrap();
+        writer.try_record_play_at("duplicate", "test", 111).unwrap();
+        writer.flush_for_test();
+
+        assert_eq!(
+            database.play_history_entries_for_test().unwrap(),
+            [("survivor".to_string(), 111)]
+        );
+        writer.shutdown();
     }
 
     #[test]

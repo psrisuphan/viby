@@ -1,15 +1,18 @@
 //! Propagate updated library metadata into live player and queue snapshots.
 
-use tauri::AppHandle;
+use std::collections::HashMap;
+
+use tauri::{AppHandle, Manager};
 
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::database::Database;
-use crate::models::QueuePayload;
+use crate::models::{QueuePayload, Track};
 
 use super::controls::emit_current_playback_state;
 use super::events::emit_queue_payload_changed;
 use super::queue::QueueState;
+use super::transition::lock_playback_transition;
 
 /// What a metadata refresh changed, so the caller decides which events to emit.
 struct MetadataRefresh {
@@ -82,6 +85,82 @@ pub(crate) fn refresh_playback_metadata(
     Ok(())
 }
 
+fn rekey_playback_tracks_from_database(
+    db: &Database,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    aliases: &HashMap<String, String>,
+) -> Result<MetadataRefresh, AppError> {
+    if aliases.is_empty() {
+        return Ok(MetadataRefresh {
+            player_changed: false,
+            queue_payload: None,
+        });
+    }
+    let mut survivor_ids: Vec<String> = aliases.values().cloned().collect();
+    survivor_ids.sort_unstable();
+    survivor_ids.dedup();
+    let survivors_by_id: HashMap<String, Track> = db
+        .get_tracks_by_ids(&survivor_ids)
+        .map_err(AppError::from)?
+        .into_iter()
+        .flatten()
+        .map(|track| (track.id.clone(), track))
+        .collect();
+    let mut replacements = HashMap::new();
+    for (duplicate, survivor) in aliases {
+        if let Some(track) = survivors_by_id.get(survivor) {
+            replacements.insert(duplicate.clone(), track.clone());
+        }
+    }
+
+    let player_changed = player.replace_track_references(&replacements);
+    let queue_payload = {
+        let mut q = queue
+            .0
+            .lock()
+            .map_err(|error| AppError::Other(error.to_string()))?;
+        q.replace_track_references(&replacements)
+            .then(|| QueuePayload {
+                tracks: q.get_play_order_tracks(),
+                current_index: q.get_current_index(),
+            })
+    };
+    Ok(MetadataRefresh {
+        player_changed,
+        queue_payload,
+    })
+}
+
+/// Re-key live player and queue references after duplicate alias tracks were
+/// merged, so the currently playing or queued duplicate IDs point at the
+/// survivor that still exists in the library.
+pub(crate) fn rekey_playback_track_aliases(
+    app: &AppHandle,
+    db: &Database,
+    aliases: &HashMap<String, String>,
+) -> Result<(), AppError> {
+    if aliases.is_empty() {
+        return Ok(());
+    }
+    let Some(player) = app.try_state::<AudioPlayer>() else {
+        return Ok(());
+    };
+    let Some(queue) = app.try_state::<QueueState>() else {
+        return Ok(());
+    };
+    let _transition = lock_playback_transition()?;
+    let refresh = rekey_playback_tracks_from_database(db, &player, &queue, aliases)?;
+    let queue_changed = refresh.queue_payload.is_some();
+    if let Some(payload) = refresh.queue_payload {
+        emit_queue_payload_changed(app, &payload);
+    }
+    if refresh.player_changed || queue_changed {
+        emit_current_playback_state(app, &player, &queue);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod metadata_refresh_tests {
     use super::refresh_playback_metadata_from_database;
@@ -112,6 +191,39 @@ mod metadata_refresh_tests {
             file_modified_unix: None,
             date_added: "2024-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    #[test]
+    fn reconciled_alias_rows_replace_live_player_and_queue_references() {
+        use super::rekey_playback_tracks_from_database;
+        use std::collections::HashMap;
+
+        let db = Database::open(":memory:").expect("open library database");
+        let survivor = track("survivor", "Survivor title");
+        db.upsert_track(&survivor).expect("seed survivor row");
+        let duplicate = track("duplicate", "Duplicate title");
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-alias-rekey-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate);
+
+        let aliases = HashMap::from([("duplicate".to_string(), "survivor".to_string())]);
+        let refresh =
+            rekey_playback_tracks_from_database(&db, &player, &queue, &aliases).expect("rekey");
+        assert!(refresh.player_changed);
+        let payload = refresh.queue_payload.expect("queue changed");
+        assert_eq!(payload.tracks[0].id, "survivor");
+        assert_eq!(payload.tracks[0].title, "Survivor title");
+        let snapshot = player.get_state();
+        let current = snapshot.current_track.expect("current track");
+        assert_eq!(current.id, "survivor");
+        assert_eq!(current.title, "Survivor title");
+        assert_eq!(snapshot.position_secs, 12.0);
+        drop(db);
+        let _ = std::fs::remove_file(&prefs_path);
     }
 
     #[test]

@@ -789,6 +789,16 @@ impl AudioPlayer {
         refresh_track_metadata_in_state(&mut state, tracks)
     }
 
+    pub(crate) fn replace_track_references(
+        &self,
+        replacements: &std::collections::HashMap<String, Track>,
+    ) -> bool {
+        let Ok(mut state) = self.inner.lock() else {
+            return false;
+        };
+        replace_track_references_in_state(&mut state, replacements)
+    }
+
     /// Snapshot state for an event publication and advance its ordering cursor.
     pub fn get_state_for_event(&self) -> PlaybackState {
         if let Ok(mut state) = self.inner.lock() {
@@ -946,6 +956,25 @@ fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
         sink_baseline_secs: 0.0,
         seek_guard_until: None,
     }
+}
+
+fn replace_track_references_in_state(
+    state: &mut AudioPlayerInner,
+    replacements: &std::collections::HashMap<String, Track>,
+) -> bool {
+    let mut changed = false;
+    for current in [&mut state.current_track, &mut state.queued_track]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(updated) = replacements.get(&current.id)
+            && (current.id != updated.id || !same_track_metadata(current, updated))
+        {
+            *current = updated.clone();
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track]) -> bool {

@@ -516,6 +516,23 @@ impl PlaybackQueue {
         changed
     }
 
+    pub fn replace_track_references(&mut self, replacements: &HashMap<String, Track>) -> bool {
+        if self.tracks.is_empty() || replacements.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        for current in &mut self.tracks {
+            if let Some(updated) = replacements.get(&current.id)
+                && (current.id != updated.id || !same_track_metadata(current, updated))
+            {
+                *current = updated.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Get the number of tracks in the queue.
     pub fn len(&self) -> usize {
         self.tracks.len()
