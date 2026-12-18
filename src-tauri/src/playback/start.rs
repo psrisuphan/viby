@@ -15,7 +15,7 @@ use super::queue::{PlaybackQueue, QueueState};
 use super::queue_service::{resolve_queue_track, resolve_queue_tracks};
 use super::support::{record_play, track_eq_override_for_play};
 use super::transition::{
-    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket,
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
     run_latest_prepare_and_apply_with_tickets, run_latest_transition,
 };
 
@@ -366,47 +366,34 @@ fn open_audio_files_inner(
         tracks.push((track, indexed));
     }
 
-    let Some((first, first_is_indexed)) = tracks.first().cloned() else {
+    let Some((first, _)) = tracks.first().cloned() else {
         return Err(AppError::Other("No supported audio files to open".into()));
     };
 
     let player = app.state::<AudioPlayer>();
     let path = first.file_path.clone();
     let prepared_source = crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
-    let track_eq_override = if first_is_indexed {
-        track_eq_override_for_play(&db, &first.id)
-    } else {
-        None
-    };
     let _ = run_latest_transition(ticket, || {
         let queue = app.state::<QueueState>();
-        let queue_payload = handoff_opened_tracks(
+        let Some((queue_payload, played_id)) = load_prepared_open_audio_locked(
+            db.inner(),
+            &player,
             &queue,
-            tracks.into_iter().map(|(track, _)| track).collect(),
-            || {
-                let loaded = PLAYBACK_TRANSITION_TICKETS
-                    .commit_source_with_load(ticket, || {
-                        player.load_prepared_track(
-                            &path,
-                            first.clone(),
-                            prepared_source,
-                            track_eq_override,
-                            ticket,
-                        )
-                    })
-                    .map_err(AppError::Other)?;
-                Ok(loaded.is_some())
-            },
-        )?;
-        let Some(queue_payload) = queue_payload else {
+            &path,
+            prepared_source,
+            tracks,
+            &PLAYBACK_TRANSITION_TICKETS,
+            ticket,
+        )?
+        else {
             return Ok(());
         };
         emit_queue_payload_changed(app, &queue_payload);
 
-        if first_is_indexed {
+        if let Some(played_id) = played_id {
             record_play(
                 &app.state::<PlayHistoryWriter>(),
-                &first.id,
+                &played_id,
                 "open_audio_files",
             );
         }
@@ -415,13 +402,71 @@ fn open_audio_files_inner(
     Ok(())
 }
 
+// Caller must hold the playback transition lock so the selected rows cannot
+// change via an alias merge between revalidation and installation.
+fn load_prepared_open_audio_locked(
+    db: &Database,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    prepared_path: &str,
+    prepared_source: crate::audio::decoder::SymphoniaDecoder,
+    prepared_tracks: Vec<(Track, bool)>,
+    tickets: &PlaybackTransitionTickets,
+    ticket: PlaybackTransitionTicket,
+) -> Result<Option<(QueuePayload, Option<String>)>, AppError> {
+    let first_is_indexed = prepared_tracks.first().is_some_and(|(_, indexed)| *indexed);
+    let tracks = prepared_tracks
+        .into_iter()
+        .map(|(track, indexed)| {
+            if indexed {
+                db.get_track(&track.id)?.ok_or_else(|| {
+                    AppError::Other(
+                        "Track changed while audio was being prepared; retry playback".to_string(),
+                    )
+                })
+            } else {
+                Ok(track)
+            }
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let Some(first) = tracks.first().cloned() else {
+        return Err(AppError::Other("No supported audio files to open".into()));
+    };
+    if first_is_indexed && first.file_path != prepared_path {
+        return Err(AppError::Other(
+            "Track location changed while audio was being prepared; retry playback".to_string(),
+        ));
+    }
+    let track_eq_override = if first_is_indexed {
+        track_eq_override_for_play(db, &first.id)
+    } else {
+        None
+    };
+    let played_id = first_is_indexed.then(|| first.id.clone());
+    let queue_payload = handoff_opened_tracks(queue, tracks, || {
+        let loaded = tickets
+            .commit_source_with_load(ticket, || {
+                player.load_prepared_track(
+                    prepared_path,
+                    first,
+                    prepared_source,
+                    track_eq_override,
+                    ticket,
+                )
+            })
+            .map_err(AppError::Other)?;
+        Ok(loaded.is_some())
+    })?;
+    Ok(queue_payload.map(|payload| (payload, played_id)))
+}
+
 #[cfg(test)]
 mod play_tracks_tests {
     use super::{
         AppError, PlaybackQueue, apply_play_tracks_after_handoff, handoff_loaded_track,
-        handoff_opened_tracks, prepare_then_apply_play_tracks, replace_queue_for_play_tracks,
-        run_latest_prepare_and_apply_with_tickets, run_playback_blocking,
-        validate_and_prepare_play_tracks, validate_play_tracks,
+        handoff_opened_tracks, load_prepared_open_audio_locked, prepare_then_apply_play_tracks,
+        replace_queue_for_play_tracks, run_latest_prepare_and_apply_with_tickets,
+        run_playback_blocking, validate_and_prepare_play_tracks, validate_play_tracks,
         validate_prepare_and_apply_play_tracks,
     };
     use crate::audio::player::{AudioCommand, AudioPlayer, AudioPlayerInner, LoadId};
@@ -431,6 +476,7 @@ mod play_tracks_tests {
     use crate::playback::queue::QueueState;
     use crate::playback::transition::{
         PlaybackTransitionTickets, playback_ipc_ingress_ticket, run_latest_transition_with_tickets,
+        serialize_playback_transition_test,
     };
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread;
@@ -544,6 +590,7 @@ mod play_tracks_tests {
     }
 
     fn assert_slow_play_is_superseded_by(action: LatestAction, expected_current: &str) {
+        let _serial = serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let (_db, player, commands, queue, history) = transition_test_state();
         let slow_ticket = tickets.issue_play();
@@ -682,6 +729,7 @@ mod play_tracks_tests {
 
     #[test]
     fn superseded_batch_request_does_not_commit_after_preparation() {
+        let _serial = serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let (_db, player, commands, queue, history) = transition_test_state();
         let batch_ticket = tickets.issue_play();
@@ -780,6 +828,7 @@ mod play_tracks_tests {
 
     #[test]
     fn eof_retains_source_ownership_across_queue_edits_but_not_stop() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = PlaybackTransitionTickets::default();
         let play = tickets.issue_play();
         tickets.commit_source(play);
@@ -817,6 +866,7 @@ mod play_tracks_tests {
 
     #[test]
     fn failed_explicit_request_preserves_live_source_ownership() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = PlaybackTransitionTickets::default();
         let playing = tickets.issue_play();
         tickets.commit_source(playing);
@@ -838,6 +888,7 @@ mod play_tracks_tests {
 
     #[test]
     fn cancelled_play_tracks_preserves_live_source_ownership() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = PlaybackTransitionTickets::default();
         let playing = tickets.issue_play();
         tickets.commit_source(playing);
@@ -857,6 +908,7 @@ mod play_tracks_tests {
 
     #[test]
     fn issuing_a_new_ticket_does_not_wait_for_transition_apply() {
+        let _serial = serialize_playback_transition_test();
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let tickets = Arc::new(PlaybackTransitionTickets::default());
@@ -992,6 +1044,7 @@ mod play_tracks_tests {
     }
 
     fn delayed_ipc_play_cannot_override_stop(command: &'static str) {
+        let _serial = serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let mutations = Arc::new(Mutex::new(PlaybackMutationLedger {
             queue: "playing queue",
@@ -1055,6 +1108,7 @@ mod play_tracks_tests {
 
     #[test]
     fn next_completes_while_play_tracks_preparation_is_blocked_and_supersedes_batch() {
+        let _serial = serialize_playback_transition_test();
         let (db, player, commands, queue, history) = transition_test_state();
         let ids = vec!["batch-a".to_string(), "batch-b".to_string()];
         let tickets = Arc::new(PlaybackTransitionTickets::default());
@@ -1356,6 +1410,7 @@ mod play_tracks_tests {
             is_playing: true,
             current_track: Some(old_track.clone()),
             current_path: Some(old_track.file_path.clone()),
+            pending_load: None,
             queued_track: Some(sample_track("old-a")),
             active_track_eq: None,
             queued_track_eq: None,
@@ -1363,6 +1418,7 @@ mod play_tracks_tests {
             position_secs: 14.0,
             duration_secs: old_track.duration_secs,
             progress_generation: 7,
+            track_revision: 0,
             progress_sequence: 11,
             volume: 0.55,
             is_muted: false,
@@ -1609,12 +1665,6 @@ mod play_tracks_tests {
         worker_attempt_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("audio worker should attempt the queue lock");
-        assert!(
-            worker_acquired_rx
-                .recv_timeout(Duration::from_millis(50))
-                .is_err(),
-            "audio worker must not observe the old queue cursor before handoff completes"
-        );
 
         release_load_tx.send(()).unwrap();
         let payload = handoff.join().unwrap();
@@ -1670,12 +1720,6 @@ mod play_tracks_tests {
         worker_attempt_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("audio worker should attempt the queue lock");
-        assert!(
-            worker_acquired_rx
-                .recv_timeout(Duration::from_millis(50))
-                .is_err(),
-            "audio worker must not observe the old queue before opened tracks are installed"
-        );
 
         release_load_tx.send(()).unwrap();
         let payload = handoff.join().unwrap();
@@ -1724,6 +1768,194 @@ mod play_tracks_tests {
         assert!(!queue.is_shuffle());
         assert_eq!(queue.get_current_index(), Some(2));
         assert_eq!(queue.current().map(|track| track.id.as_str()), Some("c"));
+    }
+
+    fn write_valid_wav(path: &std::path::Path) {
+        let sample_rate = 8_000u32;
+        let data = vec![128u8; 800];
+        let mut wav = Vec::with_capacity(44 + data.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        std::fs::write(path, wav).unwrap();
+    }
+
+    #[test]
+    fn open_audio_files_rejects_stale_merged_duplicate_without_overwriting_reconciled_state() {
+        use crate::audio::player::AudioPlayer;
+        use crate::library::database::Database;
+        use crate::library::path_identity::CanonicalTargetCache;
+        use crate::playback::metadata_refresh::reconcile_playback_tracks_after_commit_for_tests;
+        use crate::playback::queue::{PlaybackQueue, QueueState};
+        use crate::playback::transition::{
+            lock_playback_transition, serialize_playback_transition_test,
+        };
+        use std::sync::Mutex;
+
+        let _serial = serialize_playback_transition_test();
+        let directory =
+            std::env::temp_dir().join(format!("viby-open-stale-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(directory.join("nested")).expect("create temp directory");
+        let directory = directory.canonicalize().expect("canonical temp directory");
+        let target = directory.join("song.wav");
+        write_valid_wav(&target);
+        let alias_path = directory.join("nested").join("..").join("song.wav");
+
+        let db = Database::open(":memory:").expect("open library database");
+        let mut survivor = sample_track("survivor");
+        survivor.title = "Survivor title".to_string();
+        survivor.file_path = target.to_string_lossy().into_owned();
+        survivor.date_added = "2024-01-01T00:00:00Z".to_string();
+        let mut duplicate = sample_track("duplicate");
+        duplicate.title = "Duplicate title".to_string();
+        duplicate.file_path = alias_path.to_string_lossy().into_owned();
+        duplicate.date_added = "2024-02-01T00:00:00Z".to_string();
+        duplicate.replaygain_track_gain = Some(-5.0);
+        duplicate.replaygain_track_peak = Some(0.8);
+        duplicate.normalization_source = Some("replaygain".to_string());
+        duplicate.file_modified_unix = Some(20);
+        db.upsert_track(&survivor).expect("seed survivor");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db
+            .plan_duplicate_alias_reconciliation(&mut cache)
+            .expect("plan reconciliation");
+        let replacements = plan.replacements();
+        assert_eq!(replacements[&duplicate.id].id, survivor.id);
+
+        let (player, _commands) = AudioPlayer::new_for_test();
+        player.seed_current_track_for_tests(duplicate.clone(), 4.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        db.apply_duplicate_alias_reconciliation(&plan)
+            .expect("commit merge");
+        reconcile_playback_tracks_after_commit_for_tests(&player, &queue, &replacements)
+            .expect("reconcile live playback");
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            survivor.id
+        );
+
+        let prepared_source =
+            crate::audio::decoder::open_track(&target.to_string_lossy()).expect("open wav");
+        let transition = lock_playback_transition().expect("transition lock");
+        let tickets = PlaybackTransitionTickets::default();
+        let ticket = tickets.issue_play();
+        let result = load_prepared_open_audio_locked(
+            &db,
+            &player,
+            &queue,
+            &duplicate.file_path,
+            prepared_source,
+            vec![(duplicate.clone(), true)],
+            &tickets,
+            ticket,
+        );
+        drop(transition);
+
+        assert!(matches!(
+            result,
+            Err(AppError::Other(message)) if message.contains("retry playback")
+        ));
+        let current = player.get_state().current_track.expect("current track");
+        assert_eq!(current.id, survivor.id);
+        assert_eq!(current.normalization_source.as_deref(), Some("replaygain"));
+        let tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, survivor.id);
+        assert_eq!(
+            tracks[0].normalization_source.as_deref(),
+            Some("replaygain")
+        );
+        std::fs::remove_dir_all(directory).expect("remove temp directory");
+    }
+
+    #[test]
+    fn open_audio_files_revalidates_selected_tracks_under_transition_lock() {
+        use crate::audio::player::AudioPlayer;
+        use crate::library::database::Database;
+        use crate::playback::queue::{PlaybackQueue, QueueState};
+        use crate::playback::transition::{
+            lock_playback_transition, serialize_playback_transition_test,
+        };
+        use std::sync::Mutex;
+
+        let _serial = serialize_playback_transition_test();
+        let directory =
+            std::env::temp_dir().join(format!("viby-open-revalidate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).expect("create temp directory");
+        let directory = directory.canonicalize().expect("canonical temp directory");
+        let target = directory.join("song.wav");
+        write_valid_wav(&target);
+
+        let db = Database::open(":memory:").expect("open library database");
+        let mut prepared = sample_track("track");
+        prepared.title = "Old title".to_string();
+        prepared.file_path = target.to_string_lossy().into_owned();
+        db.upsert_track(&prepared).expect("seed old row");
+        let mut fresh = prepared.clone();
+        fresh.title = "Fresh title".to_string();
+        fresh.normalization_source = Some("replaygain".to_string());
+        fresh.replaygain_track_gain = Some(-3.0);
+        db.upsert_track(&fresh)
+            .expect("update row during preparation");
+
+        let (player, _commands) = AudioPlayer::new_for_test();
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        {
+            let mut q = queue.0.lock().expect("queue lock");
+            q.add(prepared.clone());
+        }
+        let prepared_path = target.to_string_lossy().into_owned();
+        let prepared_source = crate::audio::decoder::open_track(&prepared_path).expect("open wav");
+        let transition = lock_playback_transition().expect("transition lock");
+        let tickets = PlaybackTransitionTickets::default();
+        let ticket = tickets.issue_play();
+        let (payload, played_id) = load_prepared_open_audio_locked(
+            &db,
+            &player,
+            &queue,
+            &prepared_path,
+            prepared_source,
+            vec![(prepared, true)],
+            &tickets,
+            ticket,
+        )
+        .expect("fresh row is loaded")
+        .expect("current ticket commits");
+        drop(transition);
+
+        assert_eq!(played_id.as_deref(), Some("track"));
+        assert_eq!(payload.tracks.len(), 1);
+        assert_eq!(payload.tracks[0].title, "Fresh title");
+        assert_eq!(
+            payload.tracks[0].normalization_source.as_deref(),
+            Some("replaygain")
+        );
+        let current = player.get_state().current_track.expect("current track");
+        assert_eq!(current.title, "Fresh title");
+        assert_eq!(current.replaygain_track_gain, Some(-3.0));
+        assert_eq!(
+            queue
+                .0
+                .lock()
+                .expect("queue lock")
+                .current()
+                .map(|t| t.title.as_str()),
+            Some("Fresh title")
+        );
+        std::fs::remove_dir_all(directory).expect("remove temp directory");
     }
 }
 

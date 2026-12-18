@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
+// Track paths are lexical identities; canonical paths only guide alias
+// reconciliation (see crate::library::path_identity).
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -9,6 +11,7 @@ use crate::audio::eq::TrackEqProfile;
 
 mod history;
 mod library;
+pub(crate) use library::DuplicateAliasMerge;
 mod migrations;
 mod playlists;
 
@@ -83,6 +86,11 @@ impl Database {
     pub(crate) fn with_writer_lock_for_test(&self, action: impl FnOnce()) {
         let _writer = self.writer();
         action();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) -> SqlResult<()> {
+        self.writer().execute_batch(sql)
     }
 
     fn reader(&self) -> MutexGuard<'_, Connection> {
@@ -273,6 +281,8 @@ mod tests {
                     'Legacy Artist', 'Rock', 180.0, '/music/legacy.mp3', 4096,
                     '2024-01-01T00:00:00Z'
                 );
+                INSERT INTO tracks (id, title, file_path, date_added)
+                VALUES ('second', 'Second Track', '/music/second.mp3', '2024-01-01T00:00:00Z');
                 INSERT INTO playlists (
                     id, name, created_at, updated_at
                 ) VALUES (
@@ -280,7 +290,9 @@ mod tests {
                     '2024-01-01T00:00:00Z'
                 );
                 INSERT INTO playlist_tracks (id, playlist_id, track_id, position)
-                VALUES ('legacy-entry', 'legacy-list', 'legacy', 0);
+                VALUES ('entry-a-repeat', 'legacy-list', 'legacy', 2),
+                       ('entry-z-first', 'legacy-list', 'legacy', 0),
+                       ('entry-m-middle', 'legacy-list', 'second', 1);
                 INSERT INTO library_folders (id, path)
                 VALUES ('legacy-folder', '/music');
                 PRAGMA user_version=1;
@@ -298,7 +310,19 @@ mod tests {
             db.get_track("legacy").unwrap().unwrap().title,
             "Legacy Track"
         );
-        assert_eq!(db.get_playlist_tracks("legacy-list").unwrap().len(), 1);
+        let expected_entries = [
+            ("entry-z-first", "legacy", 0),
+            ("entry-m-middle", "second", 1),
+            ("entry-a-repeat", "legacy", 2),
+        ]
+        .map(|(id, track, position)| (id.to_string(), track.to_string(), position));
+        let entries = db
+            .get_playlist_entries("legacy-list")
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.id, entry.track.id, entry.position))
+            .collect::<Vec<_>>();
+        assert_eq!(entries, expected_entries);
         assert_eq!(db.get_library_folders().unwrap(), vec!["/music"]);
         assert_eq!(db.search_tracks("Legacy").unwrap().len(), 1);
 
@@ -317,13 +341,17 @@ mod tests {
                 .unwrap(),
             "Legacy Track"
         );
-        assert_eq!(
-            backup
-                .query_row("SELECT COUNT(*) FROM playlist_tracks", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
+        let backup_entries = backup
+            .prepare(
+                "SELECT id, track_id, position FROM playlist_tracks
+                 WHERE playlist_id='legacy-list' ORDER BY position, id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<SqlResult<Vec<(String, String, u32)>>>()
+            .unwrap();
+        assert_eq!(backup_entries, expected_entries);
 
         drop(backup);
         drop(db);
@@ -857,6 +885,7 @@ mod tests {
         let removed = db
             .remove_missing_tracks_from_scanned_roots(
                 &[("/music".to_string(), vec!["/music/keep.mp3".to_string()])],
+                &[],
                 &[],
             )
             .unwrap();
@@ -1478,7 +1507,7 @@ mod tests {
         let scan = crate::library::scanner::scan_directory_with_subtrees(&root_string).unwrap();
         assert_eq!(scan.audio_files, vec![keep_string.clone()]);
         let removed = db
-            .remove_missing_tracks_from_scanned_roots(&[(root_string, scan.audio_files)], &[])
+            .remove_missing_tracks_from_scanned_roots(&[(root_string, scan.audio_files)], &[], &[])
             .unwrap();
 
         assert_eq!(removed, 1);
@@ -1560,6 +1589,7 @@ mod tests {
             db.remove_missing_tracks_from_scanned_roots(
                 &[(root_string.clone(), parent_scan.audio_files.clone())],
                 &parent_scan.audio_empty_subtrees,
+                &[],
             )
             .unwrap(),
             0
@@ -1574,6 +1604,7 @@ mod tests {
                     (registered_string, Vec::new()),
                 ],
                 &parent_scan.audio_empty_subtrees,
+                &[],
             )
             .unwrap(),
             0
@@ -1624,13 +1655,14 @@ mod tests {
             std::env::temp_dir().join(format!("viby-offline-{}", uuid::Uuid::new_v4()));
         assert!(crate::library::scanner::scan_directory(unavailable.to_str().unwrap()).is_err());
         assert_eq!(
-            db.remove_missing_tracks_from_scanned_roots(&[], &[])
+            db.remove_missing_tracks_from_scanned_roots(&[], &[], &[])
                 .unwrap(),
             0
         );
         assert_eq!(
             db.remove_missing_tracks_from_scanned_roots(
                 &[("/offline/music".to_string(), Vec::new())],
+                &[],
                 &[],
             )
             .unwrap(),
@@ -1641,6 +1673,45 @@ mod tests {
         assert_eq!(db.get_playlist_tracks("offline-playlist").unwrap().len(), 1);
         assert_eq!(db.get_recently_played(10).unwrap().len(), 1);
         assert!(db.get_track_eq_override(&track.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn completed_non_empty_descendant_root_waives_failed_ancestor_protection() {
+        let db = open_in_memory();
+        let failed_only = sample_track("failed-only", "/music/bad/removed.mp3");
+        let waived = sample_track("waived", "/music/bad/sub/removed.mp3");
+        let empty_descendant = sample_track("empty-descendant", "/music/bad/empty/removed.mp3");
+        let healthy = sample_track("healthy", "/music/good/removed.mp3");
+        for track in [&failed_only, &waived, &empty_descendant, &healthy] {
+            db.upsert_track(track).unwrap();
+        }
+
+        let scanned_roots = vec![
+            ("/music".to_string(), vec!["/music/present.mp3".to_string()]),
+            (
+                "/music/bad/sub".to_string(),
+                vec!["/music/bad/sub/present.mp3".to_string()],
+            ),
+            ("/music/bad/empty".to_string(), Vec::new()),
+            (
+                "/music/good".to_string(),
+                vec!["/music/good/present.mp3".to_string()],
+            ),
+        ];
+        let failed_roots = vec!["/music/bad".to_string()];
+
+        let removed = db
+            .remove_missing_tracks_from_scanned_roots(&scanned_roots, &[], &failed_roots)
+            .unwrap();
+
+        assert_eq!(removed, 2);
+        assert!(db.get_track(&failed_only.id).unwrap().is_some());
+        assert!(db.get_track(&waived.id).unwrap().is_none());
+        // Empty completed roots are protected subtrees and are also excluded
+        // from the waiver set defensively, so they never weaken failed-ancestor
+        // protection.
+        assert!(db.get_track(&empty_descendant.id).unwrap().is_some());
+        assert!(db.get_track(&healthy.id).unwrap().is_none());
     }
 
     #[test]
@@ -1661,6 +1732,7 @@ mod tests {
         assert!(
             db.remove_missing_tracks_from_scanned_roots(
                 &[("/music".to_string(), vec!["/music/present.mp3".to_string()])],
+                &[],
                 &[],
             )
             .is_err()
@@ -1695,6 +1767,232 @@ mod tests {
         assert_eq!(db.search_tracks("love taylor").unwrap().len(), 1);
         // Only one token present → no match (artist matches but title doesn't have "xyz")
         assert_eq!(db.search_tracks("love xyz").unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconcile_duplicate_alias_tracks_prefers_newer_eq_and_preserves_metadata() {
+        use crate::library::database::Database;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let mut target_track = sample_track("target", &target.to_string_lossy());
+        target_track.date_added = "2024-02-01T00:00:00Z".to_string();
+        target_track.file_modified_unix = Some(10);
+        let mut alias_track = sample_track("alias", &alias.to_string_lossy());
+        alias_track.date_added = "2024-01-01T00:00:00Z".to_string();
+        alias_track.replaygain_track_gain = Some(-7.5);
+        alias_track.replaygain_track_peak = Some(0.9);
+        alias_track.normalization_source = Some("replaygain".to_string());
+        alias_track.file_modified_unix = Some(20);
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        db.save_track_eq_override(&TrackEqOverride {
+            track_id: target_track.id.clone(),
+            enabled: true,
+            preamp_db: -1.0,
+            gains: vec![1.0; 10],
+            updated_at: "2024-01-02T00:00:00Z".to_string(),
+        })
+        .unwrap();
+        db.save_track_eq_override(&TrackEqOverride {
+            track_id: alias_track.id.clone(),
+            enabled: true,
+            preamp_db: -3.0,
+            gains: vec![2.0; 10],
+            updated_at: "2024-01-03T00:00:00Z".to_string(),
+        })
+        .unwrap();
+
+        assert_eq!(db.reconcile_duplicate_alias_tracks().unwrap(), 1);
+        assert!(db.get_track(&alias_track.id).unwrap().is_none());
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.file_path, target.to_string_lossy().into_owned());
+        assert_eq!(survivor.date_added, "2024-01-01T00:00:00Z");
+        assert_eq!(survivor.replaygain_track_gain, Some(-7.5));
+        assert_eq!(survivor.replaygain_track_peak, Some(0.9));
+        assert_eq!(survivor.normalization_source.as_deref(), Some("replaygain"));
+        assert_eq!(survivor.file_modified_unix, Some(20));
+        let merged_override = db.get_track_eq_override(&target_track.id).unwrap().unwrap();
+        assert_eq!(merged_override.preamp_db, -3.0);
+        assert_eq!(merged_override.gains, vec![2.0; 10]);
+        assert_eq!(merged_override.updated_at, "2024-01-03T00:00:00Z");
+        assert!(db.cached_track_eq_profile(&alias_track.id).is_none());
+        let cached = db
+            .cached_track_eq_profile(&target_track.id)
+            .expect("merged survivor profile is mirrored");
+        assert_eq!(cached.enabled, merged_override.enabled);
+        assert_eq!(cached.preamp_db, merged_override.preamp_db);
+        assert_eq!(cached.gains_db, [2.0; 10]);
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconcile_duplicate_alias_tracks_keeps_normalization_provenance_atomic() {
+        use crate::library::database::Database;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let mut target_track = sample_track("target", &target.to_string_lossy());
+        // Survivor has only provenance, while the duplicate has gain and peak
+        // with no provenance. Independent field filling would mix them.
+        target_track.normalization_source = Some("tag".to_string());
+        let mut alias_track = sample_track("alias", &alias.to_string_lossy());
+        alias_track.replaygain_track_gain = Some(-5.5);
+        alias_track.replaygain_track_peak = Some(0.8);
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+
+        assert_eq!(db.reconcile_duplicate_alias_tracks().unwrap(), 1);
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.replaygain_track_gain, Some(-5.5));
+        assert_eq!(survivor.replaygain_track_peak, Some(0.8));
+        assert_eq!(survivor.normalization_source, None);
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_normalization_analysis_during_alias_merge_is_preserved() {
+        use crate::library::database::Database;
+        use crate::library::path_identity::CanonicalTargetCache;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let target_track = sample_track("target", &target.to_string_lossy());
+        let alias_track = sample_track("alias", &alias.to_string_lossy());
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db.plan_duplicate_alias_reconciliation(&mut cache).unwrap();
+
+        // Analysis completes after the plan was built but before the merge
+        // transaction deletes the duplicate row.
+        db.update_track_normalization(&alias_track.id, -8.5, 0.75, "analysis")
+            .unwrap();
+        db.apply_duplicate_alias_reconciliation(&plan).unwrap();
+
+        assert!(db.get_track(&alias_track.id).unwrap().is_none());
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.replaygain_track_gain, Some(-8.5));
+        assert_eq!(survivor.replaygain_track_peak, Some(0.75));
+        assert_eq!(survivor.normalization_source.as_deref(), Some("analysis"));
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_complete_normalization_analysis_during_alias_merge_is_preserved() {
+        use crate::library::database::Database;
+        use crate::library::path_identity::CanonicalTargetCache;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let mut target_track = sample_track("target", &target.to_string_lossy());
+        target_track.replaygain_track_gain = Some(-4.0);
+        target_track.replaygain_track_peak = Some(0.8);
+        target_track.normalization_source = Some("replaygain".to_string());
+        let mut alias_track = sample_track("alias", &alias.to_string_lossy());
+        alias_track.replaygain_track_gain = Some(-5.0);
+        alias_track.replaygain_track_peak = Some(0.9);
+        alias_track.normalization_source = Some("replaygain".to_string());
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db.plan_duplicate_alias_reconciliation(&mut cache).unwrap();
+
+        // Both rows are already complete at plan time. Analysis updates the
+        // duplicate before the merge transaction commits; its fresh complete
+        // triple must not be dropped in favor of the unchanged survivor row.
+        db.update_track_normalization(&alias_track.id, -8.5, 0.75, "analysis")
+            .unwrap();
+        db.apply_duplicate_alias_reconciliation(&plan).unwrap();
+
+        assert!(db.get_track(&alias_track.id).unwrap().is_none());
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.replaygain_track_gain, Some(-8.5));
+        assert_eq!(survivor.replaygain_track_peak, Some(0.75));
+        assert_eq!(survivor.normalization_source.as_deref(), Some("analysis"));
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconcile_duplicate_alias_tracks_keeps_survivor_eq_on_timestamp_tie() {
+        use crate::library::database::Database;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let target_track = sample_track("target", &target.to_string_lossy());
+        let alias_track = sample_track("alias", &alias.to_string_lossy());
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        let same_timestamp = "2024-01-01T00:00:00Z".to_string();
+        db.save_track_eq_override(&TrackEqOverride {
+            track_id: target_track.id.clone(),
+            enabled: true,
+            preamp_db: -1.0,
+            gains: vec![1.0; 10],
+            updated_at: same_timestamp.clone(),
+        })
+        .unwrap();
+        db.save_track_eq_override(&TrackEqOverride {
+            track_id: alias_track.id.clone(),
+            enabled: false,
+            preamp_db: -4.0,
+            gains: vec![4.0; 10],
+            updated_at: same_timestamp.clone(),
+        })
+        .unwrap();
+
+        assert_eq!(db.reconcile_duplicate_alias_tracks().unwrap(), 1);
+        let survivor_override = db.get_track_eq_override(&target_track.id).unwrap().unwrap();
+        assert!(survivor_override.enabled);
+        assert_eq!(survivor_override.preamp_db, -1.0);
+        assert_eq!(survivor_override.gains, vec![1.0; 10]);
+        assert_eq!(survivor_override.updated_at, same_timestamp);
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     // Opt-in, intentionally ignored: run with

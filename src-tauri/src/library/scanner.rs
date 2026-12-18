@@ -64,26 +64,27 @@ pub fn scan_directory(dir_path: &str) -> Result<Vec<String>, String> {
 /// Scan a directory and report directories that contain no supported audio
 /// anywhere below them. A traversal error aborts the whole result so callers
 /// cannot mistake an incomplete walk for proof that files disappeared.
+///
+/// Follow symlinks but return their lexical paths, not their targets' paths.
+///
+/// Track identity follows the lexical path returned here; see
+/// [`crate::library::path_identity`] for how canonical targets guide alias
+/// deduplication without re-keying existing library entries.
 pub(crate) fn scan_directory_with_subtrees(dir_path: &str) -> Result<ScanDirectoryResult, String> {
     let root = Path::new(dir_path);
     let mut audio_files = Vec::new();
     let mut directories = HashSet::<PathBuf>::new();
 
-    // WalkDir recursively walks through all subdirectories.
-    // .follow_links(true) follows symbolic links (like symlinks in Unix).
-    // .into_iter() turns it into an iterator we can loop over.
-    // .filter_map(|e| e.ok()) silently skips entries we can't read
-    // (e.g., permission denied).
     for entry in WalkDir::new(dir_path).follow_links(true) {
         let entry = entry.map_err(|error| format!("Failed to scan {dir_path}: {error}"))?;
         let path = entry.path();
 
-        if path.is_dir() {
+        if entry.file_type().is_dir() {
             directories.insert(path.to_path_buf());
         }
 
-        // Only include regular files (not directories or symlinks themselves)
-        if path.is_file() && is_audio_file(path) {
+        // With follow_links, WalkDir reports the target's type and link's path.
+        if entry.file_type().is_file() && is_audio_file(path) {
             // Convert the path to a String.
             // to_string_lossy() handles non-UTF8 filenames gracefully
             // (replaces invalid chars with '�' — very rare on modern systems).

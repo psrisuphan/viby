@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, PoisonError};
@@ -9,6 +10,7 @@ use super::database::Database;
 
 const PLAY_HISTORY_QUEUE_CAPACITY: usize = 4096;
 const PLAY_HISTORY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const PLAY_HISTORY_ALIAS_BARRIER_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct PlayHistoryEntry {
     track_id: String,
@@ -18,9 +20,21 @@ struct PlayHistoryEntry {
 
 enum PlayHistoryCommand {
     Record(PlayHistoryEntry),
+    AliasBarrier(SyncSender<()>),
     Clear(SyncSender<Result<(), String>>),
     #[cfg(test)]
     Flush(SyncSender<()>),
+}
+
+fn resolve_track_alias(aliases: &HashMap<String, String>, track_id: &str) -> String {
+    let mut current = track_id;
+    for _ in 0..aliases.len() {
+        match aliases.get(current) {
+            Some(next) if next != current => current = next,
+            _ => break,
+        }
+    }
+    current.to_string()
 }
 
 #[derive(Default)]
@@ -61,6 +75,7 @@ pub struct PlayHistoryWriter {
     sender: Mutex<Option<SyncSender<PlayHistoryCommand>>>,
     worker_shutdown: Mutex<WorkerShutdownState>,
     stats: std::sync::Arc<PlayHistoryWorkerStats>,
+    aliases: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +108,8 @@ impl PlayHistoryWriter {
                 while let Ok(command) = receiver.recv() {
                     match command {
                         PlayHistoryCommand::Record(entry) => {
-                            match database.record_play_at(&entry.track_id, entry.played_at) {
+                            let track_id = entry.track_id;
+                            match database.record_play_at(&track_id, entry.played_at) {
                                 Ok(()) => {
                                     worker_stats
                                         .persisted_records
@@ -103,11 +119,14 @@ impl PlayHistoryWriter {
                                     worker_stats.failed_records.fetch_add(1, Ordering::SeqCst);
                                     eprintln!(
                                         "[PlayHistory] Failed to record {} from {}: {error}",
-                                        entry.track_id, entry.context
+                                        track_id, entry.context
                                     );
                                 }
                             }
                             worker_stats.pending_records.fetch_sub(1, Ordering::SeqCst);
+                        }
+                        PlayHistoryCommand::AliasBarrier(acknowledgement) => {
+                            let _ = acknowledgement.send(());
                         }
                         PlayHistoryCommand::Clear(acknowledgement) => {
                             let result = database
@@ -128,6 +147,7 @@ impl PlayHistoryWriter {
             sender: Mutex::new(Some(sender)),
             worker_shutdown: Mutex::new(WorkerShutdownState::Running(Some(worker))),
             stats,
+            aliases: Mutex::new(HashMap::new()),
         })
     }
 
@@ -150,8 +170,15 @@ impl PlayHistoryWriter {
         context: &str,
         played_at: i64,
     ) -> Result<(), PlayHistoryQueueError> {
+        // Resolve aliases at enqueue time so later alias changes cannot rewrite
+        // plays that were queued earlier, while enqueue order still matches the
+        // playback transition lock that serializes alias publication.
+        let track_id = {
+            let aliases = self.aliases.lock().unwrap_or_else(PoisonError::into_inner);
+            resolve_track_alias(&aliases, track_id)
+        };
         let entry = PlayHistoryEntry {
-            track_id: track_id.to_string(),
+            track_id,
             context: context.to_string(),
             played_at,
         };
@@ -184,6 +211,86 @@ impl PlayHistoryWriter {
             .ok_or_else(|| "play history writer has stopped".to_string())
     }
 
+    /// Install duplicate-to-survivor track ID aliases for future enqueues,
+    /// then wait (bounded) for a worker barrier so every earlier queued play
+    /// has been persisted before reconciliation deletes duplicate track rows.
+    /// New plays resolve through the mapping immediately; a stalled worker
+    /// times out, restores the previous mapping, and fails the merge instead
+    /// of holding the playback transition lock indefinitely.
+    pub(crate) fn install_track_aliases(
+        &self,
+        aliases: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        self.install_track_aliases_with_timeout(aliases, PLAY_HISTORY_ALIAS_BARRIER_TIMEOUT)
+    }
+
+    fn install_track_aliases_with_timeout(
+        &self,
+        aliases: &HashMap<String, String>,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        if aliases.is_empty() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + timeout;
+        let previous = {
+            let mut installed = self.aliases.lock().unwrap_or_else(PoisonError::into_inner);
+            aliases
+                .iter()
+                .map(|(key, value)| (key.clone(), installed.insert(key.clone(), value.clone())))
+                .collect::<Vec<_>>()
+        };
+        let result = (|| {
+            let (acknowledgement, installed) = mpsc::sync_channel(0);
+            self.enqueue_command_with_deadline(
+                PlayHistoryCommand::AliasBarrier(acknowledgement),
+                deadline,
+            )?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            installed
+                .recv_timeout(remaining)
+                .map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout => {
+                        "play history writer did not acknowledge track aliases before timeout"
+                            .to_string()
+                    }
+                    mpsc::RecvTimeoutError::Disconnected => {
+                        "play history writer stopped before aliases were installed".to_string()
+                    }
+                })
+        })();
+        if result.is_err() {
+            let mut installed = self.aliases.lock().unwrap_or_else(PoisonError::into_inner);
+            for (key, previous_value) in previous {
+                match previous_value {
+                    Some(value) => {
+                        installed.insert(key, value);
+                    }
+                    None => {
+                        installed.remove(&key);
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// Remove previously installed track ID aliases synchronously so a failed
+    /// reconciliation restores duplicate IDs before the transition lock is
+    /// released. Queued plays already resolved their IDs at enqueue time, and
+    /// later plays enqueue behind the transition lock, so no worker round-trip
+    /// is needed for rollback.
+    pub(crate) fn remove_track_aliases(&self, track_ids: &[String]) -> Result<(), String> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let mut installed = self.aliases.lock().unwrap_or_else(PoisonError::into_inner);
+        for track_id in track_ids {
+            installed.remove(track_id);
+        }
+        Ok(())
+    }
+
     /// Clear history in the same FIFO as plays and wait until the clear commits.
     pub fn clear_history(&self) -> Result<(), String> {
         self.enqueue_clear()?
@@ -191,9 +298,10 @@ impl PlayHistoryWriter {
             .map_err(|_| "play history writer stopped before clear completed".to_string())?
     }
 
-    fn enqueue_clear(&self) -> Result<Receiver<Result<(), String>>, String> {
-        let (acknowledgement, received) = mpsc::sync_channel(0);
-        let mut command = PlayHistoryCommand::Clear(acknowledgement);
+    fn enqueue_command_with_backpressure(
+        &self,
+        mut command: PlayHistoryCommand,
+    ) -> Result<(), String> {
         loop {
             let send_result = {
                 let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
@@ -204,7 +312,7 @@ impl PlayHistoryWriter {
                 sender.try_send(command)
             };
             match send_result {
-                Ok(()) => return Ok(received),
+                Ok(()) => return Ok(()),
                 Err(TrySendError::Full(returned_command)) => {
                     self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
                     command = returned_command;
@@ -216,6 +324,47 @@ impl PlayHistoryWriter {
                 }
             }
         }
+    }
+
+    fn enqueue_command_with_deadline(
+        &self,
+        mut command: PlayHistoryCommand,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        loop {
+            let send_result = {
+                let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(sender) = sender.as_ref() else {
+                    return Err("play history writer has stopped".to_string());
+                };
+                self.stats.pending_commands.fetch_add(1, Ordering::SeqCst);
+                sender.try_send(command)
+            };
+            match send_result {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(returned_command)) => {
+                    self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
+                    command = returned_command;
+                    if Instant::now() >= deadline {
+                        return Err(
+                            "play history writer did not accept track aliases before timeout"
+                                .to_string(),
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
+                    return Err("play history writer has stopped".to_string());
+                }
+            }
+        }
+    }
+
+    fn enqueue_clear(&self) -> Result<Receiver<Result<(), String>>, String> {
+        let (acknowledgement, received) = mpsc::sync_channel(0);
+        self.enqueue_command_with_backpressure(PlayHistoryCommand::Clear(acknowledgement))?;
+        Ok(received)
     }
 
     /// Stop accepting commands and wait at most two seconds for the accepted
@@ -455,6 +604,116 @@ mod tests {
                 ("a".to_string(), 303)
             ]
         );
+    }
+
+    #[test]
+    fn installed_track_aliases_rekey_future_plays_and_follow_chain_updates() {
+        let database = Database::open(":memory:").expect("in-memory database");
+        database.upsert_track(&sample_track("survivor")).unwrap();
+        let writer = PlayHistoryWriter::new(database.clone()).unwrap();
+
+        writer
+            .install_track_aliases(&HashMap::from([(
+                "duplicate".to_string(),
+                "middle".to_string(),
+            )]))
+            .unwrap();
+        writer
+            .install_track_aliases(&HashMap::from([(
+                "middle".to_string(),
+                "survivor".to_string(),
+            )]))
+            .unwrap();
+        writer.try_record_play_at("duplicate", "test", 111).unwrap();
+        writer.flush_for_test();
+
+        assert_eq!(
+            database.play_history_entries_for_test().unwrap(),
+            [("survivor".to_string(), 111)]
+        );
+        writer.shutdown();
+    }
+
+    #[test]
+    fn removed_track_aliases_stop_redirecting_future_plays() {
+        let database = Database::open(":memory:").expect("in-memory database");
+        database.upsert_track(&sample_track("survivor")).unwrap();
+        database.upsert_track(&sample_track("duplicate")).unwrap();
+        let writer = PlayHistoryWriter::new(database.clone()).unwrap();
+
+        writer
+            .install_track_aliases(&HashMap::from([(
+                "duplicate".to_string(),
+                "survivor".to_string(),
+            )]))
+            .unwrap();
+        writer
+            .remove_track_aliases(&["duplicate".to_string()])
+            .unwrap();
+        writer.try_record_play_at("duplicate", "test", 222).unwrap();
+        writer.flush_for_test();
+
+        assert_eq!(
+            database.play_history_entries_for_test().unwrap(),
+            [("duplicate".to_string(), 222)]
+        );
+        writer.shutdown();
+    }
+
+    #[test]
+    fn stalled_alias_install_times_out_and_restores_previous_mapping() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let database = Database::open(":memory:").expect("in-memory database");
+        let duplicate = sample_track("duplicate");
+        let survivor = sample_track("survivor");
+        database.upsert_track(&duplicate).unwrap();
+        database.upsert_track(&survivor).unwrap();
+        let writer = PlayHistoryWriter::new(database.clone()).unwrap();
+
+        let (locked, locked_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let lock_database = database.clone();
+        let lock_thread = std::thread::spawn(move || {
+            lock_database.with_writer_lock_for_test(|| {
+                locked.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+        });
+        locked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        writer
+            .try_record_play_at("duplicate", "before-install", 100)
+            .unwrap();
+        let started = Instant::now();
+        let result = writer.install_track_aliases_with_timeout(
+            &HashMap::from([("duplicate".to_string(), "survivor".to_string())]),
+            Duration::from_millis(100),
+        );
+        assert!(
+            result.is_err(),
+            "stalled worker must time out alias install"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "alias install wait must be bounded"
+        );
+
+        release.send(()).unwrap();
+        lock_thread.join().unwrap();
+        writer
+            .try_record_play_at("duplicate", "after-timeout", 200)
+            .unwrap();
+        writer.flush_for_test();
+        assert_eq!(
+            database.play_history_entries_for_test().unwrap(),
+            [
+                ("duplicate".to_string(), 100),
+                ("duplicate".to_string(), 200)
+            ]
+        );
+        writer.shutdown();
     }
 
     #[test]

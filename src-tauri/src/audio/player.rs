@@ -27,6 +27,7 @@
 //   - `Box<dyn Error>` → like `any` for errors — can hold any error type
 // =============================================================================
 
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +45,9 @@ use crate::models::{
 };
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
 use crate::playback::queue::{PlaybackQueue, PreloadToken, QueueState};
+use crate::playback::track_references::{
+    refresh_track_from_updates, same_track_metadata, track_updates_by_id,
+};
 use crate::playback::transition::PlaybackTransitionTicket;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,6 +117,7 @@ pub(crate) fn clear_playback_if_owned(state: &mut AudioPlayerInner, load_id: Loa
         return false;
     }
     advance_progress_generation(state);
+    advance_track_revision(state);
     clear_playback(state);
     true
 }
@@ -122,6 +127,7 @@ fn clear_playback(state: &mut AudioPlayerInner) {
     state.current_track = None;
     state.active_track_eq = None;
     state.current_path = None;
+    state.pending_load = None;
     state.clear_queued();
     state.position_secs = 0.0;
     state.duration_secs = 0.0;
@@ -167,6 +173,15 @@ fn apply_track_eq_profile_to_state(
 // AudioCommand — messages we send to the audio thread
 // =============================================================================
 
+/// The latest queued load target. Alias reconciliation remaps this together
+/// with the live slots so a queued load cannot install a deleted duplicate.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingLoad {
+    pub(crate) load_id: LoadId,
+    pub(crate) track: Track,
+    pub(crate) path: String,
+}
+
 /// Commands that can be sent to the audio thread.
 pub(crate) struct LoadTrackRequest {
     pub(crate) load_id: LoadId,
@@ -210,6 +225,8 @@ pub(crate) struct AudioPlayerInner {
     pub(crate) current_track: Option<Track>,
     /// The file path of the currently loaded track (needed for seek fallback)
     pub(crate) current_path: Option<String>,
+    /// Target metadata/path for the latest accepted load not installed yet.
+    pub(crate) pending_load: Option<PendingLoad>,
     /// The next track already appended to the sink for gapless playback.
     pub(crate) queued_track: Option<Track>,
     pub(crate) active_track_eq: Option<Arc<EqParams>>,
@@ -222,6 +239,9 @@ pub(crate) struct AudioPlayerInner {
     pub(crate) duration_secs: f64,
     /// Identifies a continuous playback segment across track changes and seeks.
     pub(crate) progress_generation: u64,
+    /// Identifies the currently assigned track slots across loads, stops, and
+    /// track transitions. Progress-only updates such as seeks do not advance it.
+    pub(crate) track_revision: u64,
     /// Orders progress snapshots within and across playback segments.
     pub(crate) progress_sequence: u64,
     /// Current volume level (0.0 to 1.0)
@@ -297,6 +317,7 @@ impl AudioPlayerInner {
     ) -> Option<String> {
         let next = queue.commit_preloaded_next(token)?.clone();
         advance_progress_generation(self);
+        advance_track_revision(self);
         self.load_id = self.load_id.next();
         let queued_path = self.queued_path.take();
         let queued_sample_rate = self.queued_sample_rate.take();
@@ -327,6 +348,10 @@ pub(crate) fn advance_progress_sequence(state: &mut AudioPlayerInner) {
 pub(crate) fn advance_progress_generation(state: &mut AudioPlayerInner) {
     state.progress_generation = state.progress_generation.wrapping_add(1);
     advance_progress_sequence(state);
+}
+
+pub(crate) fn advance_track_revision(state: &mut AudioPlayerInner) {
+    state.track_revision = state.track_revision.wrapping_add(1);
 }
 
 pub(crate) fn update_output_state(state: &mut AudioPlayerInner, output: &OutputSummary) {
@@ -641,6 +666,44 @@ impl AudioPlayer {
         state.position_secs = position_secs;
     }
 
+    /// Place a track in the preloaded next slot.
+    #[cfg(test)]
+    pub(crate) fn seed_queued_track_for_tests(&self, track: Track) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.queued_path = Some(track.file_path.clone());
+        state.queued_track = Some(track);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_playing_state_for_tests(&self, is_playing: bool) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.is_playing = is_playing;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_inner_for_tests<R>(
+        &self,
+        f: impl FnOnce(&TrackedMutex<AudioPlayerInner>) -> R,
+    ) -> R {
+        f(&self.inner)
+    }
+
+    /// Advance progress state as a seek does without changing track slots.
+    #[cfg(test)]
+    pub(crate) fn record_seek_progress_for_tests(&self, position_secs: f64) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.position_secs = position_secs;
+        advance_progress_generation(&mut state);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn track_paths_for_tests(&self) -> (Option<String>, Option<String>) {
+        self.inner
+            .lock()
+            .map(|state| (state.current_path.clone(), state.queued_path.clone()))
+            .unwrap_or((None, None))
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_active_track_eq_for_tests(&self, track: Track, eq: Arc<EqParams>) {
         let mut state = self.inner.lock().expect("state lock");
@@ -709,10 +772,11 @@ impl AudioPlayer {
             .command_tx
             .lock()
             .map_err(|error| format!("Could not access audio thread: {error}"))?;
+        let request_path = path.to_string();
         let request = LoadTrackRequest {
             load_id: state.load_id.next(),
             ticket,
-            path: path.to_string(),
+            path: request_path,
             track: Box::new(track),
             prepared_source,
             track_eq_override,
@@ -918,6 +982,7 @@ impl AudioPlayer {
                     .current_track
                     .iter()
                     .chain(state.queued_track.iter())
+                    .chain(state.pending_load.iter().map(|pending| &pending.track))
                     .map(|track| track.id.clone())
                     .collect()
             })
@@ -929,6 +994,25 @@ impl AudioPlayer {
             return false;
         };
         refresh_track_metadata_in_state(&mut state, tracks)
+    }
+
+    pub(crate) fn replace_track_references_with_snapshot(
+        &self,
+        replacements: &HashMap<String, Track>,
+    ) -> (bool, PlayerTrackReferenceSnapshot) {
+        let Ok(mut state) = self.inner.lock() else {
+            return (false, PlayerTrackReferenceSnapshot::default());
+        };
+        let snapshot = replace_track_references_snapshot_in_state(&mut state, replacements);
+        let changed = !snapshot.is_empty();
+        (changed, snapshot)
+    }
+
+    pub(crate) fn restore_track_references(&self, snapshot: &PlayerTrackReferenceSnapshot) -> bool {
+        let Ok(mut state) = self.inner.lock() else {
+            return false;
+        };
+        restore_track_references_in_state(&mut state, snapshot)
     }
 
     /// Snapshot state for an event publication and advance its ordering cursor.
@@ -981,15 +1065,22 @@ fn enqueue_track_request(
 ) -> Result<(), String> {
     let load_id = request.load_id;
     let current_track = (*request.track).clone();
+    let pending_path = request.path.clone();
     tx.send(AudioCommand::LoadTrack(request)).map_err(|_| {
         "Audio thread is no longer running; track load was not accepted".to_string()
     })?;
 
     state.load_id = load_id;
     advance_progress_generation(state);
+    advance_track_revision(state);
     clear_playback(state);
     state.duration_secs = current_track.duration_secs;
-    state.current_track = Some(current_track);
+    state.current_track = Some(current_track.clone());
+    state.pending_load = Some(PendingLoad {
+        load_id,
+        track: current_track,
+        path: pending_path,
+    });
     Ok(())
 }
 
@@ -1066,6 +1157,7 @@ pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPla
         is_playing: false,
         current_track: None,
         current_path: None,
+        pending_load: None,
         queued_track: None,
         active_track_eq: None,
         queued_track_eq: None,
@@ -1073,6 +1165,7 @@ pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPla
         position_secs: 0.0,
         duration_secs: 0.0,
         progress_generation: 0,
+        track_revision: 0,
         progress_sequence: 0,
         volume: preferences.volume,
         is_muted: preferences.is_muted,
@@ -1093,39 +1186,185 @@ pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPla
     }
 }
 
-fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track]) -> bool {
+#[derive(Clone)]
+struct ReplacedTrackSlot {
+    original_track: Option<Track>,
+    original_path: Option<String>,
+    replacement: Track,
+}
+
+struct ReplacedPendingLoadSlot {
+    load_id: LoadId,
+    original_track: Track,
+    original_path: String,
+    replacement: Track,
+}
+
+#[derive(Default)]
+pub(crate) struct PlayerTrackReferenceSnapshot {
+    track_revision: u64,
+    current: Option<ReplacedTrackSlot>,
+    queued: Option<ReplacedTrackSlot>,
+    pending_load: Option<ReplacedPendingLoadSlot>,
+}
+
+impl PlayerTrackReferenceSnapshot {
+    fn is_empty(&self) -> bool {
+        self.current.is_none() && self.queued.is_none() && self.pending_load.is_none()
+    }
+}
+
+fn replace_track_reference_in_slot(
+    track: &mut Option<Track>,
+    path: &mut Option<String>,
+    replacements: &HashMap<String, Track>,
+) -> Option<ReplacedTrackSlot> {
+    let current = track.as_ref()?;
+    let updated = replacements.get(&current.id)?;
+    let track_changed = current.id != updated.id || !same_track_metadata(current, updated);
+    let path_changed = path.as_deref() != Some(updated.file_path.as_str());
+    if !track_changed && !path_changed {
+        return None;
+    }
+    let replacement = updated.clone();
+    let original = ReplacedTrackSlot {
+        original_track: track.clone(),
+        original_path: path.clone(),
+        replacement: replacement.clone(),
+    };
+    if track_changed {
+        *track = Some(replacement.clone());
+    }
+    if path_changed {
+        *path = Some(replacement.file_path.clone());
+    }
+    Some(original)
+}
+
+fn replace_pending_load_reference(
+    pending_load: &mut Option<PendingLoad>,
+    replacements: &HashMap<String, Track>,
+) -> Option<ReplacedPendingLoadSlot> {
+    let pending = pending_load.as_mut()?;
+    let updated = replacements.get(&pending.track.id)?;
+    let track_changed =
+        pending.track.id != updated.id || !same_track_metadata(&pending.track, updated);
+    let path_changed = pending.path != updated.file_path;
+    if !track_changed && !path_changed {
+        return None;
+    }
+    let replacement = updated.clone();
+    let change = ReplacedPendingLoadSlot {
+        load_id: pending.load_id,
+        original_track: pending.track.clone(),
+        original_path: pending.path.clone(),
+        replacement: replacement.clone(),
+    };
+    if track_changed {
+        pending.track = replacement.clone();
+    }
+    if path_changed {
+        pending.path = replacement.file_path;
+    }
+    Some(change)
+}
+
+fn replace_track_references_snapshot_in_state(
+    state: &mut AudioPlayerInner,
+    replacements: &HashMap<String, Track>,
+) -> PlayerTrackReferenceSnapshot {
+    PlayerTrackReferenceSnapshot {
+        track_revision: state.track_revision,
+        current: replace_track_reference_in_slot(
+            &mut state.current_track,
+            &mut state.current_path,
+            replacements,
+        ),
+        queued: replace_track_reference_in_slot(
+            &mut state.queued_track,
+            &mut state.queued_path,
+            replacements,
+        ),
+        pending_load: replace_pending_load_reference(&mut state.pending_load, replacements),
+    }
+}
+
+fn restore_track_reference_in_slot(
+    track: &mut Option<Track>,
+    path: &mut Option<String>,
+    change: &ReplacedTrackSlot,
+) -> bool {
+    let matches_replacement = track.as_ref().is_some_and(|current| {
+        current.id == change.replacement.id && same_track_metadata(current, &change.replacement)
+    }) && path.as_deref() == Some(change.replacement.file_path.as_str());
+    if !matches_replacement {
+        return false;
+    }
+    *track = change.original_track.clone();
+    *path = change.original_path.clone();
+    true
+}
+
+fn restore_track_references_in_state(
+    state: &mut AudioPlayerInner,
+    snapshot: &PlayerTrackReferenceSnapshot,
+) -> bool {
+    // Any load, stop, or track transition after the provisional rekey means the
+    // live slot now reflects a newer user/runtime action and must not be rolled
+    // back to the pre-merge duplicate row. Progress-only updates such as seeks
+    // leave the track revision unchanged.
+    if state.track_revision != snapshot.track_revision {
+        return false;
+    }
     let mut changed = false;
-    for current in [&mut state.current_track, &mut state.queued_track]
-        .into_iter()
-        .flatten()
+    if let Some(change) = snapshot.current.as_ref() {
+        changed |= restore_track_reference_in_slot(
+            &mut state.current_track,
+            &mut state.current_path,
+            change,
+        );
+    }
+    if let Some(change) = snapshot.queued.as_ref() {
+        changed |= restore_track_reference_in_slot(
+            &mut state.queued_track,
+            &mut state.queued_path,
+            change,
+        );
+    }
+    if let Some(change) = snapshot.pending_load.as_ref()
+        && let Some(pending) = state.pending_load.as_mut()
+        && pending.load_id == change.load_id
+        && pending.track.id == change.replacement.id
+        && same_track_metadata(&pending.track, &change.replacement)
+        && pending.path == change.replacement.file_path
     {
-        if let Some(updated) = tracks.iter().find(|track| track.id == current.id)
-            && !same_track_metadata(current, updated)
-        {
-            *current = updated.clone();
-            changed = true;
-        }
+        pending.track = change.original_track.clone();
+        pending.path = change.original_path.clone();
+        changed = true;
     }
     changed
 }
 
-fn same_track_metadata(left: &Track, right: &Track) -> bool {
-    left.title == right.title
-        && left.artist == right.artist
-        && left.album == right.album
-        && left.album_artist == right.album_artist
-        && left.genre == right.genre
-        && left.year == right.year
-        && left.track_number == right.track_number
-        && left.disc_number == right.disc_number
-        && left.duration_secs == right.duration_secs
-        && left.file_path == right.file_path
-        && left.file_size == right.file_size
-        && left.replaygain_track_gain == right.replaygain_track_gain
-        && left.replaygain_track_peak == right.replaygain_track_peak
-        && left.normalization_source == right.normalization_source
-        && left.file_modified_unix == right.file_modified_unix
-        && left.date_added == right.date_added
+fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track]) -> bool {
+    if tracks.is_empty() {
+        return false;
+    }
+    let updates = track_updates_by_id(tracks);
+    let mut changed = false;
+    for current in [
+        state.current_track.as_mut(),
+        state.queued_track.as_mut(),
+        state
+            .pending_load
+            .as_mut()
+            .map(|pending| &mut pending.track),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        changed |= refresh_track_from_updates(current, &updates);
+    }
+    changed
 }
 
 /// Send a Shutdown command to the audio thread when AudioPlayer is dropped
@@ -1300,6 +1539,7 @@ mod tests {
             is_playing: true,
             current_track: None,
             current_path: Some("/music/broken.flac".into()),
+            pending_load: None,
             queued_track: None,
             active_track_eq: Some(Arc::new(EqParams::new())),
             queued_track_eq: Some(Arc::new(EqParams::new())),
@@ -1307,6 +1547,7 @@ mod tests {
             position_secs: 12.0,
             duration_secs: 180.0,
             progress_generation: 0,
+            track_revision: 0,
             progress_sequence: 0,
             volume: 0.5,
             is_muted: false,
@@ -1522,6 +1763,7 @@ mod tests {
             is_playing: false,
             current_track: None,
             current_path: None,
+            pending_load: None,
             queued_track: None,
             active_track_eq: None,
             queued_track_eq: None,
@@ -1529,6 +1771,7 @@ mod tests {
             position_secs: 0.0,
             duration_secs: 0.0,
             progress_generation: 0,
+            track_revision: 0,
             progress_sequence: 0,
             volume: 0.5,
             is_muted: false,
@@ -1636,6 +1879,7 @@ mod tests {
             is_playing: true,
             current_track: Some(make_track("current", "Old current")),
             current_path: Some("/music/current.mp3".into()),
+            pending_load: None,
             queued_track: Some(make_track("queued", "Old queued")),
             active_track_eq: None,
             queued_track_eq: None,
@@ -1643,6 +1887,7 @@ mod tests {
             position_secs: 42.0,
             duration_secs: 180.0,
             progress_generation: 4,
+            track_revision: 0,
             progress_sequence: 9,
             volume: 0.5,
             is_muted: false,

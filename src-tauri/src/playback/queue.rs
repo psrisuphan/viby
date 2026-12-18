@@ -21,6 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::models::{RepeatMode, Track};
+use crate::playback::track_references::{
+    refresh_track_from_updates, replace_track_from_map, same_track_metadata, track_updates_by_id,
+};
 
 // =============================================================================
 // PlaybackQueue — the queue data structure
@@ -120,6 +123,14 @@ pub struct QueueData {
     /// The actual list of tracks in their "natural" (user-added) order
     tracks: Vec<Track>,
 
+    /// Stable identities parallel to `tracks`; they survive reordering and
+    /// removal so snapshot rollbacks can find the same entry by identity
+    /// instead of by a stale index.
+    entry_ids: Vec<u64>,
+
+    /// Next identity handed out by [`PlaybackQueue::allocate_entry_id`].
+    next_entry_id: u64,
+
     /// Current position in the play order.
     /// This indexes into `shuffle_indices` when shuffle is on,
     /// or directly into `tracks` when shuffle is off.
@@ -174,6 +185,8 @@ impl PlaybackQueue {
         PlaybackQueue {
             data: QueueData {
                 tracks: Vec::new(),
+                entry_ids: Vec::new(),
+                next_entry_id: 1,
                 current_index: None,
                 shuffle_indices: Vec::new(),
                 shuffle: false,
@@ -198,6 +211,19 @@ impl PlaybackQueue {
         self.order_revision.invalidate();
     }
 
+    fn allocate_entry_id(&mut self) -> u64 {
+        let entry_id = self.data.next_entry_id;
+        self.data.next_entry_id = self.data.next_entry_id.wrapping_add(1);
+        if self.data.next_entry_id == 0 {
+            self.data.next_entry_id = 1;
+        }
+        entry_id
+    }
+
+    fn fresh_entry_ids(&mut self, count: usize) -> Vec<u64> {
+        (0..count).map(|_| self.allocate_entry_id()).collect()
+    }
+
     // =========================================================================
     // Queue manipulation
     // =========================================================================
@@ -206,7 +232,9 @@ impl PlaybackQueue {
     pub fn add(&mut self, track: Track) {
         let was_empty = self.tracks.is_empty();
         let new_index = self.tracks.len();
+        let entry_id = self.allocate_entry_id();
         self.tracks.push(track);
+        self.entry_ids.push(entry_id);
         if self.shuffle {
             // Preserve the existing shuffled play order and append the new track to the end.
             self.shuffle_indices.push(new_index);
@@ -262,6 +290,7 @@ impl PlaybackQueue {
         }
 
         let removed = self.tracks.remove(index);
+        self.entry_ids.remove(index);
 
         // Locate the removed track's position in the play order so the current
         // index can be adjusted consistently in both natural and shuffle mode.
@@ -304,6 +333,7 @@ impl PlaybackQueue {
     /// Clear the entire queue (completely empty it).
     pub fn clear(&mut self) {
         self.tracks.clear();
+        self.entry_ids.clear();
         self.shuffle_indices.clear();
         self.current_index = None;
     }
@@ -312,8 +342,11 @@ impl PlaybackQueue {
     pub fn clear_keeping_current(&mut self) {
         if let Some(curr) = self.current_index {
             let current_track = self.tracks[curr].clone();
+            let current_entry_id = self.entry_ids[curr];
             self.tracks.clear();
+            self.entry_ids.clear();
             self.tracks.push(current_track);
+            self.entry_ids.push(current_entry_id);
             self.current_index = Some(0);
             self.rebuild_shuffle_indices();
         } else {
@@ -340,6 +373,7 @@ impl PlaybackQueue {
             }
             Some(curr) if curr + 1 < self.tracks.len() => {
                 self.tracks.drain((curr + 1)..);
+                self.entry_ids.drain((curr + 1)..);
                 self.rebuild_shuffle_indices();
             }
             _ => {
@@ -363,6 +397,7 @@ impl PlaybackQueue {
             }
             Some(curr) if curr > 0 => {
                 self.tracks.drain(0..curr);
+                self.entry_ids.drain(0..curr);
                 self.rebuild_shuffle_indices();
                 self.current_index = Some(0);
             }
@@ -398,6 +433,8 @@ impl PlaybackQueue {
             // In normal mode, we change the actual tracks array
             let track = self.tracks.remove(from);
             self.tracks.insert(to, track);
+            let entry_id = self.entry_ids.remove(from);
+            self.entry_ids.insert(to, entry_id);
             self.rebuild_shuffle_indices();
         }
 
@@ -416,6 +453,9 @@ impl PlaybackQueue {
     /// Replace the entire queue with new tracks and reset to the beginning.
     pub fn replace(&mut self, tracks: Vec<Track>) {
         self.tracks = tracks;
+        let count = self.tracks.len();
+        let entry_ids = self.fresh_entry_ids(count);
+        self.entry_ids = entry_ids;
         self.current_index = if self.tracks.is_empty() {
             None
         } else {
@@ -656,23 +696,81 @@ impl PlaybackQueue {
         if self.tracks.is_empty() || tracks.is_empty() {
             return false;
         }
-
-        let mut updates_by_id = HashMap::with_capacity(tracks.len());
-        for track in tracks {
-            // The first update for an ID wins, as with a linear search.
-            updates_by_id.entry(track.id.as_str()).or_insert(track);
-        }
-
+        let updates_by_id = track_updates_by_id(tracks);
         let mut changed = false;
         let mut preload_identity_changed = false;
         // Metadata refreshes update visible fields without treating them as a
         // queue-order edit. Only a new file identity invalidates a preload.
         for current in &mut self.data.tracks {
-            if let Some(&updated) = updates_by_id.get(current.id.as_str())
-                && !same_track_metadata(current, updated)
+            let original = current.clone();
+            if refresh_track_from_updates(current, &updates_by_id) {
+                preload_identity_changed |= !same_preload_identity(&original, current);
+                changed = true;
+            }
+        }
+        if changed {
+            self.state_revision = self.state_revision.wrapping_add(1);
+        }
+        if preload_identity_changed {
+            self.order_revision.invalidate();
+        }
+        changed
+    }
+
+    pub(crate) fn replace_track_references_with_snapshot(
+        &mut self,
+        replacements: &HashMap<String, Track>,
+    ) -> (bool, QueueTrackReferenceSnapshot) {
+        if self.data.tracks.is_empty() || replacements.is_empty() {
+            return (false, QueueTrackReferenceSnapshot::default());
+        }
+        let mut changes = Vec::new();
+        let mut preload_identity_changed = false;
+        for (current, &entry_id) in self.data.tracks.iter_mut().zip(&self.data.entry_ids) {
+            let Some(replacement) = replacements.get(&current.id).cloned() else {
+                continue;
+            };
+            let original = current.clone();
+            if replace_track_from_map(current, replacements) {
+                preload_identity_changed |= !same_preload_identity(&original, &replacement);
+                changes.push(QueueTrackReferenceChange {
+                    entry_id,
+                    original,
+                    replacement,
+                });
+            }
+        }
+        let changed = !changes.is_empty();
+        if changed {
+            self.state_revision = self.state_revision.wrapping_add(1);
+        }
+        if preload_identity_changed {
+            self.order_revision.invalidate();
+        }
+        (changed, QueueTrackReferenceSnapshot(changes))
+    }
+
+    pub(crate) fn restore_track_references(
+        &mut self,
+        snapshot: &QueueTrackReferenceSnapshot,
+    ) -> bool {
+        let mut changed = false;
+        let mut preload_identity_changed = false;
+        for change in &snapshot.0 {
+            let Some(index) = self
+                .data
+                .entry_ids
+                .iter()
+                .position(|&entry_id| entry_id == change.entry_id)
+            else {
+                continue;
+            };
+            if let Some(current) = self.data.tracks.get_mut(index)
+                && current.id == change.replacement.id
+                && same_track_metadata(current, &change.replacement)
             {
-                preload_identity_changed |= !same_preload_identity(current, updated);
-                *current = updated.clone();
+                preload_identity_changed |= !same_preload_identity(current, &change.original);
+                *current = change.original.clone();
                 changed = true;
             }
         }
@@ -726,15 +824,18 @@ impl PlaybackQueue {
     /// Insert a track at the given play-order position and return the inserted index.
     /// When shuffle is on, we append to the natural track list and update the play order.
     fn insert_at_play_order(&mut self, order_index: usize, track: Track) -> usize {
+        let entry_id = self.allocate_entry_id();
         if self.shuffle {
             let actual_idx = self.tracks.len();
             let insert_at = order_index.min(self.shuffle_indices.len());
             self.tracks.push(track);
+            self.entry_ids.push(entry_id);
             self.shuffle_indices.insert(insert_at, actual_idx);
             insert_at
         } else {
             let insert_at = order_index.min(self.tracks.len());
             self.tracks.insert(insert_at, track);
+            self.entry_ids.insert(insert_at, entry_id);
             self.rebuild_shuffle_indices();
             insert_at
         }
@@ -744,15 +845,20 @@ impl PlaybackQueue {
     /// natural order of the survivors and their relative shuffled play order.
     /// Only meaningful while shuffle mode is active.
     fn retain_shuffle_tracks(&mut self, keep: &HashSet<usize>) {
-        let mut remapped = vec![usize::MAX; self.tracks.len()];
-        let mut kept = Vec::with_capacity(keep.len());
-        for (old_idx, track) in self.tracks.drain(..).enumerate() {
+        let old_tracks = std::mem::take(&mut self.tracks);
+        let old_entry_ids = std::mem::take(&mut self.entry_ids);
+        let mut remapped = vec![usize::MAX; old_tracks.len()];
+        let mut kept_tracks = Vec::with_capacity(keep.len());
+        let mut kept_entry_ids = Vec::with_capacity(keep.len());
+        for (old_idx, (track, entry_id)) in old_tracks.into_iter().zip(old_entry_ids).enumerate() {
             if keep.contains(&old_idx) {
-                remapped[old_idx] = kept.len();
-                kept.push(track);
+                remapped[old_idx] = kept_tracks.len();
+                kept_tracks.push(track);
+                kept_entry_ids.push(entry_id);
             }
         }
-        self.tracks = kept;
+        self.tracks = kept_tracks;
+        self.entry_ids = kept_entry_ids;
         self.shuffle_indices.retain_mut(|actual| {
             let new_idx = remapped[*actual];
             if new_idx == usize::MAX {
@@ -804,6 +910,15 @@ impl PlaybackQueue {
     }
 }
 
+struct QueueTrackReferenceChange {
+    entry_id: u64,
+    original: Track,
+    replacement: Track,
+}
+
+#[derive(Default)]
+pub(crate) struct QueueTrackReferenceSnapshot(Vec<QueueTrackReferenceChange>);
+
 fn shuffle_indices(indices: &mut [usize]) {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -835,25 +950,6 @@ fn same_preload_identity(left: &Track, right: &Track) -> bool {
         && left.file_path == right.file_path
         && left.file_size == right.file_size
         && left.file_modified_unix == right.file_modified_unix
-}
-
-fn same_track_metadata(left: &Track, right: &Track) -> bool {
-    left.title == right.title
-        && left.artist == right.artist
-        && left.album == right.album
-        && left.album_artist == right.album_artist
-        && left.genre == right.genre
-        && left.year == right.year
-        && left.track_number == right.track_number
-        && left.disc_number == right.disc_number
-        && left.duration_secs == right.duration_secs
-        && left.file_path == right.file_path
-        && left.file_size == right.file_size
-        && left.replaygain_track_gain == right.replaygain_track_gain
-        && left.replaygain_track_peak == right.replaygain_track_peak
-        && left.normalization_source == right.normalization_source
-        && left.file_modified_unix == right.file_modified_unix
-        && left.date_added == right.date_added
 }
 
 // Implement Default so callers can use PlaybackQueue::default()
