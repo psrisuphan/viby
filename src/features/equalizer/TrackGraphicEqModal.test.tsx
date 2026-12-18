@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track, TrackEqOverride } from "../../shared/types";
 
@@ -109,9 +115,7 @@ describe("TrackGraphicEqModal preview semantics", () => {
       screen.getByRole("checkbox", { name: "Override global EQ" }),
     );
 
-    await waitFor(() =>
-      expect(mocks.clear).toHaveBeenCalledWith(track.id),
-    );
+    await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(track.id));
   });
 
   it("closes the modal and opens global EQ settings without restoring preview work", async () => {

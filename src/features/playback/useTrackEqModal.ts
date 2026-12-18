@@ -11,8 +11,9 @@ export function isCurrentTrack(trackId: string): boolean {
 export function useTrackEqModal(currentTrackId: string | undefined) {
   const [isOpen, setIsOpen] = useState(false);
   const [loadedTrackId, setLoadedTrackId] = useState<string | null>(null);
-  const [trackOverride, setTrackOverride] =
-    useState<TrackEqOverride | null>(null);
+  const [trackOverride, setTrackOverride] = useState<TrackEqOverride | null>(
+    null,
+  );
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
 
   useEffect(() => {
@@ -56,8 +57,7 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
       loadedTrackId === currentTrackId &&
       anchorRect !== null,
     open,
-    onSaved: (saved: TrackEqOverride) =>
-      guard(() => setTrackOverride(saved)),
+    onSaved: (saved: TrackEqOverride) => guard(() => setTrackOverride(saved)),
     onDeleted: () => guard(() => setTrackOverride(null)),
     onClose: () => guard(() => setIsOpen(false)),
   };

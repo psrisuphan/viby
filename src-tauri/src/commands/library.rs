@@ -30,7 +30,7 @@ use crate::library::metadata;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::library::scanner;
 use crate::models::{
-    Album, ArtworkCacheInvalidated, Artist, NormalizationAnalysisStatus, NormalizationProgress,
+    Album, Artist, ArtworkCacheInvalidated, NormalizationAnalysisStatus, NormalizationProgress,
     ScanComplete, ScanIssue, ScanPayload, ScanProgress, ScanRootOutcome, ScanRootStatus,
     ScanStatus, SearchResults, TopArtist, Track,
 };

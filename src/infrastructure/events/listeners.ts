@@ -1,7 +1,7 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
-  events,
   type ArtworkCacheInvalidated,
+  events,
   type PlaybackProgressPayload,
   type PlaybackState,
   type QueuePayload,

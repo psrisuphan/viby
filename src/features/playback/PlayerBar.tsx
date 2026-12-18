@@ -508,19 +508,17 @@ export default function PlayerBar({
           </button>
         </div>
       </div>
-      {trackEqModal.isReady &&
-        currentTrack &&
-        trackEqModal.anchorRect && (
-          <TrackGraphicEqModal
-            key={currentTrack.id}
-            track={currentTrack}
-            trackOverride={trackEqModal.trackOverride}
-            anchorRect={trackEqModal.anchorRect}
-            onSaved={trackEqModal.onSaved}
-            onDeleted={trackEqModal.onDeleted}
-            onClose={trackEqModal.onClose}
-          />
-        )}
+      {trackEqModal.isReady && currentTrack && trackEqModal.anchorRect && (
+        <TrackGraphicEqModal
+          key={currentTrack.id}
+          track={currentTrack}
+          trackOverride={trackEqModal.trackOverride}
+          anchorRect={trackEqModal.anchorRect}
+          onSaved={trackEqModal.onSaved}
+          onDeleted={trackEqModal.onDeleted}
+          onClose={trackEqModal.onClose}
+        />
+      )}
     </div>
   );
 }

@@ -740,7 +740,11 @@ impl AudioPlayer {
         let Some(active_eq) = state.active_track_eq.as_deref() else {
             return Ok(false);
         };
-        if state.current_track.as_ref().is_none_or(|track| track.id != track_id) {
+        if state
+            .current_track
+            .as_ref()
+            .is_none_or(|track| track.id != track_id)
+        {
             return Ok(false);
         }
         active_eq.set_track_override(profile);

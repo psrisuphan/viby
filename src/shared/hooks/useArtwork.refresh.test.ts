@@ -9,12 +9,14 @@ const { invoke, eventListeners } = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (name: string, callback: (event: { payload: unknown }) => void) => {
-    const callbacks = eventListeners.get(name) ?? new Set();
-    callbacks.add(callback);
-    eventListeners.set(name, callbacks);
-    return () => callbacks.delete(callback);
-  }),
+  listen: vi.fn(
+    async (name: string, callback: (event: { payload: unknown }) => void) => {
+      const callbacks = eventListeners.get(name) ?? new Set();
+      callbacks.add(callback);
+      eventListeners.set(name, callbacks);
+      return () => callbacks.delete(callback);
+    },
+  ),
   once: vi.fn(),
   emit: vi.fn(),
 }));
