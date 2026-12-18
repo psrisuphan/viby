@@ -1,4 +1,5 @@
 use super::{AudioCommand, LoadTrackRequest, normalized_seek_position};
+use crate::audio::player::LoadId;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 #[derive(Debug)]
@@ -10,7 +11,7 @@ pub(super) struct LoadIntent {
 
 #[derive(Debug)]
 pub(super) enum LoadInterrupted {
-    Stop(u64),
+    Stop(LoadId),
     Shutdown(Sender<()>),
     Disconnected,
 }
@@ -63,13 +64,13 @@ pub(super) fn drain_load_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::player::test_track;
+    use crate::audio::player::{LoadId, test_track};
     use std::sync::mpsc;
 
     fn load(id: &str) -> LoadTrackRequest {
         let track = test_track(id, 90.0);
         LoadTrackRequest {
-            load_id: 0,
+            load_id: LoadId::INITIAL,
             ticket: crate::playback::transition::PlaybackTransitionTicket::INITIAL,
             path: track.file_path.clone(),
             track: Box::new(track),
@@ -85,7 +86,7 @@ mod tests {
         for command in [
             AudioCommand::Pause,
             AudioCommand::Seek {
-                load_id: 0,
+                load_id: LoadId::INITIAL,
                 position_secs: 7.0,
             },
             AudioCommand::SetVolume(0.3),
@@ -110,9 +111,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut request = load("same");
         let mut replacement = load("same");
-        replacement.load_id = 1;
+        replacement.load_id = LoadId::new(1);
         tx.send(AudioCommand::LoadTrack(replacement)).unwrap();
-        for (load_id, position_secs) in [(1, f64::MAX), (0, 2.0), (1, f64::NAN)] {
+        for (load_id, position_secs) in [
+            (LoadId::new(1), f64::MAX),
+            (LoadId::INITIAL, 2.0),
+            (LoadId::new(1), f64::NAN),
+        ] {
             tx.send(AudioCommand::Seek {
                 load_id,
                 position_secs,
@@ -126,11 +131,11 @@ mod tests {
     #[test]
     fn stop_leaves_the_next_load_for_the_worker() {
         let (tx, rx) = mpsc::channel();
-        tx.send(AudioCommand::Stop(1)).unwrap();
+        tx.send(AudioCommand::Stop(LoadId::new(1))).unwrap();
         tx.send(AudioCommand::LoadTrack(load("next"))).unwrap();
         assert!(matches!(
             drain_load_commands(&rx, &mut load("first"), |_| unreachable!()),
-            Err(LoadInterrupted::Stop(1))
+            Err(LoadInterrupted::Stop(id)) if id == LoadId::new(1)
         ));
         assert!(
             matches!(rx.try_recv(), Ok(AudioCommand::LoadTrack(next)) if next.track.id == "next")

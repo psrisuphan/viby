@@ -4,66 +4,159 @@ use crate::error::AppError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlaybackTransitionTicket {
-    order: u64,
+    request: u64,
     transport: u64,
 }
 
 impl PlaybackTransitionTicket {
+    #[cfg(test)]
     pub(crate) const INITIAL: Self = Self {
-        order: 0,
+        request: 0,
         transport: 0,
     };
 }
 
 static PLAYBACK_TRANSITION_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) struct PlaybackTransitionTickets(Mutex<PlaybackTransitionTicket>);
+#[derive(Clone, Copy, Debug)]
+struct PlaybackTransitionState {
+    latest_request: u64,
+    latest_transport: u64,
+    live_source_transport: Option<u64>,
+    pending_play: Option<PlaybackTransitionTicket>,
+    pending_stop: Option<PlaybackTransitionTicket>,
+}
+
+impl Default for PlaybackTransitionState {
+    fn default() -> Self {
+        Self {
+            latest_request: 0,
+            latest_transport: 0,
+            live_source_transport: Some(0),
+            pending_play: None,
+            pending_stop: None,
+        }
+    }
+}
+
+pub(crate) struct PlaybackTransitionTickets(Mutex<PlaybackTransitionState>);
 
 impl Default for PlaybackTransitionTickets {
     fn default() -> Self {
-        Self(Mutex::new(PlaybackTransitionTicket::INITIAL))
+        Self(Mutex::new(PlaybackTransitionState::default()))
     }
 }
 
 impl PlaybackTransitionTickets {
-    pub(crate) fn issue(&self) -> PlaybackTransitionTicket {
-        let mut latest = self
-            .0
+    fn state(&self) -> MutexGuard<'_, PlaybackTransitionState> {
+        self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        latest.order = latest.order.wrapping_add(1);
-        latest.transport = latest.order;
-        *latest
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    // Clear commands still cancel pending explicit work, but do not take
-    // ownership away from an already loaded source.
+    /// Compatibility alias for an explicit play transition request.
+    #[allow(dead_code)]
+    pub(crate) fn issue(&self) -> PlaybackTransitionTicket {
+        self.issue_play()
+    }
+
+    /// Admit an explicit play request. It cancels older work immediately but
+    /// only takes source ownership if the request successfully commits a load.
+    pub(crate) fn issue_play(&self) -> PlaybackTransitionTicket {
+        let mut state = self.state();
+        state.latest_request = state.latest_request.wrapping_add(1);
+        state.latest_transport = state.latest_transport.wrapping_add(1);
+        let ticket = PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: state.latest_transport,
+        };
+        state.pending_play = Some(ticket);
+        state.pending_stop = None;
+        ticket
+    }
+
+    /// Admit a Stop request. Unlike a play request, Stop revokes ownership of
+    /// a live source while pending and cannot be cancelled by a queue edit.
+    pub(crate) fn issue_stop(&self) -> PlaybackTransitionTicket {
+        let mut state = self.state();
+        state.latest_request = state.latest_request.wrapping_add(1);
+        state.latest_transport = state.latest_transport.wrapping_add(1);
+        let ticket = PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: state.latest_transport,
+        };
+        state.pending_play = None;
+        state.pending_stop = Some(ticket);
+        ticket
+    }
+
+    /// Queue-only edits cancel pending explicit work but do not revoke Stop or
+    /// steal source ownership from the still-playing source.
     pub(crate) fn issue_queue_edit(&self) -> PlaybackTransitionTicket {
-        let mut latest = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        latest.order = latest.order.wrapping_add(1);
-        *latest
+        let mut state = self.state();
+        state.latest_request = state.latest_request.wrapping_add(1);
+        state.pending_play = None;
+        PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: state.live_source_transport.unwrap_or(0),
+        }
     }
 
     pub(crate) fn is_current(&self, ticket: PlaybackTransitionTicket) -> bool {
-        self.current() == ticket
+        ticket.request == self.state().latest_request
     }
 
+    #[allow(dead_code)]
     pub(crate) fn current(&self) -> PlaybackTransitionTicket {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let state = self.state();
+        PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: state.live_source_transport.unwrap_or(0),
+        }
+    }
+
+    /// Bind the source's ownership to an applied load or Stop transition.
+    pub(crate) fn commit_source(&self, ticket: PlaybackTransitionTicket) {
+        let mut state = self.state();
+        if state.pending_play == Some(ticket) {
+            state.pending_play = None;
+        }
+        state.live_source_transport = Some(ticket.transport);
+    }
+
+    /// A play request that failed or was cancelled must leave the still-playing
+    /// source in ownership so gapless/EOF advancement keeps working.
+    pub(crate) fn abandon_play(&self, ticket: PlaybackTransitionTicket) {
+        let mut state = self.state();
+        if state.pending_play == Some(ticket) {
+            state.pending_play = None;
+        }
+    }
+
+    /// Mark the current source as stopped after its final track ends.
+    pub(crate) fn source_stopped(&self, ticket: PlaybackTransitionTicket) {
+        let mut state = self.state();
+        if state.pending_play == Some(ticket) {
+            state.pending_play = None;
+        }
+        if state.pending_stop == Some(ticket) {
+            state.pending_stop = None;
+        }
+        state.live_source_transport = None;
     }
 
     pub(crate) fn for_source(
         &self,
         owner: PlaybackTransitionTicket,
     ) -> Option<PlaybackTransitionTicket> {
-        let latest = self.current();
-        (owner.transport == latest.transport).then_some(latest)
+        let state = self.state();
+        if state.pending_play.is_some() || state.pending_stop.is_some() {
+            return None;
+        }
+        (state.live_source_transport == Some(owner.transport)).then_some(PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: owner.transport,
+        })
     }
 
     pub(crate) fn apply_if_current<T>(
@@ -77,15 +170,31 @@ impl PlaybackTransitionTickets {
 
         Ok(Some(action()?))
     }
+
+    fn take_stop_if_current(&self, ticket: PlaybackTransitionTicket) -> bool {
+        let mut state = self.state();
+        if state.pending_stop != Some(ticket) {
+            return false;
+        }
+        state.pending_stop = None;
+        state.live_source_transport = None;
+        true
+    }
 }
 
 pub(crate) static PLAYBACK_TRANSITION_TICKETS: PlaybackTransitionTickets =
-    PlaybackTransitionTickets(Mutex::new(PlaybackTransitionTicket::INITIAL));
+    PlaybackTransitionTickets(Mutex::new(PlaybackTransitionState {
+        latest_request: 0,
+        latest_transport: 0,
+        live_source_transport: Some(0),
+        pending_play: None,
+        pending_stop: None,
+    }));
 
 /// Assign a request-order ticket before an intentional playback transition is
 /// handed to another thread or worker.
 pub(crate) fn request_playback_transition() -> PlaybackTransitionTicket {
-    PLAYBACK_TRANSITION_TICKETS.issue()
+    PLAYBACK_TRANSITION_TICKETS.issue_play()
 }
 
 // This serializes authoritative track and queue mutations with sibling
@@ -103,7 +212,11 @@ pub(crate) fn run_latest_transition_with_tickets<T>(
     action: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<Option<T>, AppError> {
     let _transition = lock_playback_transition()?;
-    tickets.apply_if_current(ticket, action)
+    let result = tickets.apply_if_current(ticket, action);
+    // Synchronous callers either committed the source while holding the lock or
+    // returned without taking ownership; in the latter case restore the live source.
+    tickets.abandon_play(ticket);
+    result
 }
 
 pub(crate) fn run_latest_transition<T>(
@@ -119,8 +232,16 @@ pub(crate) fn run_stop_transition(
     ticket: PlaybackTransitionTicket,
     stop: impl FnOnce(),
 ) -> Result<(), AppError> {
+    run_stop_transition_with_tickets(&PLAYBACK_TRANSITION_TICKETS, ticket, stop)
+}
+
+pub(crate) fn run_stop_transition_with_tickets(
+    tickets: &PlaybackTransitionTickets,
+    ticket: PlaybackTransitionTicket,
+    stop: impl FnOnce(),
+) -> Result<(), AppError> {
     let _transition = lock_playback_transition()?;
-    apply_stop_if_owned(&PLAYBACK_TRANSITION_TICKETS, ticket, stop);
+    apply_stop_if_owned(tickets, ticket, stop);
     Ok(())
 }
 
@@ -129,34 +250,16 @@ fn apply_stop_if_owned(
     ticket: PlaybackTransitionTicket,
     stop: impl FnOnce(),
 ) {
-    if tickets.for_source(ticket).is_some() {
+    if tickets.take_stop_if_current(ticket) {
         stop();
     }
-}
-
-#[cfg(test)]
-#[test]
-fn queue_clear_cannot_cancel_stop_but_new_transport_can() {
-    let tickets = PlaybackTransitionTickets::default();
-    let playing = tickets.issue();
-    let stop = tickets.issue();
-    tickets.issue_queue_edit();
-    assert!(tickets.for_source(playing).is_none());
-    let mut stopped = false;
-    apply_stop_if_owned(&tickets, stop, || stopped = true);
-    assert!(stopped);
-
-    tickets.issue();
-    apply_stop_if_owned(&tickets, stop, || {
-        panic!("Stop must not cancel newer transport")
-    });
 }
 
 pub(crate) fn playback_ipc_ingress_ticket(
     tickets: &PlaybackTransitionTickets,
     command: &str,
 ) -> Option<PlaybackTransitionTicket> {
-    matches!(command, "play_track" | "play_tracks").then(|| tickets.issue())
+    matches!(command, "play_track" | "play_tracks").then(|| tickets.issue_play())
 }
 
 pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
@@ -166,9 +269,61 @@ pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
     apply: impl FnOnce(Prepared) -> Result<T, AppError>,
 ) -> Result<Option<T>, AppError> {
     if !tickets.is_current(ticket) {
+        tickets.abandon_play(ticket);
         return Ok(None);
     }
 
-    let prepared = prepare()?;
+    let prepared = match prepare() {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            tickets.abandon_play(ticket);
+            return Err(error);
+        }
+    };
     run_latest_transition_with_tickets(tickets, ticket, || apply(prepared))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_clear_cannot_cancel_stop_but_new_transport_can() {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        let stop = tickets.issue_stop();
+        tickets.issue_queue_edit();
+        assert!(tickets.for_source(playing).is_none());
+        let mut stopped = false;
+        apply_stop_if_owned(&tickets, stop, || stopped = true);
+        assert!(stopped);
+
+        let newer_play = tickets.issue_play();
+        let stale_stop = tickets.issue_stop();
+        assert!(tickets.is_current(stale_stop));
+        tickets.issue_play();
+        apply_stop_if_owned(&tickets, stale_stop, || {
+            panic!("Stop must not cancel newer transport")
+        });
+        assert!(!tickets.is_current(newer_play));
+    }
+
+    #[test]
+    fn failed_or_cancelled_play_restores_live_source_ownership() {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        assert!(tickets.for_source(playing).is_some());
+
+        let failed = tickets.issue_play();
+        assert!(tickets.for_source(playing).is_none());
+        tickets.abandon_play(failed);
+        assert!(tickets.for_source(playing).is_some());
+
+        let cancelled = tickets.issue_play();
+        tickets.issue_queue_edit();
+        assert!(!tickets.is_current(cancelled));
+        assert!(tickets.for_source(playing).is_some());
+    }
 }

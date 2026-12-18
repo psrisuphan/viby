@@ -44,8 +44,24 @@ use crate::models::{
     AudioPathStatus, PlaybackProgressPayload, PlaybackState, RepeatMode, Track, TrackEqOverride,
 };
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use crate::playback::queue::QueueState;
+use crate::playback::queue::{PlaybackQueue, PreloadToken, QueueState};
 use crate::playback::transition::PlaybackTransitionTicket;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LoadId(u64);
+
+impl LoadId {
+    pub(crate) const INITIAL: Self = Self(0);
+
+    #[cfg(test)]
+    pub(crate) const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
 
 pub(crate) fn playback_debug_enabled() -> bool {
     std::env::var("VIBY_PLAYBACK_DEBUG")
@@ -93,8 +109,8 @@ pub(crate) fn record_play(app: &AppHandle, track_id: &str) {
 }
 
 /// Clear the shared playback state when the requested track cannot be loaded.
-pub(crate) fn clear_playback_if_owned(state: &mut AudioPlayerInner, load_id: u64) -> bool {
-    if state.load_id != load_id {
+pub(crate) fn clear_playback_if_owned(state: &mut AudioPlayerInner, load_id: LoadId) -> bool {
+    if !state.is_load(load_id) {
         return false;
     }
     advance_progress_generation(state);
@@ -106,8 +122,7 @@ fn clear_playback(state: &mut AudioPlayerInner) {
     state.is_playing = false;
     state.current_track = None;
     state.current_path = None;
-    state.queued_track = None;
-    state.queued_path = None;
+    state.clear_queued();
     state.position_secs = 0.0;
     state.duration_secs = 0.0;
     state.sample_rate = 48_000;
@@ -116,9 +131,6 @@ fn clear_playback(state: &mut AudioPlayerInner) {
     state.seek_position_offset = 0.0;
     state.seek_guard_until = None;
     state.sink_baseline_secs = 0.0;
-    state.queued_sample_rate = None;
-    state.queued_channels = None;
-    state.queued_bits_per_sample = None;
     state.output_sample_rate = None;
     state.output_channels = None;
     state.output_sample_format = None;
@@ -130,7 +142,7 @@ fn clear_playback(state: &mut AudioPlayerInner) {
 
 /// Commands that can be sent to the audio thread.
 pub(crate) struct LoadTrackRequest {
-    pub(crate) load_id: u64,
+    pub(crate) load_id: LoadId,
     pub(crate) ticket: PlaybackTransitionTicket,
     pub(crate) path: String,
     pub(crate) track: Box<Track>,
@@ -142,9 +154,9 @@ pub(crate) enum AudioCommand {
     LoadTrack(LoadTrackRequest),
     Pause,
     Resume,
-    Stop(u64),
+    Stop(LoadId),
     Seek {
-        load_id: u64,
+        load_id: LoadId,
         position_secs: f64,
     },
     SetVolume(f32),
@@ -164,7 +176,7 @@ pub(crate) enum AudioCommand {
 #[derive(Debug)]
 pub(crate) struct AudioPlayerInner {
     // Transport ownership is independent of progress publication and seeks.
-    pub(crate) load_id: u64,
+    pub(crate) load_id: LoadId,
     /// Whether we're currently playing
     pub(crate) is_playing: bool,
     /// The currently loaded track (if any)
@@ -219,6 +231,53 @@ pub(crate) struct AudioPlayerInner {
     /// After a fast seek (try_seek), get_pos() may briefly return 0 before rodio
     /// updates its internal counter. We ignore get_pos() until this instant passes.
     pub(crate) seek_guard_until: Option<Instant>,
+}
+
+impl AudioPlayerInner {
+    pub(crate) fn is_load(&self, load_id: LoadId) -> bool {
+        self.load_id == load_id
+    }
+
+    pub(crate) fn is_owned_by(&self, owner: Option<LoadId>) -> bool {
+        owner == Some(self.load_id)
+    }
+
+    pub(crate) fn clear_queued(&mut self) {
+        self.queued_track = None;
+        self.queued_path = None;
+        self.queued_sample_rate = None;
+        self.queued_channels = None;
+        self.queued_bits_per_sample = None;
+    }
+
+    /// Commit the decoded occurrence and matching queue cursor together.
+    pub(crate) fn commit_gapless_handoff(
+        &mut self,
+        queue: &mut PlaybackQueue,
+        token: PreloadToken,
+        sink_pos: f64,
+    ) -> Option<String> {
+        let next = queue.commit_preloaded_next(token)?.clone();
+        advance_progress_generation(self);
+        self.load_id = self.load_id.next();
+        let queued_path = self.queued_path.take();
+        let queued_sample_rate = self.queued_sample_rate.take();
+        let queued_channels = self.queued_channels.take();
+        let queued_bits_per_sample = self.queued_bits_per_sample.take();
+        self.clear_queued();
+        self.current_path = queued_path;
+        self.duration_secs = next.duration_secs;
+        let track_id = next.id.clone();
+        self.current_track = Some(next);
+        self.sample_rate = queued_sample_rate.unwrap_or(48_000);
+        self.channels = queued_channels.unwrap_or(2);
+        self.bits_per_sample = queued_bits_per_sample;
+        self.sink_baseline_secs = sink_pos;
+        self.position_secs = 0.0;
+        self.seek_position_offset = 0.0;
+        self.seek_guard_until = None;
+        Some(track_id)
+    }
 }
 
 pub(crate) fn advance_progress_sequence(state: &mut AudioPlayerInner) {
@@ -616,7 +675,7 @@ impl AudioPlayer {
         self.track_eq_override_active
             .store(track_eq_override.is_some(), Ordering::SeqCst);
         let request = LoadTrackRequest {
-            load_id: state.load_id.wrapping_add(1),
+            load_id: state.load_id.next(),
             ticket,
             path: path.to_string(),
             track: Box::new(track),
@@ -642,7 +701,7 @@ impl AudioPlayer {
 
     pub fn stop(&self) {
         if let Ok(mut state) = self.inner.lock() {
-            let load_id = state.load_id.wrapping_add(1);
+            let load_id = state.load_id.next();
             match self.try_send(AudioCommand::Stop(load_id)) {
                 Ok(()) => state.load_id = load_id,
                 Err(error) => eprintln!("[AudioPlayer] {error}"),
@@ -957,7 +1016,7 @@ pub(crate) fn apply_volume_transition(
 
 pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPlayerInner {
     AudioPlayerInner {
-        load_id: 0,
+        load_id: LoadId::INITIAL,
         is_playing: false,
         current_track: None,
         current_path: None,
@@ -1066,7 +1125,7 @@ mod tests {
 
     use super::playback_progress_due;
     use super::{
-        AudioCommand, AudioPlayer, AudioPlayerInner, PAUSED_AUDIO_RELEASE_DELAY,
+        AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, PAUSED_AUDIO_RELEASE_DELAY,
         apply_volume_command, apply_volume_transition, audio_command_timeout,
         audio_output_should_release, clear_playback_if_owned, media_progress_due,
         refresh_track_metadata_in_state, toggle_mute_state,
@@ -1187,7 +1246,7 @@ mod tests {
     #[test]
     fn failed_load_resets_player_state_to_stopped() {
         let mut state = AudioPlayerInner {
-            load_id: 0,
+            load_id: LoadId::INITIAL,
             is_playing: true,
             current_track: None,
             current_path: Some("/music/broken.flac".into()),
@@ -1215,10 +1274,10 @@ mod tests {
             seek_guard_until: Some(Instant::now()),
         };
 
-        assert!(!clear_playback_if_owned(&mut state, 1));
+        assert!(!clear_playback_if_owned(&mut state, LoadId::new(1)));
         assert_eq!(state.current_path.as_deref(), Some("/music/broken.flac"));
         assert!(state.is_playing);
-        assert!(clear_playback_if_owned(&mut state, 0));
+        assert!(clear_playback_if_owned(&mut state, LoadId::INITIAL));
 
         assert!(!state.is_playing);
         assert!(state.current_track.is_none());
@@ -1245,7 +1304,7 @@ mod tests {
     #[test]
     fn volume_state_preserves_previous_level_and_restores_after_mute() {
         let mut state = AudioPlayerInner {
-            load_id: 0,
+            load_id: LoadId::INITIAL,
             is_playing: false,
             current_track: None,
             current_path: None,
@@ -1357,7 +1416,7 @@ mod tests {
     #[test]
     fn metadata_refresh_updates_current_and_preloaded_tracks_without_resetting_progress() {
         let mut state = AudioPlayerInner {
-            load_id: 0,
+            load_id: LoadId::INITIAL,
             is_playing: true,
             current_track: Some(make_track("current", "Old current")),
             current_path: Some("/music/current.mp3".into()),
