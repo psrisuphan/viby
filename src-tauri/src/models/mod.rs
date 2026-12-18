@@ -440,6 +440,11 @@ pub struct QueuePositionChanged(pub QueuePositionPayload);
 #[tauri_specta(event_name = "frontend-visibility-changed")]
 pub struct FrontendVisibilityChanged(pub bool);
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "artwork-cache-invalidated")]
+pub struct ArtworkCacheInvalidated(pub u64);
+
 // -----------------------------------------------------------------------------
 // TopArtist — an artist ranked by play count from play history
 // -----------------------------------------------------------------------------

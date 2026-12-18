@@ -105,9 +105,9 @@ export const commands = {
       data: string;
       mime_type: string;
     } | null>("get_track_artwork", { trackId, size }),
-  clearArtworkCache: () => __TAURI_INVOKE<null>("clear_artwork_cache"),
+  clearArtworkCache: () => __TAURI_INVOKE<number>("clear_artwork_cache"),
   getArtworkCacheRevision: () =>
-    __TAURI_INVOKE<string>("get_artwork_cache_revision"),
+    __TAURI_INVOKE<number>("get_artwork_cache_revision"),
   getRecentlyPlayed: () => __TAURI_INVOKE<Track[]>("get_recently_played"),
   getTopArtistsPlayed: () =>
     __TAURI_INVOKE<TopArtist[]>("get_top_artists_played"),
@@ -414,6 +414,9 @@ export const commands = {
 
 /** Events */
 export const events = {
+  artworkCacheInvalidated: makeEvent<ArtworkCacheInvalidated>(
+    "artwork-cache-invalidated",
+  ),
   frontendVisibilityChanged: makeEvent<FrontendVisibilityChanged>(
     "frontend-visibility-changed",
   ),
@@ -470,6 +473,8 @@ export type Artist = {
   /**  Total track count across all albums */
   track_count: number;
 };
+
+export type ArtworkCacheInvalidated = number;
 
 /**  Artwork returned to the frontend: base64-encoded image data plus its MIME type. */
 export type ArtworkPayload = {

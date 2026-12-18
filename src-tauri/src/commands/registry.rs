@@ -114,6 +114,7 @@ pub fn ipc_builder() -> Builder<tauri::Wry> {
             models::QueueChanged,
             models::QueuePositionChanged,
             models::FrontendVisibilityChanged,
+            models::ArtworkCacheInvalidated,
             models::ScanProgress,
             models::ScanComplete,
             models::NormalizationProgress,

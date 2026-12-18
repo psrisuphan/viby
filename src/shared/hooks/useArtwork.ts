@@ -1,7 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
+  clearBackendArtworkCache,
   getArtworkCacheRevision,
   getTrackArtwork,
+  onArtworkCacheInvalidated,
 } from "../../infrastructure/ipc/tauri";
 import { getPlatform } from "../utils/platform";
 import { createTaskQueue } from "../utils/taskQueue";
@@ -81,24 +83,49 @@ artworkInvalidationChannel?.addEventListener("message", (event) => {
   if (event.data === "invalidate") invalidateLocalArtwork();
 });
 
-let backendRevision: string | undefined;
+let backendRevision: number | null = null;
 let revisionRequest = 0;
+function applyBackendRevision(latest: number) {
+  if (!Number.isFinite(latest)) return;
+  if (backendRevision !== null && latest < backendRevision) return;
+  if (backendRevision === latest) return;
+  backendRevision = latest;
+  invalidateLocalArtwork();
+}
+
 async function reconcileArtworkRevision() {
   if (!("__TAURI_INTERNALS__" in window)) return;
   const request = ++revisionRequest;
   try {
     const latest = await getArtworkCacheRevision();
     if (request !== revisionRequest) return;
-    if (backendRevision !== latest) {
-      invalidateLocalArtwork();
-    }
-    backendRevision = latest;
+    applyBackendRevision(latest);
   } catch (error) {
     console.error("Failed to reconcile artwork revision:", error);
   }
 }
 
+let eventListenerStarted = false;
+function ensureArtworkEventListener() {
+  if (
+    eventListenerStarted ||
+    typeof window === "undefined" ||
+    !("__TAURI_INTERNALS__" in window)
+  ) {
+    return;
+  }
+  eventListenerStarted = true;
+  void onArtworkCacheInvalidated((revision) => {
+    revisionRequest += 1;
+    applyBackendRevision(revision);
+  }).catch((error) => {
+    eventListenerStarted = false;
+    console.error("Failed to listen for artwork invalidation:", error);
+  });
+}
+
 if (typeof window !== "undefined") {
+  ensureArtworkEventListener();
   void reconcileArtworkRevision();
   window.addEventListener("focus", () => void reconcileArtworkRevision());
   document.addEventListener("visibilitychange", () => {
@@ -106,8 +133,18 @@ if (typeof window !== "undefined") {
   });
 }
 
-// Unlike memory eviction on hide, a rescan must refresh mounted images.
-export function invalidateArtwork() {
+// Unlike memory eviction, a rescan or explicit user clear must refresh mounted
+// images in every webview, including visible but unfocused mini/theater windows.
+export async function invalidateArtwork(): Promise<void> {
+  if ("__TAURI_INTERNALS__" in window) {
+    try {
+      const revision = await clearBackendArtworkCache();
+      applyBackendRevision(revision);
+      return;
+    } catch (error) {
+      console.error("Failed to invalidate backend artwork cache:", error);
+    }
+  }
   invalidateLocalArtwork();
   artworkInvalidationChannel?.postMessage("invalidate");
 }
@@ -190,6 +227,7 @@ export function useArtwork(
   trackId: string | null,
   options: UseArtworkOptions = {},
 ) {
+  ensureArtworkEventListener();
   const version = useSyncExternalStore(subscribe, currentRevision);
   const size = options.size ?? 384;
   const cacheKey = trackId

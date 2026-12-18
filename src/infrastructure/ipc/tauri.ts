@@ -585,11 +585,11 @@ export async function clearPlayHistory(): Promise<void> {
   return discardResult(commands.clearPlayHistory());
 }
 
-export async function clearBackendArtworkCache(): Promise<void> {
-  return discardResult(commands.clearArtworkCache());
+export async function clearBackendArtworkCache(): Promise<number> {
+  return commands.clearArtworkCache();
 }
 
-export async function getArtworkCacheRevision(): Promise<string> {
+export async function getArtworkCacheRevision(): Promise<number> {
   return commands.getArtworkCacheRevision();
 }
 
@@ -617,6 +617,7 @@ export async function getTrackArtwork(
 }
 
 export {
+  onArtworkCacheInvalidated,
   onPlaybackProgressChange,
   onPlaybackStateChange,
   onQueueChanged,
