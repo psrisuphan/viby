@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
 if ! expected=$(node "$repo_root/scripts/rust-toolchain.mjs"); then
   echo "Expected one exact Rust channel in rust-toolchain.toml." >&2
   exit 1

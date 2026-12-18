@@ -43,6 +43,12 @@ assert.match(
   /^\d+\.\d+\.\d+$/,
   "Rust must use an exact compiler version",
 );
+for (const component of ["clippy", "rustfmt"]) {
+  assert.ok(
+    rustToolchain.components?.includes(component),
+    `rust-toolchain.toml must include the ${component} component`,
+  );
+}
 
 const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
 
