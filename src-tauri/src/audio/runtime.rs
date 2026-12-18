@@ -1264,23 +1264,33 @@ fn preload_eq(
     global_eq_params: &Arc<EqParams>,
     track_id: &str,
 ) -> Arc<EqParams> {
+    // The mirror stores Copy profiles pre-resolved on command/load threads, so
+    // preload only takes the short read lock and never touches SQLite or
+    // clones the variable-length override. A fresh EqParams Arc remains
+    // necessary because each queued source owns an independent mutable block.
     let profile = app_handle
         .try_state::<Database>()
-        .and_then(|db| db.cached_track_eq_override(track_id));
-    track_eq_for_source(global_eq_params, profile.as_ref())
+        .and_then(|db| db.cached_track_eq_profile(track_id));
+    track_eq_for_profile(global_eq_params, profile)
 }
 
 fn track_eq_for_source(
     global_eq_params: &Arc<EqParams>,
     track_eq_override: Option<&TrackEqOverride>,
 ) -> Arc<EqParams> {
+    let profile = track_eq_override.map(|override_| {
+        TrackEqProfile::from_slice(override_.enabled, override_.preamp_db, &override_.gains)
+    });
+    track_eq_for_profile(global_eq_params, profile)
+}
+
+fn track_eq_for_profile(
+    global_eq_params: &Arc<EqParams>,
+    profile: Option<TrackEqProfile>,
+) -> Arc<EqParams> {
     let eq_params = Arc::new(EqParams::for_track(global_eq_params.clone()));
-    if let Some(override_) = track_eq_override {
-        eq_params.set_track_override(Some(TrackEqProfile::from_slice(
-            override_.enabled,
-            override_.preamp_db,
-            &override_.gains,
-        )));
+    if let Some(profile) = profile {
+        eq_params.set_track_override(Some(profile));
     }
     eq_params
 }

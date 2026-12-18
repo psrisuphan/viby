@@ -2,6 +2,7 @@ use rusqlite::{Result as SqlResult, params};
 use std::collections::{HashMap, HashSet};
 
 use super::{Database, TrackFingerprint};
+use crate::audio::eq::TrackEqProfile;
 use crate::models::{Album, Artist, Track, TrackEqOverride};
 
 pub(super) const TRACK_ID_QUERY_CHUNK_SIZE: usize = 500;
@@ -172,15 +173,22 @@ impl Database {
              FROM track_eq_overrides",
         )?;
         let rows = stmt.query_map([], Self::row_to_track_eq_override)?;
-        let mut overrides = HashMap::new();
+        let mut profiles = HashMap::new();
         for row in rows {
             let override_ = row?;
-            overrides.insert(override_.track_id.clone(), override_);
+            profiles.insert(
+                override_.track_id.clone(),
+                TrackEqProfile::from_slice(
+                    override_.enabled,
+                    override_.preamp_db,
+                    &override_.gains,
+                ),
+            );
         }
         *self
-            .track_eq_overrides
+            .track_eq_profiles
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = overrides;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = profiles;
         Ok(())
     }
 
@@ -218,10 +226,17 @@ impl Database {
                 override_.updated_at,
             ],
         )?;
-        self.track_eq_overrides
+        self.track_eq_profiles
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(override_.track_id.clone(), override_.clone());
+            .insert(
+                override_.track_id.clone(),
+                TrackEqProfile::from_slice(
+                    override_.enabled,
+                    override_.preamp_db,
+                    &override_.gains,
+                ),
+            );
         Ok(())
     }
 
@@ -230,7 +245,7 @@ impl Database {
             "DELETE FROM track_eq_overrides WHERE track_id=?1",
             params![track_id],
         )?;
-        self.track_eq_overrides
+        self.track_eq_profiles
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(track_id);

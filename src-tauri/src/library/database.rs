@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, Result as SqlResult};
 
-use crate::models::TrackEqOverride;
+use crate::audio::eq::TrackEqProfile;
 
 mod history;
 mod library;
@@ -29,9 +29,10 @@ pub struct TrackFingerprint {
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     read_conn: Option<Arc<Mutex<Connection>>>,
-    /// In-memory mirror of `track_eq_overrides` so the audio thread can resolve
-    /// gapless-preload profiles without SQLite work on its real-time path.
-    track_eq_overrides: Arc<RwLock<HashMap<String, TrackEqOverride>>>,
+    /// In-memory mirror of `track_eq_overrides`, pre-resolved to fixed-size
+    /// profiles on command/load thread so the audio thread can copy one
+    /// without SQLite work or a heap clone on its preload path.
+    track_eq_profiles: Arc<RwLock<HashMap<String, TrackEqProfile>>>,
 }
 
 impl Database {
@@ -57,20 +58,21 @@ impl Database {
         let db = Database {
             conn: Arc::new(Mutex::new(conn)),
             read_conn,
-            track_eq_overrides: Arc::new(RwLock::new(HashMap::new())),
+            track_eq_profiles: Arc::new(RwLock::new(HashMap::new())),
         };
         db.reload_track_eq_overrides()?;
         Ok(db)
     }
 
     /// Read a previously persisted track EQ profile without touching SQLite.
-    /// Safe for latency-sensitive callers such as the audio thread's preloader.
-    pub(crate) fn cached_track_eq_override(&self, track_id: &str) -> Option<TrackEqOverride> {
-        self.track_eq_overrides
+    /// The profile is Copy, so this copies no heap data for the audio thread's
+    /// preloader; callers still take the short mirror read lock.
+    pub(crate) fn cached_track_eq_profile(&self, track_id: &str) -> Option<TrackEqProfile> {
+        self.track_eq_profiles
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(track_id)
-            .cloned()
+            .copied()
     }
 
     fn writer(&self) -> MutexGuard<'_, Connection> {
@@ -111,7 +113,7 @@ mod tests {
         Database {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: None,
-            track_eq_overrides: Arc::new(RwLock::new(HashMap::new())),
+            track_eq_profiles: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -716,13 +718,13 @@ mod tests {
         assert_eq!(loaded.preamp_db, -3.0);
         assert_eq!(loaded.gains, override_.gains);
         assert_eq!(
-            db.cached_track_eq_override("eq").map(|item| item.gains),
-            Some(override_.gains.clone())
+            db.cached_track_eq_profile("eq"),
+            Some(TrackEqProfile::from_slice(true, -3.0, &override_.gains))
         );
 
         db.delete_track_eq_override("eq").unwrap();
         assert!(db.get_track_eq_override("eq").unwrap().is_none());
-        assert!(db.cached_track_eq_override("eq").is_none());
+        assert!(db.cached_track_eq_profile("eq").is_none());
     }
 
     #[test]
@@ -746,11 +748,11 @@ mod tests {
         }
         let reopened = Database::open(&path).unwrap();
         let cached = reopened
-            .cached_track_eq_override("eq")
+            .cached_track_eq_profile("eq")
             .expect("saved override loads into memory cache");
         assert!(!cached.enabled);
         assert_eq!(cached.preamp_db, 4.5);
-        assert_eq!(cached.gains, override_.gains);
+        assert_eq!(cached.gains_db, [-1.0; crate::audio::eq::BAND_COUNT]);
         drop(reopened);
         std::fs::remove_dir_all(directory).unwrap();
     }

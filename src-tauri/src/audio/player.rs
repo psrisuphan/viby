@@ -136,6 +136,33 @@ fn clear_playback(state: &mut AudioPlayerInner) {
     state.output_sample_format = None;
     state.output_fallback_reason = None;
 }
+
+/// Apply a track EQ profile to whichever active/queued sources match the
+/// target identity. Returns whether the active source matched.
+fn apply_track_eq_profile_to_state(
+    state: &AudioPlayerInner,
+    track_id: &str,
+    profile: Option<TrackEqProfile>,
+) -> bool {
+    let active_matches = state.active_track_eq.is_some()
+        && state
+            .current_track
+            .as_ref()
+            .is_some_and(|track| track.id == track_id);
+    if active_matches && let Some(active_eq) = state.active_track_eq.as_deref() {
+        active_eq.set_track_override(profile);
+    }
+    if state
+        .queued_track
+        .as_ref()
+        .is_some_and(|track| track.id == track_id)
+        && let Some(queued_eq) = state.queued_track_eq.as_deref()
+    {
+        queued_eq.set_track_override(profile);
+    }
+    active_matches
+}
+
 // =============================================================================
 // AudioCommand — messages we send to the audio thread
 // =============================================================================
@@ -792,26 +819,10 @@ impl AudioPlayer {
             .inner
             .lock()
             .map_err(|err| AppError::Other(err.to_string()))?;
-        let Some(active_eq) = state.active_track_eq.as_deref() else {
-            return Ok(false);
-        };
-        if state
-            .current_track
-            .as_ref()
-            .is_none_or(|track| track.id != track_id)
-        {
-            return Ok(false);
-        }
-        active_eq.set_track_override(profile);
-        if let Some(queued_eq) = state.queued_track_eq.as_deref()
-            && state
-                .queued_track
-                .as_ref()
-                .is_some_and(|track| track.id == track_id)
-        {
-            queued_eq.set_track_override(profile);
-        }
-        Ok(true)
+        // Persistence-style updates must also refresh a preloaded next track
+        // even while another track is active, or gapless promotion would keep
+        // the stale EqParams captured at preload time.
+        Ok(apply_track_eq_profile_to_state(&state, track_id, profile))
     }
 
     /// Preview/cancel paths must target the currently loaded track identity.
@@ -821,13 +832,22 @@ impl AudioPlayer {
         profile: Option<TrackEqProfile>,
     ) -> Result<(), crate::error::AppError> {
         use crate::error::AppError;
-        if self.apply_track_eq_profile(track_id, profile)? {
-            Ok(())
-        } else {
-            Err(AppError::Other(
+        let state = self
+            .inner
+            .lock()
+            .map_err(|err| AppError::Other(err.to_string()))?;
+        let active_matches = state.active_track_eq.is_some()
+            && state
+                .current_track
+                .as_ref()
+                .is_some_and(|track| track.id == track_id);
+        if !active_matches {
+            return Err(AppError::Other(
                 "Track EQ target is no longer active.".into(),
-            ))
+            ));
         }
+        apply_track_eq_profile_to_state(&state, track_id, profile);
+        Ok(())
     }
 
     /// Set oversampling ratio (1, 2, or 4). Default is 2.
@@ -1348,11 +1368,12 @@ mod tests {
         assert!(stale.is_err());
         assert!(!queued_eq.snapshot().enabled);
 
-        // Persistence-style update is a no-op while another track is active.
+        // Persistence-style update is a no-op on runtime params for a target
+        // that is neither active nor preloaded.
         assert!(
             !player
                 .apply_track_eq_profile(
-                    "other",
+                    "unrelated",
                     Some(TrackEqProfile::new(true, 4.0, [1.0; BAND_COUNT])),
                 )
                 .expect("inactive update")
@@ -1382,6 +1403,48 @@ mod tests {
         assert_eq!(queued_eq.snapshot().preamp_db, 4.0);
         assert!(!active_eq.snapshot().enabled);
         assert!(!queued_eq.snapshot().enabled);
+    }
+
+    #[test]
+    fn track_eq_persistence_updates_preloaded_next_track_even_while_another_track_is_active() {
+        let (player, _queue) = AudioPlayer::new_for_test();
+        let global = Arc::new(EqParams::new());
+        global.set(true, 5.0, [0.5; BAND_COUNT]);
+        let active_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        let queued_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        {
+            let mut state = player.inner.lock().expect("state lock");
+            state.current_track = Some(make_track("active", "Active"));
+            state.active_track_eq = Some(Arc::clone(&active_eq));
+            state.queued_track = Some(make_track("next", "Next"));
+            state.queued_track_eq = Some(Arc::clone(&queued_eq));
+        }
+
+        assert!(
+            !player
+                .apply_track_eq_profile(
+                    "next",
+                    Some(TrackEqProfile::new(false, -2.0, [1.0; BAND_COUNT])),
+                )
+                .expect("save preloaded override")
+        );
+        let active_snapshot = active_eq.snapshot();
+        assert!(active_snapshot.enabled);
+        assert_eq!(active_snapshot.preamp_db, 5.0);
+        let queued_snapshot = queued_eq.snapshot();
+        assert!(!queued_snapshot.enabled);
+        assert_eq!(queued_snapshot.preamp_db, -2.0);
+        assert_eq!(queued_snapshot.gains_db, [1.0; BAND_COUNT]);
+
+        assert!(
+            !player
+                .apply_track_eq_profile("next", None)
+                .expect("delete preloaded override")
+        );
+        let restored = queued_eq.snapshot();
+        assert!(restored.enabled);
+        assert_eq!(restored.preamp_db, 5.0);
+        assert_eq!(restored.gains_db, [0.5; BAND_COUNT]);
     }
 
     #[test]
