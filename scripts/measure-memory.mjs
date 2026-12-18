@@ -4,11 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const appDir = process.argv[2] ?? process.cwd();
-const route = process.argv[3] ?? "/?vibyTest=home";
-const port = Number(process.argv[4] ?? 4173);
-const chromePath = process.env.CHROME_PATH ?? "google-chrome";
-
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -126,9 +121,21 @@ export async function cleanupBrowserProfile(
   }
 }
 
-async function main() {
-  const userDataDir = await mkdtemp(path.join(tmpdir(), "viby-chrome-"));
-  const preview = spawn(
+export async function runMemoryBenchmark({
+  appDir = process.cwd(),
+  route = "/?vibyTest=home",
+  port = 4173,
+  chromePath = process.env.CHROME_PATH ?? "google-chrome",
+  createProfile = () => mkdtemp(path.join(tmpdir(), "viby-chrome-")),
+  spawnProcess = spawn,
+  waitForPreviewProcess = waitForPreview,
+  waitForMeasurement = wait,
+  measureProcesses = descendants,
+  log = console.log,
+  cleanup = {},
+} = {}) {
+  const userDataDir = await createProfile();
+  const preview = spawnProcess(
     "npm",
     [
       "run",
@@ -145,8 +152,8 @@ async function main() {
 
   let chrome;
   try {
-    await waitForPreview(preview);
-    chrome = spawn(
+    await waitForPreviewProcess(preview);
+    chrome = spawnProcess(
       chromePath,
       [
         "--headless=new",
@@ -164,8 +171,8 @@ async function main() {
       { stdio: ["ignore", "ignore", "ignore"] },
     );
 
-    await wait(4000);
-    const processes = await descendants(chrome.pid);
+    await waitForMeasurement(4000);
+    const processes = await measureProcesses(chrome.pid);
     const totalRssKb = processes.reduce((sum, proc) => sum + proc.rssKb, 0);
     const typedProcesses = processes.map((proc) => ({
       ...proc,
@@ -204,7 +211,7 @@ async function main() {
       rssMb: Number((entry.rssKb / 1024).toFixed(1)),
     }));
 
-    console.log(
+    log(
       JSON.stringify(
         {
           appDir,
@@ -232,8 +239,16 @@ async function main() {
   } finally {
     if (chrome && chrome.exitCode === null) chrome.kill("SIGTERM");
     if (preview.exitCode === null) preview.kill("SIGTERM");
-    await cleanupBrowserProfile(userDataDir);
+    await cleanupBrowserProfile(userDataDir, cleanup);
   }
+}
+
+async function main() {
+  const appDir = process.argv[2] ?? process.cwd();
+  const route = process.argv[3] ?? "/?vibyTest=home";
+  const port = Number(process.argv[4] ?? 4173);
+  const chromePath = process.env.CHROME_PATH ?? "google-chrome";
+  await runMemoryBenchmark({ appDir, route, port, chromePath });
 }
 
 if (
