@@ -80,4 +80,19 @@ describe("useTrackEqModal", () => {
     expect(result.current.trackOverride?.preamp_db).toBe(2);
     expect(result.current.isOpen).toBe(true);
   });
+
+  it("opens with a global-EQ fallback after the override fetch fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    getOverride.mockRejectedValueOnce(new Error("database unavailable"));
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    expect(result.current.isOpen).toBe(true);
+    expect(result.current.isReady).toBe(true);
+    expect(result.current.trackOverride).toBeNull();
+  });
 });

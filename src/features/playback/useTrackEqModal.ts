@@ -30,7 +30,14 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
         setTrackOverride(override);
         setLoadedTrackId(currentTrackId);
       })
-      .catch((err) => console.error("Failed to load track EQ override:", err));
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("Failed to load track EQ override:", err);
+        // Let the modal open with a global-EQ fallback instead of remaining
+        // permanently blocked on a failed fetch for this track.
+        setTrackOverride(null);
+        setLoadedTrackId(currentTrackId);
+      });
 
     return () => {
       cancelled = true;
