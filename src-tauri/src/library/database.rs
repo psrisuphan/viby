@@ -1443,6 +1443,45 @@ mod tests {
     }
 
     #[test]
+    fn completed_non_empty_descendant_root_waives_failed_ancestor_protection() {
+        let db = open_in_memory();
+        let failed_only = sample_track("failed-only", "/music/bad/removed.mp3");
+        let waived = sample_track("waived", "/music/bad/sub/removed.mp3");
+        let empty_descendant = sample_track("empty-descendant", "/music/bad/empty/removed.mp3");
+        let healthy = sample_track("healthy", "/music/good/removed.mp3");
+        for track in [&failed_only, &waived, &empty_descendant, &healthy] {
+            db.upsert_track(track).unwrap();
+        }
+
+        let scanned_roots = vec![
+            ("/music".to_string(), vec!["/music/present.mp3".to_string()]),
+            (
+                "/music/bad/sub".to_string(),
+                vec!["/music/bad/sub/present.mp3".to_string()],
+            ),
+            ("/music/bad/empty".to_string(), Vec::new()),
+            (
+                "/music/good".to_string(),
+                vec!["/music/good/present.mp3".to_string()],
+            ),
+        ];
+        let failed_roots = vec!["/music/bad".to_string()];
+
+        let removed = db
+            .remove_missing_tracks_from_scanned_roots(&scanned_roots, &[], &failed_roots)
+            .unwrap();
+
+        assert_eq!(removed, 2);
+        assert!(db.get_track(&failed_only.id).unwrap().is_some());
+        assert!(db.get_track(&waived.id).unwrap().is_none());
+        // Empty completed roots are protected subtrees and are also excluded
+        // from the waiver set defensively, so they never weaken failed-ancestor
+        // protection.
+        assert!(db.get_track(&empty_descendant.id).unwrap().is_some());
+        assert!(db.get_track(&healthy.id).unwrap().is_none());
+    }
+
+    #[test]
     fn pruning_is_transactional_when_one_delete_fails() {
         let db = open_in_memory();
         db.upsert_track(&sample_track("first", "/music/first.mp3"))
