@@ -67,6 +67,41 @@ pub(crate) fn validate_graphic_eq(preamp: f32, gains: &[f32]) -> Result<(), Stri
         .try_for_each(|gain| validate_gain(*gain, "gain"))
 }
 
+fn persist_track_eq_override(
+    db: &Mutex<Database>,
+    player: &AudioPlayer,
+    override_: &TrackEqOverride,
+) -> Result<(), AppError> {
+    {
+        let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
+        db.save_track_eq_override(override_)
+            .map_err(AppError::from)?;
+    }
+    player.apply_track_eq_profile(
+        &override_.track_id,
+        Some(TrackEqProfile::from_slice(
+            override_.enabled,
+            override_.preamp_db,
+            &override_.gains,
+        )),
+    )?;
+    Ok(())
+}
+
+fn remove_track_eq_override(
+    db: &Mutex<Database>,
+    player: &AudioPlayer,
+    track_id: &str,
+) -> Result<(), AppError> {
+    {
+        let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
+        db.delete_track_eq_override(track_id)
+            .map_err(AppError::from)?;
+    }
+    player.apply_track_eq_profile(track_id, None)?;
+    Ok(())
+}
+
 fn playback_invoke_arg<T>(
     invoke: &tauri::ipc::Invoke<tauri::Wry>,
     command_name: &'static str,
@@ -328,15 +363,9 @@ pub fn save_track_eq_override(
         gains: gains_db.to_vec(),
         updated_at: crate::utils::current_timestamp(),
     };
-    {
-        let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-        db.save_track_eq_override(&override_)
-            .map_err(AppError::from)?;
-    }
-    let profile = TrackEqProfile::new(enabled, preamp_db, gains_db);
     // Persistence targets the requested track even if playback moved on; the
     // runtime update only applies when that track is still active.
-    player.apply_track_eq_profile(&track_id, Some(profile))?;
+    persist_track_eq_override(&db, &player, &override_)?;
     Ok(override_)
 }
 
@@ -352,11 +381,7 @@ pub fn preview_track_eq_override(
     validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
     player.apply_current_track_eq_profile(
         &track_id,
-        Some(TrackEqProfile::new(
-            enabled,
-            preamp_db,
-            gains_array(gains),
-        )),
+        Some(TrackEqProfile::new(enabled, preamp_db, gains_array(gains))),
     )
 }
 
@@ -376,12 +401,7 @@ pub fn delete_track_eq_override(
     player: State<'_, AudioPlayer>,
     db: State<'_, Mutex<Database>>,
 ) -> Result<(), AppError> {
-    {
-        let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-        db.delete_track_eq_override(&track_id)
-            .map_err(AppError::from)?;
-    }
-    player.apply_track_eq_profile(&track_id, None)?;
+    remove_track_eq_override(&db, &player, &track_id)?;
     Ok(())
 }
 
@@ -797,4 +817,64 @@ pub fn get_gpu_acceleration(app: tauri::AppHandle) -> Result<bool, String> {
         }
     }
     Ok(!cfg!(target_os = "linux"))
+}
+
+#[cfg(test)]
+mod track_eq_command_tests {
+    use super::{persist_track_eq_override, remove_track_eq_override};
+    use crate::audio::player::AudioPlayer;
+    use crate::library::database::Database;
+    use crate::models::{Track, TrackEqOverride};
+    use std::sync::Mutex;
+
+    #[test]
+    fn inactive_track_eq_overrides_still_persist_and_delete() {
+        let db = Mutex::new(Database::open(":memory:").expect("database"));
+        let track = Track {
+            id: "not-playing".into(),
+            title: "Not Playing".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "Artist".into(),
+            genre: String::new(),
+            year: None,
+            track_number: None,
+            disc_number: None,
+            duration_secs: 180.0,
+            file_path: "/music/not-playing.flac".into(),
+            file_size: 0,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".into(),
+        };
+        db.lock().unwrap().upsert_track(&track).unwrap();
+        let (player, _commands) = AudioPlayer::new_for_test();
+        let override_ = TrackEqOverride {
+            track_id: "not-playing".into(),
+            enabled: false,
+            preamp_db: 1.5,
+            gains: vec![-2.0; 10],
+            updated_at: "2024-01-01T00:00:00Z".into(),
+        };
+
+        persist_track_eq_override(&db, &player, &override_).expect("save inactive override");
+        assert!(
+            db.lock()
+                .unwrap()
+                .get_track_eq_override("not-playing")
+                .unwrap()
+                .is_some()
+        );
+
+        remove_track_eq_override(&db, &player, "not-playing").expect("delete inactive override");
+        assert!(
+            db.lock()
+                .unwrap()
+                .get_track_eq_override("not-playing")
+                .unwrap()
+                .is_none()
+        );
+    }
 }
