@@ -519,6 +519,8 @@ export default function PlayerBar({
           onSaved={trackEqModal.onSaved}
           onDeleted={trackEqModal.onDeleted}
           onClose={trackEqModal.onClose}
+          onExplicitEdit={trackEqModal.noteExplicitEdit}
+          captureExplicitEditToken={trackEqModal.captureExplicitEditToken}
         />
       )}
     </div>

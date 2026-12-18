@@ -21,9 +21,20 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
   const [loadRevision, setLoadRevision] = useState(0);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const requestRef = useRef(0);
+  const explicitEditTokenRef = useRef(0);
+
+  const noteExplicitEdit = useCallback(() => {
+    explicitEditTokenRef.current += 1;
+  }, []);
+
+  const captureExplicitEditToken = useCallback(
+    () => explicitEditTokenRef.current,
+    [],
+  );
 
   const loadOverride = useCallback((trackId: string) => {
     const request = ++requestRef.current;
+    const editToken = explicitEditTokenRef.current;
     setOverrideLoadState("loading");
     getTrackEqOverride(trackId)
       .then((override) => {
@@ -31,7 +42,9 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
         setTrackOverride(override);
         setOverrideLoadState("loaded");
         setLoadedTrackId(trackId);
-        setLoadRevision((revision) => revision + 1);
+        if (explicitEditTokenRef.current === editToken) {
+          setLoadRevision((revision) => revision + 1);
+        }
       })
       .catch((err) => {
         if (request !== requestRef.current) return;
@@ -85,19 +98,33 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
       anchorRect !== null,
     open,
     retry,
-    onSaved: (saved: TrackEqOverride) =>
+    noteExplicitEdit,
+    captureExplicitEditToken,
+    onSaved: (saved: TrackEqOverride, restoreToken?: number) =>
       guard(() => {
+        requestRef.current += 1;
         setTrackOverride(saved);
         setOverrideLoadState("loaded");
         setLoadedTrackId(currentTrackId ?? null);
-        setLoadRevision((revision) => revision + 1);
+        if (
+          restoreToken === undefined ||
+          explicitEditTokenRef.current === restoreToken
+        ) {
+          setLoadRevision((revision) => revision + 1);
+        }
       }),
-    onDeleted: () =>
+    onDeleted: (restoreToken?: number) =>
       guard(() => {
+        requestRef.current += 1;
         setTrackOverride(null);
         setOverrideLoadState("loaded");
         setLoadedTrackId(currentTrackId ?? null);
-        setLoadRevision((revision) => revision + 1);
+        if (
+          restoreToken === undefined ||
+          explicitEditTokenRef.current === restoreToken
+        ) {
+          setLoadRevision((revision) => revision + 1);
+        }
       }),
     onClose: () => guard(() => setIsOpen(false)),
   };

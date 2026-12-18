@@ -141,6 +141,75 @@ describe("useTrackEqModal", () => {
     expect(result.current.isReady).toBe(true);
   });
 
+  it("ignores a stale retry fetch resolved after a save supplies newer state", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let resolveRetry!: (value: TrackEqOverride) => void;
+    const retryPromise = new Promise<TrackEqOverride>((resolve) => {
+      resolveRetry = resolve;
+    });
+    getOverride
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockReturnValueOnce(retryPromise);
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.overrideLoadState).toBe("failed");
+
+    act(() => result.current.retry());
+    expect(result.current.overrideLoadState).toBe("loading");
+
+    const saved = override("track-a", 9);
+    act(() => result.current.onSaved(saved));
+    const revision = result.current.loadRevision;
+    expect(result.current.trackOverride).toEqual(saved);
+    expect(result.current.overrideLoadState).toBe("loaded");
+
+    await act(async () => {
+      resolveRetry(override("track-a", 1));
+      await Promise.resolve();
+    });
+
+    expect(result.current.trackOverride).toEqual(saved);
+    expect(result.current.overrideLoadState).toBe("loaded");
+    expect(result.current.loadRevision).toBe(revision);
+  });
+
+  it("ignores a stale retry fetch resolved after a delete clears state", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let resolveRetry!: (value: TrackEqOverride) => void;
+    const retryPromise = new Promise<TrackEqOverride>((resolve) => {
+      resolveRetry = resolve;
+    });
+    getOverride
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockReturnValueOnce(retryPromise);
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.overrideLoadState).toBe("failed");
+
+    act(() => result.current.retry());
+    expect(result.current.overrideLoadState).toBe("loading");
+
+    act(() => result.current.onDeleted());
+    const revision = result.current.loadRevision;
+    expect(result.current.trackOverride).toBeNull();
+    expect(result.current.overrideLoadState).toBe("loaded");
+
+    await act(async () => {
+      resolveRetry(override("track-a", 1));
+      await Promise.resolve();
+    });
+
+    expect(result.current.trackOverride).toBeNull();
+    expect(result.current.overrideLoadState).toBe("loaded");
+    expect(result.current.loadRevision).toBe(revision);
+  });
+
   it("marks a failed fetch loaded with null when a restore confirms no override", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     getOverride.mockRejectedValueOnce(new Error("database unavailable"));

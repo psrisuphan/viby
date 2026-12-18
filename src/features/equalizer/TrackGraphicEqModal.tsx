@@ -86,9 +86,11 @@ interface Props {
   overrideLoadState?: TrackEqOverrideLoadState;
   anchorRect: DOMRect;
   onRetry?: () => void;
-  onSaved: (override: TrackEqOverride) => void;
-  onDeleted: () => void;
+  onSaved: (override: TrackEqOverride, restoreToken?: number) => void;
+  onDeleted: (restoreToken?: number) => void;
   onClose: () => void;
+  onExplicitEdit?: () => void;
+  captureExplicitEditToken?: () => number;
 }
 
 export default function TrackGraphicEqModal({
@@ -100,6 +102,8 @@ export default function TrackGraphicEqModal({
   onSaved,
   onDeleted,
   onClose,
+  onExplicitEdit,
+  captureExplicitEditToken,
 }: Props) {
   const globalEnabled = useSettingsStore((s) => s.eqEnabled);
   const globalPreamp = useSettingsStore((s) => s.eqPreamp);
@@ -199,21 +203,36 @@ export default function TrackGraphicEqModal({
       // An explicit edit previewed changes before the persisted override was
       // known. Refetch it on cancel so we restore the real saved state (or
       // clear it when no override exists) instead of leaking the preview.
+      const restoreToken = captureExplicitEditToken?.();
       void runActionWithFeedback(
         () =>
           enqueueTrackEqOperation(async () => {
             const saved = await getTrackEqOverride(track.id);
+            const hasNewerEdit =
+              restoreToken !== undefined &&
+              captureExplicitEditToken?.() !== restoreToken;
             if (saved) {
-              await previewTrackEqOverride(
-                track.id,
-                saved.enabled,
-                saved.preamp_db,
-                saved.gains,
-              );
-              onSaved(saved);
+              if (!hasNewerEdit) {
+                await previewTrackEqOverride(
+                  track.id,
+                  saved.enabled,
+                  saved.preamp_db,
+                  saved.gains,
+                );
+                onSaved(saved);
+              } else {
+                // A reopened modal was edited while the restore was in flight.
+                // Reconcile hook state without remounting or overwriting the
+                // user's newer preview.
+                onSaved(saved, restoreToken);
+              }
             } else {
-              await clearTrackEqOverride(track.id);
-              onDeleted();
+              if (!hasNewerEdit) {
+                await clearTrackEqOverride(track.id);
+                onDeleted();
+              } else {
+                onDeleted(restoreToken);
+              }
             }
           }),
         { failureMessage: "Couldn't restore the previous EQ settings." },
@@ -258,19 +277,24 @@ export default function TrackGraphicEqModal({
     openSettings("equalizer");
   };
 
-  const updatePreamp = (value: number) => {
+  const markExplicitEdit = () => {
     setHasExplicitEdit(true);
+    onExplicitEdit?.();
+  };
+
+  const updatePreamp = (value: number) => {
+    markExplicitEdit();
     setPreamp(value);
   };
 
   const resetFlat = () => {
-    setHasExplicitEdit(true);
+    markExplicitEdit();
     setPreamp(0);
     setGains(Array(EQ_BAND_COUNT).fill(0));
   };
 
   const setBand = (index: number, value: number) => {
-    setHasExplicitEdit(true);
+    markExplicitEdit();
     setGains((current) => {
       const next = current.slice(0, EQ_BAND_COUNT);
       next[index] = clampGain(value);
@@ -361,7 +385,7 @@ export default function TrackGraphicEqModal({
               checked={enabled}
               onChange={(event) => {
                 setOverrideToggled(true);
-                setHasExplicitEdit(true);
+                markExplicitEdit();
                 setEnabled(event.target.checked);
               }}
             />
