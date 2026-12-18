@@ -442,6 +442,13 @@ mod tests {
                 committed_tx.send(loaded.is_some()).unwrap();
             });
 
+            // The load closure holds the ticket-state lock until released, so
+            // spawning the competing issuer only now makes the race deterministic:
+            // it must block on issuance until the load commit finishes.
+            load_entered_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("load closure should enter and hold the ticket state lock");
+
             let issue_tickets = Arc::clone(&tickets);
             let issue = thread::spawn(move || {
                 if stop_variant {
@@ -453,9 +460,6 @@ mod tests {
                 issued_tx.send(()).unwrap();
             });
 
-            load_entered_rx
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap();
             assert!(
                 issued_rx.recv_timeout(Duration::from_millis(50)).is_err(),
                 "ticket issuance must wait while load commit is in flight"
