@@ -343,11 +343,11 @@ behavior, or how quickly the system UI displays or clears a cover.
 
 ## 7. Verification boundaries
 
-| Change                 | Minimum evidence to collect                                                                                                                                           |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command or event shape | Regenerate and check bindings, build the frontend and exercise both the command result and subsequent events.                                                         |
+| Change                 | Minimum evidence to collect                                                                                                                                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command or event shape | Regenerate and check bindings, build the frontend and exercise both the command result and subsequent events.                                                                                                        |
 | Scan or migration      | Use a disposable database and fixtures for overlapping roots, symlink aliases, duplicate legacy rows, unreadable nested paths, partial writes and failed upgrades. Check preserved records, not only success counts. |
-| Playback, queue and EQ | Test competing requests, failed preparation, preload/Stop races, duplicate entries, per-track EQ previews and stale snapshots. Verify device behavior in a native build.                                          |
+| Playback, queue and EQ | Test competing requests, failed preparation, preload/Stop races, duplicate entries, per-track EQ previews and stale snapshots. Verify device behavior in a native build.                                             |
 | Window or integration  | Test visibility, restoration, cross-webview artwork refresh and exit on affected platforms. Check the disabled path and review any new data disclosure.                                                              |
 
 The [browser harness](../tests/browser/) substitutes IPC and cannot validate
