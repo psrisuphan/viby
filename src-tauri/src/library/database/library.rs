@@ -532,7 +532,8 @@ impl Database {
     /// EQ overrides prefer the newer `updated_at`; equal timestamps keep the
     /// survivor's override (or the first duplicate in stable sorted order).
     /// The survivor keeps its lexical path and ID while inheriting the earliest
-    /// `date_added` and missing normalization metadata from duplicates.
+    /// `date_added`, the latest `file_modified_unix`, and the most complete
+    /// normalization triple from the group (the earliest row wins ties).
     pub(crate) fn apply_duplicate_alias_reconciliation(
         &self,
         plan: &DuplicateAliasPlan,
