@@ -65,6 +65,11 @@ impl Database {
         action();
     }
 
+    #[cfg(test)]
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) -> SqlResult<()> {
+        self.writer().execute_batch(sql)
+    }
+
     fn reader(&self) -> MutexGuard<'_, Connection> {
         self.read_conn
             .as_ref()
@@ -1545,6 +1550,39 @@ mod tests {
         assert_eq!(merged_override.preamp_db, -3.0);
         assert_eq!(merged_override.gains, vec![2.0; 10]);
         assert_eq!(merged_override.updated_at, "2024-01-03T00:00:00Z");
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconcile_duplicate_alias_tracks_keeps_normalization_provenance_atomic() {
+        use crate::library::database::Database;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let mut target_track = sample_track("target", &target.to_string_lossy());
+        // Survivor has only provenance, while the duplicate has gain and peak
+        // with no provenance. Independent field filling would mix them.
+        target_track.normalization_source = Some("tag".to_string());
+        let mut alias_track = sample_track("alias", &alias.to_string_lossy());
+        alias_track.replaygain_track_gain = Some(-5.5);
+        alias_track.replaygain_track_peak = Some(0.8);
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+
+        assert_eq!(db.reconcile_duplicate_alias_tracks().unwrap(), 1);
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.replaygain_track_gain, Some(-5.5));
+        assert_eq!(survivor.replaygain_track_peak, Some(0.8));
+        assert_eq!(survivor.normalization_source, None);
 
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();

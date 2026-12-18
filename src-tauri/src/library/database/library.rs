@@ -11,31 +11,34 @@ const TRACK_COLUMNS: &str = "id,title,artist,album,album_artist,genre,year,track
                     disc_number,duration_secs,file_path,file_size,replaygain_track_gain,
                     replaygain_track_peak,normalization_source,file_modified_unix,date_added";
 
-#[derive(Clone)]
-struct ReconcileTrackRow {
-    id: String,
-    file_path: String,
-    date_added: String,
-    replaygain_track_gain: Option<f64>,
-    replaygain_track_peak: Option<f64>,
-    normalization_source: Option<String>,
-    file_modified_unix: Option<i64>,
-}
-
 struct ReconcileGroup {
-    survivor: ReconcileTrackRow,
-    merged: ReconcileTrackRow,
-    duplicates: Vec<ReconcileTrackRow>,
+    survivor: Track,
+    merged: Track,
+    duplicates: Vec<Track>,
 }
 
 pub(crate) struct DuplicateAliasPlan {
     groups: Vec<ReconcileGroup>,
     aliases: HashMap<String, String>,
+    merged_tracks: HashMap<String, Track>,
 }
 
 impl DuplicateAliasPlan {
     pub(crate) fn aliases(&self) -> &HashMap<String, String> {
         &self.aliases
+    }
+
+    /// Map each duplicate track ID to the survivor's fully merged row so live
+    /// playback references can be rekeyed before the merge transaction writes
+    /// the surviving metadata.
+    pub(crate) fn replacements(&self) -> HashMap<String, Track> {
+        let mut replacements = HashMap::with_capacity(self.aliases.len());
+        for (duplicate, survivor) in &self.aliases {
+            if let Some(track) = self.merged_tracks.get(survivor) {
+                replacements.insert(duplicate.clone(), track.clone());
+            }
+        }
+        replacements
     }
 
     pub(crate) fn removed_count(&self) -> usize {
@@ -72,23 +75,20 @@ fn load_eq_override(
     }
 }
 
-fn merge_track_rows(
-    survivor: &ReconcileTrackRow,
-    group: &[ReconcileTrackRow],
-) -> ReconcileTrackRow {
+fn normalization_completeness(track: &Track) -> (bool, bool, bool, bool) {
+    (
+        track.replaygain_track_gain.is_some() && track.normalization_source.is_some(),
+        track.replaygain_track_gain.is_some(),
+        track.replaygain_track_peak.is_some(),
+        track.normalization_source.is_some(),
+    )
+}
+
+fn merge_track_rows(survivor: &Track, group: &[Track]) -> Track {
     let mut merged = survivor.clone();
     for row in group {
         if row.date_added < merged.date_added {
             merged.date_added = row.date_added.clone();
-        }
-        if merged.replaygain_track_gain.is_none() {
-            merged.replaygain_track_gain = row.replaygain_track_gain;
-        }
-        if merged.replaygain_track_peak.is_none() {
-            merged.replaygain_track_peak = row.replaygain_track_peak;
-        }
-        if merged.normalization_source.is_none() {
-            merged.normalization_source = row.normalization_source.clone();
         }
         if row.file_modified_unix.is_some_and(|modified| {
             merged
@@ -97,6 +97,29 @@ fn merge_track_rows(
         }) {
             merged.file_modified_unix = row.file_modified_unix;
         }
+    }
+
+    // Normalization gain, peak and provenance describe one measurement and
+    // must stay together. Pick the most complete row's triple (earliest row
+    // wins ties) instead of filling missing fields independently.
+    let mut selected_normalization: Option<&Track> = None;
+    for row in group {
+        let has_normalization = row.replaygain_track_gain.is_some()
+            || row.replaygain_track_peak.is_some()
+            || row.normalization_source.is_some();
+        if !has_normalization {
+            continue;
+        }
+        if selected_normalization
+            .is_none_or(|best| normalization_completeness(row) > normalization_completeness(best))
+        {
+            selected_normalization = Some(row);
+        }
+    }
+    if let Some(selected) = selected_normalization {
+        merged.replaygain_track_gain = selected.replaygain_track_gain;
+        merged.replaygain_track_peak = selected.replaygain_track_peak;
+        merged.normalization_source = selected.normalization_source.clone();
     }
     merged
 }
@@ -453,34 +476,21 @@ impl Database {
 
         let rows = {
             let conn = self.reader();
-            let mut stmt = conn.prepare(
-                "SELECT id, file_path, date_added, replaygain_track_gain,
-                        replaygain_track_peak, normalization_source,
-                        file_modified_unix
-                 FROM tracks",
-            )?;
-            stmt.query_map([], |row| {
-                Ok(ReconcileTrackRow {
-                    id: row.get(0)?,
-                    file_path: row.get(1)?,
-                    date_added: row.get(2)?,
-                    replaygain_track_gain: row.get(3)?,
-                    replaygain_track_peak: row.get(4)?,
-                    normalization_source: row.get(5)?,
-                    file_modified_unix: row.get(6)?,
-                })
-            })?
-            .collect::<SqlResult<Vec<_>>>()?
+            let sql = format!("SELECT {TRACK_COLUMNS} FROM tracks");
+            let mut stmt = conn.prepare(&sql)?;
+            stmt.query_map([], Self::row_to_track)?
+                .collect::<SqlResult<Vec<_>>>()?
         };
-        let mut groups: HashMap<PathBuf, Vec<ReconcileTrackRow>> = HashMap::new();
-        for row in rows {
-            if let Some(target) = canonical_targets.target(Path::new(&row.file_path)) {
-                groups.entry(target).or_default().push(row);
+        let mut groups: HashMap<PathBuf, Vec<Track>> = HashMap::new();
+        for track in rows {
+            if let Some(target) = canonical_targets.target(Path::new(&track.file_path)) {
+                groups.entry(target).or_default().push(track);
             }
         }
 
         let mut plans = Vec::new();
         let mut aliases = HashMap::new();
+        let mut merged_tracks = HashMap::new();
         for (target, mut group) in groups {
             if group.len() < 2 {
                 continue;
@@ -502,6 +512,7 @@ impl Database {
                 aliases.insert(duplicate.id.clone(), survivor.id.clone());
             }
             let merged = merge_track_rows(&survivor, &group);
+            merged_tracks.insert(survivor.id.clone(), merged.clone());
             plans.push(ReconcileGroup {
                 survivor,
                 merged,
@@ -512,6 +523,7 @@ impl Database {
         Ok(DuplicateAliasPlan {
             groups: plans,
             aliases,
+            merged_tracks,
         })
     }
 
