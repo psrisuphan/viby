@@ -2,12 +2,14 @@ use std::fs::File;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rodio::{Sink, Source};
+use rodio::source::SeekError;
+use rodio::{Sample, Sink, Source};
 
 use crate::audio::eq::{EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
 use crate::models::Track;
+use crate::playback::queue::{PreloadGateState, PreloadToken};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DecodedTrackSpec {
@@ -17,14 +19,97 @@ pub(crate) struct DecodedTrackSpec {
 }
 
 pub(crate) fn normalized_seek_position(position_secs: f64, duration_secs: f64) -> Option<f64> {
-    position_secs
-        .is_finite()
-        .then(|| position_secs.clamp(0.0, duration_secs.max(0.0)))
+    if !position_secs.is_finite() || !duration_secs.is_finite() {
+        return None;
+    }
+    let bounded = position_secs.clamp(0.0, duration_secs.max(0.0));
+    Duration::try_from_secs_f64(bounded).ok()?;
+    Some(bounded)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SessionRestoreSpec {
+    pub(crate) path: String,
+    pub(crate) position_secs: f64,
+    pub(crate) volume: f32,
+    pub(crate) gain_db: Option<f32>,
+    pub(crate) peak: Option<f32>,
 }
 
 pub(crate) struct AudioSession {
     pub(crate) output: AudioOutput,
     pub(crate) sink: Sink,
+}
+
+/// Stops a queued source before it produces samples once the queue occurrence
+/// that was preloaded no longer matches.
+struct PreloadGate<S> {
+    inner: S,
+    token: PreloadToken,
+}
+
+impl<S> PreloadGate<S> {
+    fn new(inner: S, token: PreloadToken) -> Self {
+        Self { inner, token }
+    }
+}
+
+impl<S> Iterator for PreloadGate<S>
+where
+    S: Source,
+    S::Item: rodio::Sample,
+{
+    type Item = S::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.token.gate_state() {
+            PreloadGateState::Audible => self.inner.next(),
+            PreloadGateState::Held => Some(<S::Item as Sample>::zero_value()),
+            PreloadGateState::Stale => None,
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self.token.gate_state() {
+            PreloadGateState::Audible => self.inner.size_hint(),
+            PreloadGateState::Held => (1, None),
+            PreloadGateState::Stale => (0, Some(0)),
+        }
+    }
+}
+
+impl<S> Source for PreloadGate<S>
+where
+    S: Source,
+    S::Item: rodio::Sample,
+{
+    fn current_frame_len(&self) -> Option<usize> {
+        match self.token.gate_state() {
+            PreloadGateState::Audible => self.inner.current_frame_len(),
+            PreloadGateState::Held => Some(1),
+            PreloadGateState::Stale => Some(0),
+        }
+    }
+
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        if self.token.gate_state() == PreloadGateState::Audible {
+            self.inner.try_seek(pos)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub(crate) const TRACK_START_FADE: Duration = Duration::from_millis(8);
@@ -67,6 +152,7 @@ pub(crate) fn append_decoded_track(
     eq_params: &Arc<EqParams>,
     normalization_params: &Arc<NormalizationParams>,
     output: &OutputSummary,
+    preload_token: PreloadToken,
 ) -> Result<PreloadOutcome, String> {
     let path = &track.file_path;
     let file =
@@ -99,19 +185,16 @@ pub(crate) fn append_decoded_track(
         track.replaygain_track_peak,
     );
     let eq_source = EqSource::new(normalized_source, Arc::clone(eq_params));
-    sink.append(eq_source);
+    sink.append(PreloadGate::new(eq_source, preload_token));
     Ok(PreloadOutcome::Appended(spec))
 }
 
 pub(crate) fn open_session_at(
-    path: &str,
-    position_secs: f64,
-    volume: f32,
+    request: &SessionRestoreSpec,
     eq_params: &Arc<EqParams>,
     normalization_params: &Arc<NormalizationParams>,
-    gain_db: Option<f32>,
-    peak: Option<f32>,
 ) -> Result<(AudioSession, DecodedTrackSpec, OutputSummary, bool), String> {
+    let path = request.path.as_str();
     let file =
         File::open(path).map_err(|e| format!("[AudioPlayer] Failed to reopen '{path}': {e}"))?;
     let extension = std::path::Path::new(path)
@@ -131,39 +214,32 @@ pub(crate) fn open_session_at(
     let sink = Sink::try_new(output.handle())
         .map_err(|e| format!("[AudioPlayer] Failed to recreate audio sink: {e}"))?;
 
-    let position_secs = position_secs.max(0.0);
-    sink.set_volume(volume);
-    let normalized_source =
-        NormalizationSource::new(source, Arc::clone(normalization_params), gain_db, peak);
+    let position_secs = request.position_secs.max(0.0);
+    let position = Duration::try_from_secs_f64(position_secs).map_err(|error| error.to_string())?;
+    sink.pause();
+    sink.set_volume(request.volume);
+    let normalized_source = NormalizationSource::new(
+        source,
+        Arc::clone(normalization_params),
+        request.gain_db,
+        request.peak,
+    );
     sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
-    if let Err(err) = sink.try_seek(Duration::from_secs_f64(position_secs)) {
+    if let Err(err) = sink.try_seek(position) {
         eprintln!(
             "[AudioPlayer] Native seek to {position_secs:.3}s failed: {err:?}; using sequential fallback"
         );
-        return open_session_at_by_skip(
-            path,
-            position_secs,
-            volume,
-            eq_params,
-            normalization_params,
-            gain_db,
-            peak,
-        );
+        return open_session_at_by_skip(request, eq_params, normalization_params);
     }
-    sink.play();
-
     Ok((AudioSession { output, sink }, spec, output_summary, false))
 }
 
 pub(crate) fn open_session_at_by_skip(
-    path: &str,
-    position_secs: f64,
-    volume: f32,
+    request: &SessionRestoreSpec,
     eq_params: &Arc<EqParams>,
     normalization_params: &Arc<NormalizationParams>,
-    gain_db: Option<f32>,
-    peak: Option<f32>,
 ) -> Result<(AudioSession, DecodedTrackSpec, OutputSummary, bool), String> {
+    let path = request.path.as_str();
     let file =
         File::open(path).map_err(|e| format!("[AudioPlayer] Failed to reopen '{path}': {e}"))?;
     let extension = std::path::Path::new(path)
@@ -183,39 +259,191 @@ pub(crate) fn open_session_at_by_skip(
     let sink = Sink::try_new(output.handle())
         .map_err(|e| format!("[AudioPlayer] Failed to recreate audio sink: {e}"))?;
 
-    sink.set_volume(volume);
-    let source = source.skip_duration(Duration::from_secs_f64(position_secs.max(0.0)));
-    let normalized_source =
-        NormalizationSource::new(source, Arc::clone(normalization_params), gain_db, peak);
+    let position = Duration::try_from_secs_f64(request.position_secs.max(0.0))
+        .map_err(|error| error.to_string())?;
+    sink.pause();
+    sink.set_volume(request.volume);
+    let source = source.skip_duration(position);
+    let normalized_source = NormalizationSource::new(
+        source,
+        Arc::clone(normalization_params),
+        request.gain_db,
+        request.peak,
+    );
     sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
-    sink.play();
-
     Ok((AudioSession { output, sink }, spec, output_summary, true))
 }
 
-pub(crate) fn reopen_sink_at(
-    output: &mut AudioOutput,
-    sink: &mut Sink,
-    path: &str,
-    position_secs: f64,
-    volume: f32,
-    eq_params: &Arc<EqParams>,
-    normalization_params: &Arc<NormalizationParams>,
-    gain_db: Option<f32>,
-    peak: Option<f32>,
-) -> Result<(DecodedTrackSpec, OutputSummary, bool), String> {
-    let (new_session, spec, output_summary, used_fallback) = open_session_at(
-        path,
-        position_secs,
-        volume,
-        eq_params,
-        normalization_params,
-        gain_db,
-        peak,
-    )?;
+#[cfg(test)]
+mod preload_gate_tests {
+    use super::*;
+    use crate::audio::player::test_track;
+    use crate::playback::queue::PlaybackQueue;
 
-    sink.stop();
-    *output = new_session.output;
-    *sink = new_session.sink;
-    Ok((spec, output_summary, used_fallback))
+    struct TestSource {
+        samples: std::vec::IntoIter<f32>,
+    }
+
+    impl Iterator for TestSource {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            self.samples.next()
+        }
+    }
+
+    impl Source for TestSource {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> u16 {
+            1
+        }
+
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    fn gated_source(queue: &PlaybackQueue, samples: Vec<f32>) -> PreloadGate<TestSource> {
+        let (token, _) = queue.preload_candidate().expect("next preload candidate");
+        PreloadGate::new(
+            TestSource {
+                samples: samples.into_iter(),
+            },
+            token,
+        )
+    }
+
+    #[test]
+    fn stale_preloaded_source_produces_no_audible_samples_after_queue_edit() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![
+            test_track("A", 10.0),
+            test_track("B", 20.0),
+            test_track("C", 30.0),
+        ]);
+        let mut source = gated_source(&queue, vec![0.5, 0.5, 0.5]);
+
+        assert_eq!(source.next(), Some(0.5));
+        queue.remove(1); // remove B while its source is already appended
+        assert_eq!(source.next(), None);
+        assert_eq!(source.next(), None);
+    }
+
+    #[test]
+    fn promoted_preloaded_source_stays_audible_after_queue_cursor_commit() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let (token, _) = queue.preload_candidate().unwrap();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.25, 0.25].into_iter(),
+            },
+            token.clone(),
+        );
+
+        assert_eq!(
+            queue
+                .commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+        assert_eq!(source.next(), Some(0.25));
+        assert_eq!(source.next(), Some(0.25));
+    }
+
+    #[test]
+    fn stale_preload_replacement_stays_silent_until_promotion_commits() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let (mut token, _) = queue.preload_candidate().unwrap();
+        token.hold_until_promotion();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.5, 0.5].into_iter(),
+            },
+            token.clone(),
+        );
+
+        assert_eq!(token.gate_state(), PreloadGateState::Held);
+        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(source.next(), Some(0.0));
+
+        assert_eq!(
+            queue
+                .commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+        assert_eq!(source.next(), Some(0.5));
+        assert_eq!(source.next(), Some(0.5));
+    }
+
+    #[test]
+    fn holding_runtime_token_clone_silences_attached_preload_until_promotion() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let (token, _) = queue.preload_candidate().unwrap();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.5, 0.5].into_iter(),
+            },
+            token.clone(),
+        );
+
+        assert_eq!(source.next(), Some(0.5));
+        token.hold_until_promotion();
+        assert_eq!(token.gate_state(), PreloadGateState::Held);
+        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(source.next(), Some(0.0));
+
+        assert_eq!(
+            queue
+                .commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+        assert_eq!(source.next(), Some(0.5));
+    }
+
+    #[test]
+    fn invalidated_held_replacement_terminates_without_sound_before_promotion() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![
+            test_track("A", 10.0),
+            test_track("B", 20.0),
+            test_track("C", 30.0),
+        ]);
+        let (token, _) = queue.preload_candidate().unwrap();
+        token.hold_until_promotion();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.5, 0.5].into_iter(),
+            },
+            token,
+        );
+
+        queue.remove(1);
+        assert_eq!(source.next(), None);
+    }
+
+    #[test]
+    fn valid_preloaded_source_keeps_gapless_samples_after_metadata_refresh() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let mut source = gated_source(&queue, vec![0.25, 0.25]);
+
+        let mut updated = test_track("B", 20.0);
+        updated.title = "Edited title".to_string();
+        updated.replaygain_track_gain = Some(-3.0);
+        assert!(queue.refresh_track_metadata(&[updated]));
+        assert_eq!(source.next(), Some(0.25));
+        assert_eq!(source.next(), Some(0.25));
+    }
 }
