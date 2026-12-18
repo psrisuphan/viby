@@ -1332,7 +1332,7 @@ mod tests {
             update_presence_with_connect(
                 &rpc,
                 PublicationToken(1),
-                || checks.fetch_add(1, Ordering::SeqCst) < 2,
+                || checks.fetch_add(1, Ordering::SeqCst) < 1,
                 &quality,
                 &playback_state(true),
                 None,
