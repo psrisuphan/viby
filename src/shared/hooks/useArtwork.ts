@@ -143,6 +143,9 @@ export async function invalidateArtwork(): Promise<void> {
       return;
     } catch (error) {
       console.error("Failed to invalidate backend artwork cache:", error);
+      // The backend cache still holds stale entries, so reporting success or
+      // clearing only the local set would disguise a failed invalidation.
+      throw error;
     }
   }
   invalidateLocalArtwork();

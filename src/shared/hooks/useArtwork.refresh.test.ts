@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearArtworkCache, invalidateArtwork, useArtwork } from "./useArtwork";
+import {
+  clearArtworkCache,
+  getArtworkCacheSize,
+  invalidateArtwork,
+  useArtwork,
+} from "./useArtwork";
 
 const { invoke, eventListeners } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -158,4 +163,27 @@ it("reconciles a missed invalidation when the webview regains focus", async () =
   requests[1].onload?.(new Event("load"));
   await flush();
   expect(result.current.artworkUrl).not.toBe(oldUrl);
+});
+
+it("rejects a failed backend clear without invalidating local artwork state", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { result } = renderHook(() => useArtwork("clear-failure"));
+  await flush();
+  requests[0].onload?.(new Event("load"));
+  await flush();
+  const oldUrl = result.current.artworkUrl;
+  const sizeBefore = getArtworkCacheSize();
+  expect(sizeBefore).toBeGreaterThan(0);
+
+  invoke.mockRejectedValueOnce(new Error("backend cache unavailable"));
+  await act(async () => {
+    await expect(invalidateArtwork()).rejects.toThrow(
+      "backend cache unavailable",
+    );
+  });
+  await flush();
+
+  expect(requests).toHaveLength(1);
+  expect(result.current.artworkUrl).toBe(oldUrl);
+  expect(getArtworkCacheSize()).toBe(sizeBefore);
 });
