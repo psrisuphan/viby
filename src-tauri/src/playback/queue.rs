@@ -56,14 +56,6 @@ impl PreloadToken {
     }
 }
 
-impl PartialEq for PreloadToken {
-    fn eq(&self, other: &Self) -> bool {
-        self.revision == other.revision
-    }
-}
-
-impl Eq for PreloadToken {}
-
 #[derive(Clone, Debug)]
 struct QueueOrderRevision {
     revision: u64,
