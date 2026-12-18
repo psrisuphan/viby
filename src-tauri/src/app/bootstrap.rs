@@ -55,6 +55,23 @@ mod tests {
     }
 
     #[test]
+    fn artwork_cache_memory_clear_keeps_revision_until_explicit_invalidation() {
+        let mut cache = ArtworkCache::new(4, 64);
+        let epoch = cache.epoch();
+        cache.insert_if_current(epoch, "one".into(), (vec![1; 3], "image/png".into()));
+        assert_eq!(cache.revision(), 0);
+
+        cache.clear();
+        assert!(cache.get("one").is_none());
+        assert_eq!(cache.revision(), 0);
+        assert!(cache.epoch() > epoch);
+
+        let revision = cache.invalidate();
+        assert_eq!(revision, 1);
+        assert_eq!(cache.revision(), 1);
+    }
+
+    #[test]
     fn artwork_cache_rejects_raw_and_sized_writes_from_before_clear() {
         let mut cache = ArtworkCache::new(4, 64);
         let before_clear = cache.epoch();

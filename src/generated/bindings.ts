@@ -42,10 +42,13 @@ export const commands = {
    *    3. Extracts metadata from each file
    *    4. Stores/updates tracks in the database
    *    5. Removes missing tracks only under fully traversed roots without metadata
-   *       failures. Existing subtrees with no supported audio remain protected,
-   *       since an empty directory can also be an offline mount. Removing the
-   *       last audio file from an existing directory therefore retains its prior
-   *       tracks until audio returns or the library folder is explicitly removed.
+   *       failures. Failed roots protect their unseen paths even beneath a
+   *       successful ancestor, while completed successful descendant roots still
+   *       prune their own scope. Existing subtrees with no supported audio remain
+   *       protected, since an empty directory can also be an offline mount.
+   *       Removing the last audio file from an existing directory therefore
+   *       retains its prior tracks until audio returns or the library folder is
+   *       explicitly removed.
    */
   scanLibrary: () => __TAURI_INVOKE<ScanPayload_Serialize>("scan_library"),
   analyzeMissingNormalization: () =>
@@ -105,7 +108,9 @@ export const commands = {
       data: string;
       mime_type: string;
     } | null>("get_track_artwork", { trackId, size }),
-  clearArtworkCache: () => __TAURI_INVOKE<null>("clear_artwork_cache"),
+  clearArtworkCache: () => __TAURI_INVOKE<number>("clear_artwork_cache"),
+  getArtworkCacheRevision: () =>
+    __TAURI_INVOKE<number>("get_artwork_cache_revision"),
   getRecentlyPlayed: () => __TAURI_INVOKE<Track[]>("get_recently_played"),
   getTopArtistsPlayed: () =>
     __TAURI_INVOKE<TopArtist[]>("get_top_artists_played"),
@@ -216,16 +221,19 @@ export const commands = {
       gains,
     }),
   previewTrackEqOverride: (
+    trackId: string,
     enabled: boolean,
     preampDb: number | null,
     gains: (number | null)[],
   ) =>
     __TAURI_INVOKE<null>("preview_track_eq_override", {
+      trackId,
       enabled,
       preampDb,
       gains,
     }),
-  clearTrackEqOverride: () => __TAURI_INVOKE<void>("clear_track_eq_override"),
+  clearTrackEqOverride: (trackId: string) =>
+    __TAURI_INVOKE<null>("clear_track_eq_override", { trackId }),
   deleteTrackEqOverride: (trackId: string) =>
     __TAURI_INVOKE<null>("delete_track_eq_override", { trackId }),
   /**
@@ -409,6 +417,9 @@ export const commands = {
 
 /** Events */
 export const events = {
+  artworkCacheInvalidated: makeEvent<ArtworkCacheInvalidated>(
+    "artwork-cache-invalidated",
+  ),
   frontendVisibilityChanged: makeEvent<FrontendVisibilityChanged>(
     "frontend-visibility-changed",
   ),
@@ -465,6 +476,8 @@ export type Artist = {
   /**  Total track count across all albums */
   track_count: number;
 };
+
+export type ArtworkCacheInvalidated = number;
 
 /**  Artwork returned to the frontend: base64-encoded image data plus its MIME type. */
 export type ArtworkPayload = {
@@ -671,12 +684,16 @@ export type QueueChanged = QueuePayload;
 export type QueuePayload = {
   tracks: Track[];
   current_index: number | null;
+  /**  Backend queue revision for ordering events and snapshots. */
+  revision: number;
 };
 
 export type QueuePositionChanged = QueuePositionPayload;
 
 export type QueuePositionPayload = {
   current_index: number | null;
+  /**  Backend queue revision for ordering cursor events and snapshots. */
+  revision: number;
 };
 
 /**

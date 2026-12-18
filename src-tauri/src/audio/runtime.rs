@@ -8,32 +8,35 @@ use rodio::{Sink, Source};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::FrontendVisible;
-use crate::audio::eq::{BAND_COUNT, EqParams, EqSource};
+use crate::audio::eq::{EqParams, EqSource, TrackEqProfile};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
 use crate::audio::session::{
-    AudioSession, DecodedTrackSpec, PreloadOutcome, SessionRestoreSpec, TRACK_START_FADE,
-    append_decoded_track, normalized_seek_position, open_session_at, stop_audio_session,
+    AudioSession, DecodedTrackSpec, PreloadDecodeOutcome, SessionRestoreSpec, TRACK_START_FADE,
+    append_preloaded_source, decode_preload_track, normalized_seek_position, open_session_at,
+    stop_audio_session,
 };
 use crate::integrations::media::queue_metadata;
 use crate::library::database::Database;
-use crate::models::{PlaybackProgressPayload, QueuePositionPayload, Track, TrackEqOverride};
+use crate::models::{
+    PlaybackProgressPayload, PlaybackState, QueuePositionPayload, Track, TrackEqOverride,
+};
 use crate::playback::advance::AdvanceOutcome;
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::playback::queue::{PlaybackQueue, PreloadToken, QueueState};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, SourceOwnership,
-    lock_playback_transition,
+    try_lock_playback_transition,
 };
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, LoadTrackRequest, PlaybackSignature,
-    TrackedMutex, advance_progress_generation, advance_progress_sequence, apply_volume_transition,
-    audio_command_timeout, audio_output_should_release, clear_playback_if_owned, debug_log_event,
-    emit_playback_state, media_progress_due, playback_debug_enabled, playback_progress_due,
-    playback_signature, playback_state_from_inner, publish_command_state, record_play,
-    restore_volume_state, update_output_state,
+    TrackedMutex, advance_progress_generation, advance_progress_sequence, advance_track_revision,
+    apply_volume_transition, audio_command_timeout, audio_output_should_release,
+    clear_playback_if_owned, debug_log_event, emit_playback_state, media_progress_due,
+    playback_debug_enabled, playback_progress_due, playback_signature, playback_state_from_inner,
+    publish_command_state, record_play, restore_volume_state, update_output_state,
 };
 
 mod load_queue;
@@ -335,6 +338,63 @@ fn apply_preload_handoff(
     outcome
 }
 
+#[cfg(test)]
+pub(crate) fn promote_queued_track_for_tests(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    sink_pos: f64,
+) -> Result<bool, crate::error::AppError> {
+    promote_queued_track_for_tests_with_history(player, queue, sink_pos, |_| {})
+}
+
+#[cfg(test)]
+pub(crate) fn promote_queued_track_for_tests_with_history(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    sink_pos: f64,
+    record_history: impl FnOnce(&str),
+) -> Result<bool, crate::error::AppError> {
+    let transition = crate::playback::transition::lock_playback_transition()?;
+    assert!(crate::playback::transition::playback_transition_is_locked());
+    let promoted =
+        player.with_inner_for_tests(|inner| -> Result<Option<String>, crate::error::AppError> {
+            let Ok(mut q) = queue.0.lock() else {
+                return Ok(None);
+            };
+            let Ok(mut state) = inner.lock() else {
+                return Ok(None);
+            };
+            let Some((token, candidate)) = q.preload_candidate() else {
+                return Ok(None);
+            };
+            let candidate_id = candidate.id.clone();
+            if state
+                .queued_track
+                .as_ref()
+                .is_none_or(|queued| queued.id != candidate_id)
+            {
+                return Ok(None);
+            }
+            let mut preload_token = Some(token.clone());
+            let outcome = apply_preload_handoff(
+                PreloadHandoff::Commit,
+                token,
+                &mut q,
+                &mut preload_token,
+                &mut state,
+                sink_pos,
+                true,
+            );
+            Ok(outcome.promoted.map(|(track_id, _)| track_id))
+        })?;
+    let Some(track_id) = promoted else {
+        drop(transition);
+        return Ok(false);
+    };
+    finish_gapless_promotion(transition, || record_history(&track_id));
+    Ok(true)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NaturalEofResolution {
     Idle,
@@ -418,6 +478,10 @@ fn apply_recovered_state(
     update_output_state(state, output_summary);
 }
 
+// Preload commit needs the queue, player state, occurrence identity, decoded
+// spec, and per-source EQ reconciliation args; grouping them would only add
+// wrapper boilerplate at every call site.
+#[allow(clippy::too_many_arguments)]
 fn commit_preload_metadata(
     queue: &PlaybackQueue,
     state: &mut AudioPlayerInner,
@@ -426,6 +490,8 @@ fn commit_preload_metadata(
     generation: u64,
     decoded_track: &Track,
     spec: DecodedTrackSpec,
+    track_eq: Arc<EqParams>,
+    latest_profile: Option<Option<TrackEqProfile>>,
 ) -> bool {
     if !state.is_owned_by(source_load_id)
         || state.progress_generation != generation
@@ -448,8 +514,12 @@ fn commit_preload_metadata(
     if fresh.id != decoded_track.id || fresh.file_path != decoded_track.file_path {
         return false;
     }
+    if let Some(profile) = latest_profile {
+        track_eq.set_track_override(profile);
+    }
     state.queued_path = Some(fresh.file_path.clone());
     state.queued_track = Some(fresh.clone());
+    state.queued_track_eq = Some(track_eq);
     state.queued_sample_rate = Some(spec.sample_rate);
     state.queued_channels = Some(spec.channels);
     state.queued_bits_per_sample = spec.bits_per_sample;
@@ -543,6 +613,126 @@ fn publish_progress_update(
     }
 }
 
+enum PeriodicPublish<T> {
+    Busy,
+    Skipped,
+    Published(T),
+}
+
+/// Capture and publish player state under a best-effort transition lock so a
+/// periodic snapshot can never be emitted after an alias reconciliation that
+/// already published newer track identities.
+fn publish_with_transition_try_lock<P, T>(
+    inner: &TrackedMutex<AudioPlayerInner>,
+    capture: impl FnOnce(&mut AudioPlayerInner) -> Option<P>,
+    publish: impl FnOnce(&P) -> T,
+) -> PeriodicPublish<T> {
+    let Some(_transition) = try_lock_playback_transition() else {
+        return PeriodicPublish::Busy;
+    };
+    let Ok(mut state) = inner.lock() else {
+        return PeriodicPublish::Skipped;
+    };
+    let Some(payload) = capture(&mut state) else {
+        return PeriodicPublish::Skipped;
+    };
+    drop(state);
+    PeriodicPublish::Published(publish(&payload))
+}
+
+fn publish_progress_with_transition_lock<T>(
+    inner: &TrackedMutex<AudioPlayerInner>,
+    source_load_id: Option<LoadId>,
+    sink_position_secs: f64,
+    now: Instant,
+    publish: impl FnOnce(&PlaybackProgressPayload) -> T,
+) -> PeriodicPublish<T> {
+    publish_with_transition_try_lock(
+        inner,
+        |state| {
+            if !state.is_playing || !state.is_owned_by(source_load_id) {
+                return None;
+            }
+            update_position_from_sink(state, sink_position_secs, now);
+            advance_progress_sequence(state);
+            Some(PlaybackProgressPayload {
+                position_secs: state.position_secs,
+                duration_secs: state.duration_secs,
+                generation: state.progress_generation,
+                sequence: state.progress_sequence,
+            })
+        },
+        publish,
+    )
+}
+
+fn resolve_pending_load_target(
+    state: &AudioPlayerInner,
+    load_id: LoadId,
+    fallback_path: &str,
+    fallback_track: &Track,
+) -> Option<(String, Track)> {
+    if !state.is_load(load_id) {
+        return None;
+    }
+    Some(
+        state
+            .pending_load
+            .as_ref()
+            .filter(|pending| pending.load_id == load_id)
+            .map(|pending| (pending.path.clone(), pending.track.clone()))
+            .unwrap_or_else(|| (fallback_path.to_string(), fallback_track.clone())),
+    )
+}
+
+struct LoadedTrackInstall<'a> {
+    load_id: LoadId,
+    fallback_path: &'a str,
+    fallback_track: &'a Track,
+    play_after_load: bool,
+    seek_after_load: Option<f64>,
+    current_baseline: f64,
+    source_spec: DecodedTrackSpec,
+    output_summary: &'a OutputSummary,
+    seek_used_fallback: bool,
+}
+
+fn install_loaded_track_state(
+    state: &mut AudioPlayerInner,
+    install: LoadedTrackInstall<'_>,
+) -> bool {
+    let Some((path, track)) = resolve_pending_load_target(
+        state,
+        install.load_id,
+        install.fallback_path,
+        install.fallback_track,
+    ) else {
+        return false;
+    };
+    advance_track_revision(state);
+    state.is_playing = install.play_after_load;
+    state.duration_secs = track.duration_secs;
+    state.current_track = Some(track);
+    state.sink_baseline_secs = install.current_baseline;
+    state.position_secs = install.seek_after_load.unwrap_or(0.0);
+    state.current_path = Some(path);
+    state.clear_queued();
+    state.sample_rate = install.source_spec.sample_rate;
+    state.channels = install.source_spec.channels;
+    state.bits_per_sample = install.source_spec.bits_per_sample;
+    update_output_state(state, install.output_summary);
+    state.seek_position_offset = install
+        .seek_after_load
+        .filter(|_| install.seek_used_fallback)
+        .unwrap_or(0.0);
+    state.seek_guard_until = install
+        .seek_after_load
+        .filter(|_| !install.seek_used_fallback)
+        .map(|_| Instant::now() + Duration::from_millis(50));
+    state.pending_load = None;
+    true
+}
+
 // Only the worker owns the output session and its scheduling state.
 struct AudioRuntime {
     app_handle: AppHandle,
@@ -565,6 +755,7 @@ struct AudioRuntime {
     last_progress_emit: Instant,
     last_progress_event: Instant,
     pending_state_emit: bool,
+    deferred_promotion: bool,
     last_media_progress_update: Option<Instant>,
     last_sink_pos: f64,
     stalled_since: Option<Instant>,
@@ -602,12 +793,21 @@ pub(crate) fn run_audio_thread(
         last_progress_emit: Instant::now(),
         last_progress_event: Instant::now(),
         pending_state_emit: false,
+        deferred_promotion: false,
         last_media_progress_update: None,
         last_sink_pos: 0.0,
         stalled_since: None,
         last_recovery_attempt: None,
     }
     .run();
+}
+
+fn finish_gapless_promotion(
+    transition: std::sync::MutexGuard<'static, ()>,
+    publish_promotion: impl FnOnce(),
+) {
+    publish_promotion();
+    drop(transition);
 }
 
 impl AudioRuntime {
@@ -688,72 +888,98 @@ impl AudioRuntime {
 
     fn flush_pending_state(&mut self) {
         let state_emit_now = Instant::now();
-        if pending_state_emit_due(
+        if !pending_state_emit_due(
             self.pending_state_emit,
             self.last_progress_emit,
             state_emit_now,
         ) {
-            let sink_position = self
-                .session
-                .as_ref()
-                .map(|active| active.sink.get_pos().as_secs_f64());
-            let source_load_id = self.source_load_id;
-            let pending = self.inner.lock().ok().map(|mut state| {
+            return;
+        }
+        let sink_position = self
+            .session
+            .as_ref()
+            .map(|active| active.sink.get_pos().as_secs_f64());
+        let source_load_id = self.source_load_id;
+        let global_eq_params = Arc::clone(&self.global_eq_params);
+        let app_handle = self.app_handle.clone();
+        let mut next_progress_event = self.last_progress_event;
+        let outcome = publish_with_transition_try_lock(
+            &self.inner,
+            |state| {
                 refresh_state_progress_for_publication(
                     state.is_playing,
                     sink_position.filter(|_| state.is_owned_by(source_load_id)),
-                    &mut self.last_progress_event,
+                    &mut next_progress_event,
                     state_emit_now,
                     |sink_position| {
-                        update_position_from_sink(&mut state, sink_position, state_emit_now);
+                        update_position_from_sink(state, sink_position, state_emit_now);
                     },
                 );
-                advance_progress_sequence(&mut state);
-                (
-                    playback_state_from_inner(&state, &self.eq_params),
-                    playback_signature(&state),
-                )
-            });
-            if let Some((playback_state, signature)) = pending {
-                let now = publish_command_state(&self.app_handle, &playback_state);
+                advance_progress_sequence(state);
+                Some((
+                    playback_state_from_inner(state, state.active_eq_params(&global_eq_params)),
+                    playback_signature(state),
+                ))
+            },
+            |(playback_state, signature)| {
+                let now = publish_command_state(&app_handle, playback_state);
+                (signature.clone(), now)
+            },
+        );
+        match outcome {
+            PeriodicPublish::Published((signature, now)) => {
+                self.last_progress_event = next_progress_event;
                 self.last_emit_sig = Some(signature);
                 self.last_progress_emit = now;
                 self.last_media_progress_update = Some(now);
                 self.pending_state_emit = false;
+            }
+            PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                // Retry after the minimum publication interval instead of
+                // spinning while a transition owns the lock.
+                self.last_progress_emit = state_emit_now;
             }
         }
     }
     fn publish_due_progress(&mut self, is_playing: bool, now: Instant) {
         // Check deadlines before waiting for another command. A continuously
         // ready receiver must not starve the 10 Hz progress stream.
-        if progress_publication_due(
+        if !progress_publication_due(
             is_playing,
             self.session.is_some(),
             self.last_progress_event,
             now,
-        ) && let Some(active) = self.session.as_ref()
-        {
-            let progress = self.inner.lock().ok().and_then(|mut state| {
-                if !state.is_playing || !self.owns_state(&state) {
-                    return None;
-                }
-                update_position_from_sink(&mut state, active.sink.get_pos().as_secs_f64(), now);
-                advance_progress_sequence(&mut state);
-                Some(PlaybackProgressPayload {
-                    position_secs: state.position_secs,
-                    duration_secs: state.duration_secs,
-                    generation: state.progress_generation,
-                    sequence: state.progress_sequence,
-                })
-            });
-            if let Some(progress) = progress {
-                publish_progress_update(
-                    &self.app_handle,
-                    &progress,
-                    &mut self.last_media_progress_update,
-                    now,
-                );
+        ) {
+            return;
+        }
+        let Some(sink_position) = self
+            .session
+            .as_ref()
+            .map(|active| active.sink.get_pos().as_secs_f64())
+        else {
+            return;
+        };
+        let source_load_id = self.source_load_id;
+        let app_handle = self.app_handle.clone();
+        let mut media_progress_update = self.last_media_progress_update;
+        let outcome = publish_progress_with_transition_lock(
+            &self.inner,
+            source_load_id,
+            sink_position,
+            now,
+            |progress| {
+                publish_progress_update(&app_handle, progress, &mut media_progress_update, now);
+                media_progress_update
+            },
+        );
+        match outcome {
+            PeriodicPublish::Published(updated_media_progress) => {
+                self.last_media_progress_update = updated_media_progress;
                 self.last_progress_event = now;
+            }
+            PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                // Defer without advancing the deadline so the next loop retries
+                // once the transition lock is available.
             }
         }
     }
@@ -781,6 +1007,7 @@ impl AudioRuntime {
             }
 
             AudioCommand::RestoreVolumePreferences(preferences_snapshot, done) => {
+                let transition = try_lock_playback_transition();
                 let command_update = self.inner.lock().ok().map(|mut state| {
                     let volume = restore_volume_state(&mut state, &preferences_snapshot);
                     self.preferences.update_volume(
@@ -792,18 +1019,26 @@ impl AudioRuntime {
                         active.sink.set_volume(volume);
                     }
                     (
-                        playback_state_from_inner(&state, &self.eq_params),
+                        playback_state_from_inner(
+                            &state,
+                            state.active_eq_params(&self.global_eq_params),
+                        ),
                         playback_signature(&state),
                     )
                 });
                 if let Some((mut playback_state, signature)) = command_update {
-                    emit_playback_state(&self.app_handle, &mut playback_state);
-                    self.last_emit_sig = Some(signature);
-                    self.last_progress_emit = Instant::now();
+                    if transition.is_some() {
+                        emit_playback_state(&self.app_handle, &mut playback_state);
+                        self.last_emit_sig = Some(signature);
+                        self.last_progress_emit = Instant::now();
+                    } else {
+                        self.pending_state_emit = true;
+                    }
                     let _ = done.send(Ok(()));
                 } else {
                     let _ = done.send(Err("Could not apply playback preferences".to_string()));
                 }
+                drop(transition);
             }
 
             AudioCommand::Shutdown(done) => return self.shutdown(done),
@@ -863,14 +1098,16 @@ impl AudioRuntime {
         let LoadTrackRequest {
             load_id,
             ticket,
-            path,
-            track,
+            path: request_path,
+            track: request_track,
             mut prepared_source,
             track_eq_override,
         } = request;
-        if !self.inner.lock().is_ok_and(|state| state.is_load(load_id)) {
+        let Some((mut path, mut track)) = self.inner.lock().ok().and_then(|state| {
+            resolve_pending_load_target(&state, load_id, &request_path, request_track.as_ref())
+        }) else {
             return ControlFlow::Continue(());
-        }
+        };
         if skipped_loads > 0 && playback_debug_enabled() {
             debug_log_event(
                 "audio_thread",
@@ -991,11 +1228,16 @@ impl AudioRuntime {
             sink.set_volume(state.volume);
         }
 
-        apply_track_eq_for_load(
-            &self.eq_params,
-            &self.global_eq_params,
-            track_eq_override.as_ref(),
-        );
+        if let Some((latest_path, latest_track)) = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|state| resolve_pending_load_target(&state, load_id, &path, &track))
+        {
+            path = latest_path;
+            track = latest_track;
+        }
+        let track_eq = track_eq_for_source(&self.global_eq_params, track_eq_override.as_ref());
 
         debug_log_event("audio_thread", "Creating EqSource and appending to sink");
         let normalized_source = NormalizationSource::new(
@@ -1004,7 +1246,7 @@ impl AudioRuntime {
             track.replaygain_track_gain,
             track.replaygain_track_peak,
         );
-        let eq_source = EqSource::new(normalized_source, Arc::clone(&self.eq_params));
+        let eq_source = EqSource::new(normalized_source, Arc::clone(&track_eq));
         sink.append(eq_source.fade_in(TRACK_START_FADE));
         debug_log_event("audio_thread", "Source appended to sink");
 
@@ -1027,11 +1269,7 @@ impl AudioRuntime {
                     gain_db: track.replaygain_track_gain,
                     peak: track.replaygain_track_peak,
                 };
-                match open_session_at(
-                    &fallback_request,
-                    &self.eq_params,
-                    &self.normalization_params,
-                ) {
+                match open_session_at(&fallback_request, &track_eq, &self.normalization_params) {
                     Ok((new_session, _, reopened_summary, used_fallback)) => {
                         sink.stop();
                         output = new_session.output;
@@ -1055,33 +1293,55 @@ impl AudioRuntime {
             sink.get_pos().as_secs_f64()
         };
 
-        {
+        let installed = {
             let Ok(mut state) = self.inner.lock() else {
                 return ControlFlow::Break(());
             };
-            if !state.is_load(load_id) {
-                return ControlFlow::Continue(());
+            let installed = install_loaded_track_state(
+                &mut state,
+                LoadedTrackInstall {
+                    load_id,
+                    fallback_path: &path,
+                    fallback_track: &track,
+                    play_after_load,
+                    seek_after_load,
+                    current_baseline,
+                    source_spec,
+                    output_summary: &output_summary,
+                    seek_used_fallback,
+                },
+            );
+            if installed {
+                // Reconcile the profile captured when the load was requested with
+                // the latest persisted mirror while the player lock is held. A
+                // save/delete racing with this load either lands before this read
+                // or waits for the lock and updates the same shared EqParams after.
+                let profile_track_id = state
+                    .current_track
+                    .as_ref()
+                    .map(|current| current.id.clone())
+                    .unwrap_or_else(|| track.id.clone());
+                let latest_profile = match self.app_handle.try_state::<Database>() {
+                    Some(db) => db.cached_track_eq_profile(&profile_track_id),
+                    None => track_eq_override.as_ref().map(|override_| {
+                        TrackEqProfile::from_slice(
+                            override_.enabled,
+                            override_.preamp_db,
+                            &override_.gains,
+                        )
+                    }),
+                };
+                track_eq.set_track_override(latest_profile);
+                state.active_track_eq = Some(Arc::clone(&track_eq));
+                self.eq_params = Arc::clone(&track_eq);
+                if play_after_load {
+                    sink.play();
+                }
             }
-            if play_after_load {
-                sink.play();
-            }
-            state.is_playing = play_after_load;
-            state.current_track = Some(track.as_ref().clone());
-            state.duration_secs = track.duration_secs;
-            state.sink_baseline_secs = current_baseline;
-            state.position_secs = seek_after_load.unwrap_or(0.0);
-            state.current_path = Some(path.clone());
-            state.clear_queued();
-            state.sample_rate = source_spec.sample_rate;
-            state.channels = source_spec.channels;
-            state.bits_per_sample = source_spec.bits_per_sample;
-            update_output_state(&mut state, &output_summary);
-            state.seek_position_offset = seek_after_load
-                .filter(|_| seek_used_fallback)
-                .unwrap_or(0.0);
-            state.seek_guard_until = seek_after_load
-                .filter(|_| !seek_used_fallback)
-                .map(|_| Instant::now() + Duration::from_millis(50));
+            installed
+        };
+        if !installed {
+            return ControlFlow::Continue(());
         }
 
         if playback_debug_enabled() {
@@ -1199,6 +1459,7 @@ impl AudioRuntime {
         self.source_ticket = None;
         self.source_load_id = None;
         self.preload_token = None;
+        self.eq_params = Arc::clone(&self.global_eq_params);
         self.preload_deferred = false;
         self.eof_retry_pending = false;
         self.release_after_track_end = false;
@@ -1302,19 +1563,32 @@ impl AudioRuntime {
 
     fn handle_timeout(&mut self) {
         if self.pending_state_emit && self.session.is_none() {
-            let command_update = self.inner.lock().ok().map(|mut state| {
-                advance_progress_sequence(&mut state);
-                (
-                    playback_state_from_inner(&state, &self.eq_params),
-                    playback_signature(&state),
-                )
-            });
-            if let Some((playback_state, signature)) = command_update {
-                let now = publish_command_state(&self.app_handle, &playback_state);
-                self.last_emit_sig = Some(signature);
-                self.last_progress_emit = now;
-                self.last_media_progress_update = Some(now);
-                self.pending_state_emit = false;
+            let global_eq_params = Arc::clone(&self.global_eq_params);
+            let app_handle = self.app_handle.clone();
+            let outcome = publish_with_transition_try_lock(
+                &self.inner,
+                |state| {
+                    advance_progress_sequence(state);
+                    Some((
+                        playback_state_from_inner(state, state.active_eq_params(&global_eq_params)),
+                        playback_signature(state),
+                    ))
+                },
+                |(playback_state, signature)| {
+                    let now = publish_command_state(&app_handle, playback_state);
+                    (signature.clone(), now)
+                },
+            );
+            match outcome {
+                PeriodicPublish::Published((signature, now)) => {
+                    self.last_emit_sig = Some(signature);
+                    self.last_progress_emit = now;
+                    self.last_media_progress_update = Some(now);
+                    self.pending_state_emit = false;
+                }
+                PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                    self.last_progress_emit = Instant::now();
+                }
             }
         }
 
@@ -1324,8 +1598,11 @@ impl AudioRuntime {
         };
         let sink_pos = active.sink.get_pos().as_secs_f64();
         self.recover_stalled_output(sink_pos);
+        self.deferred_promotion = false;
         let stale_handoff = self.promote_and_preload(sink_pos);
-        self.check_track_completion(stale_handoff || self.eof_retry_pending);
+        if !self.deferred_promotion {
+            self.check_track_completion(stale_handoff || self.eof_retry_pending);
+        }
         self.publish_updates();
     }
 
@@ -1447,50 +1724,56 @@ impl AudioRuntime {
                 HeldPreloadStart::SkipRevoked => return,
             }
         }
-        self.preload_deferred = false;
-        self.clear_preload();
-        let Some(active) = self.session.as_ref() else {
-            return;
-        };
-        let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
-            return;
-        };
-        let lookup = {
-            let Ok(q) = queue_state.0.lock() else {
-                return;
-            };
-            let Ok(state) = self.inner.lock() else {
-                return;
-            };
-            lookup_preload_candidate(&q, &state, self.owns_state(&state))
-        };
-        let (token, next_track, generation) = match lookup {
-            PreloadCandidateLookup::Ready {
-                token,
-                track,
-                generation,
-            } => (token, *track, generation),
-            PreloadCandidateLookup::CursorMismatch => {
-                // The queue handoff may not have completed when this source
-                // was loaded; retry once the runtime observes the new cursor.
+        // Snapshot the candidate and clear any stale preload under the
+        // transition lock so alias reconciliation cannot interleave with the
+        // queue/player identity check. File open and decoder probing happen
+        // outside this lock below.
+        let (token, next_track, generation, output) = {
+            let Some(_transition) = try_lock_playback_transition() else {
                 self.preload_deferred = true;
                 return;
+            };
+            self.preload_deferred = false;
+            self.clear_preload();
+            let Some(active) = self.session.as_ref() else {
+                return;
+            };
+            let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
+                return;
+            };
+            let lookup = {
+                let Ok(q) = queue_state.0.lock() else {
+                    return;
+                };
+                let Ok(state) = self.inner.lock() else {
+                    return;
+                };
+                lookup_preload_candidate(&q, &state, self.owns_state(&state))
+            };
+            let (token, next_track, generation) = match lookup {
+                PreloadCandidateLookup::Ready {
+                    token,
+                    track,
+                    generation,
+                } => (token, *track, generation),
+                PreloadCandidateLookup::CursorMismatch => {
+                    // The queue handoff may not have completed when this source
+                    // was loaded; retry once the runtime observes the new cursor.
+                    self.preload_deferred = true;
+                    return;
+                }
+                PreloadCandidateLookup::Unavailable => return,
+            };
+            if hold_until_promotion {
+                token.hold_until_promotion();
             }
-            PreloadCandidateLookup::Unavailable => return,
+            let output = active.output.summary().clone();
+            (token, next_track, generation, output)
         };
-        if hold_until_promotion {
-            token.hold_until_promotion();
-        }
-        let spec = match append_decoded_track(
-            &active.sink,
-            &next_track,
-            &self.eq_params,
-            &self.normalization_params,
-            active.output.summary(),
-            token.clone(),
-        ) {
-            Ok(PreloadOutcome::Appended(spec)) => spec,
-            Ok(PreloadOutcome::Skipped { spec, reason }) => {
+        let next_eq = preload_eq(&self.app_handle, &self.global_eq_params, &next_track.id);
+        let decoded = match decode_preload_track(&next_track, &output) {
+            Ok(PreloadDecodeOutcome::Ready(decoded)) => decoded,
+            Ok(PreloadDecodeOutcome::Skipped { spec, reason }) => {
                 debug_log_event(
                     "audio_thread",
                     &format!("Preload skipped: {reason}; next spec={spec:?}"),
@@ -1502,6 +1785,19 @@ impl AudioRuntime {
                 return;
             }
         };
+        // Revalidate the snapshot and install the decoded source under the
+        // transition lock so queue edits, seeks, and alias merges are observed
+        // atomically with metadata publication.
+        let Some(_transition) = try_lock_playback_transition() else {
+            self.preload_deferred = true;
+            return;
+        };
+        let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
+            return;
+        };
+        let Some(active) = self.session.as_ref() else {
+            return;
+        };
         let Ok(q) = queue_state.0.lock() else {
             self.preload_token = None;
             self.preload_deferred = true;
@@ -1512,17 +1808,57 @@ impl AudioRuntime {
             self.preload_deferred = true;
             return;
         };
+        let owns_state = self.owns_state(&state);
+        let fresh_track = match lookup_preload_candidate(&q, &state, owns_state) {
+            PreloadCandidateLookup::Ready {
+                token: fresh_token,
+                track,
+                generation: fresh_generation,
+            } if token.is_current()
+                && fresh_token.is_current()
+                && fresh_generation == generation
+                && track.id == next_track.id
+                && track.file_path == next_track.file_path
+                && track.file_size == next_track.file_size
+                && track.file_modified_unix == next_track.file_modified_unix =>
+            {
+                *track
+            }
+            PreloadCandidateLookup::Ready { .. } | PreloadCandidateLookup::CursorMismatch => {
+                self.preload_deferred = true;
+                return;
+            }
+            PreloadCandidateLookup::Unavailable => return,
+        };
         let source_load_id = self.source_load_id;
+        // Refresh under the player lock so a save/delete racing with preload
+        // decode either updates the mirror before this read or waits for the
+        // lock and patches the committed queued EqParams.
+        let latest_profile = self
+            .app_handle
+            .try_state::<Database>()
+            .map(|db| db.cached_track_eq_profile(&next_track.id));
         let committed = commit_preload_metadata(
             &q,
             &mut state,
             source_load_id,
             &token,
             generation,
-            &next_track,
-            spec,
+            &fresh_track,
+            decoded.spec(),
+            Arc::clone(&next_eq),
+            latest_profile,
         );
-        let owns_state = self.owns_state(&state);
+        if committed {
+            append_preloaded_source(
+                &active.sink,
+                &fresh_track,
+                decoded,
+                &next_eq,
+                &self.normalization_params,
+                token.clone(),
+            );
+        }
         settle_preload_commit(
             committed,
             token,
@@ -1593,7 +1929,8 @@ impl AudioRuntime {
         let Some(queue) = self.app_handle.try_state::<QueueState>() else {
             return false;
         };
-        let Ok(transition) = lock_playback_transition() else {
+        let Some(transition) = try_lock_playback_transition() else {
+            self.deferred_promotion = true;
             return false;
         };
         let (promoted, ended, reload_preload) = {
@@ -1618,7 +1955,11 @@ impl AudioRuntime {
             if handoff == PreloadHandoff::PendingPlay && token.is_current() {
                 token.hold_until_promotion();
             }
-            let outcome = apply_preload_handoff(
+            let PreloadHandoffOutcome {
+                promoted,
+                ended,
+                reload_preload,
+            } = apply_preload_handoff(
                 handoff,
                 token,
                 &mut q,
@@ -1627,23 +1968,34 @@ impl AudioRuntime {
                 sink_pos,
                 owns_state,
             );
-            clear_eof_retry_after_promotion(
-                &mut self.eof_retry_pending,
-                outcome.promoted.is_some(),
-            );
-            if outcome.promoted.is_some() {
+            let active_eq = if promoted.is_some() {
+                state.active_track_eq.clone()
+            } else {
+                None
+            };
+            clear_eof_retry_after_promotion(&mut self.eof_retry_pending, promoted.is_some());
+            if promoted.is_some() {
                 self.source_load_id = Some(state.load_id);
             }
-            if outcome.ended && !active.sink.empty() {
+            if ended && !active.sink.empty() {
                 active.sink.stop();
             }
-            (outcome.promoted, outcome.ended, outcome.reload_preload)
+            (
+                promoted.map(|(track_id, payload)| (track_id, active_eq, payload)),
+                ended,
+                reload_preload,
+            )
         };
 
-        if let Some((track_id, payload)) = promoted {
-            emit_queue_position_changed(&self.app_handle, &payload);
-            drop(transition);
-            record_play(&self.app_handle, &track_id);
+        if let Some((track_id, active_eq, payload)) = promoted {
+            self.eq_params = active_eq.unwrap_or_else(|| Arc::clone(&self.global_eq_params));
+            finish_gapless_promotion(transition, || {
+                emit_queue_position_changed(&self.app_handle, &payload);
+                // Record history before releasing the transition lock so an
+                // alias merge cannot install aliases between promotion and the
+                // play record and then fail to roll them back in time.
+                record_play(&self.app_handle, &track_id);
+            });
             self.pending_state_emit = true;
             self.preload_next(false);
             false
@@ -1732,125 +2084,201 @@ impl AudioRuntime {
     }
 
     fn publish_updates(&mut self) {
-        let mut state_to_emit = None;
-        let mut progress_to_emit = None;
-        if let Ok(mut state) = self.inner.lock() {
-            let sig = playback_signature(&state);
-            let changed = self.pending_state_emit || self.last_emit_sig.as_ref() != Some(&sig);
-            let now = Instant::now();
-            let since_last = now.duration_since(self.last_progress_emit);
-            let min_elapsed = since_last >= PLAYBACK_STATE_MIN_INTERVAL;
-            let progress_due =
-                playback_progress_due(self.last_progress_event, now, state.is_playing);
-            if min_elapsed && changed {
-                advance_progress_sequence(&mut state);
-                state_to_emit =
-                    Some((playback_state_from_inner(&state, &self.eq_params), sig, now));
-            } else if progress_due {
-                advance_progress_sequence(&mut state);
-                progress_to_emit = Some(PlaybackProgressPayload {
-                    position_secs: state.position_secs,
-                    duration_secs: state.duration_secs,
-                    generation: state.progress_generation,
-                    sequence: state.progress_sequence,
-                });
-            }
+        enum RuntimeUpdate {
+            State {
+                playback_state: Box<PlaybackState>,
+                signature: PlaybackSignature,
+                now: Instant,
+            },
+            Progress(PlaybackProgressPayload),
+        }
+        struct PublishedUpdate {
+            signature: Option<PlaybackSignature>,
+            state_now: Option<Instant>,
+            progress_event_at: Instant,
+            media_progress_update: Option<Instant>,
         }
 
-        if let Some((mut playback_state, sig, now)) = state_to_emit {
-            let state_changed =
-                self.pending_state_emit || self.last_emit_sig.as_ref() != Some(&sig);
-            let frontend_visible = self
-                .app_handle
-                .try_state::<FrontendVisible>()
-                .is_none_or(|state| state.0.load(std::sync::atomic::Ordering::Relaxed));
-            if state_changed || frontend_visible {
-                emit_playback_state(&self.app_handle, &mut playback_state);
-                let progress = PlaybackProgressPayload {
-                    position_secs: playback_state.position_secs,
-                    duration_secs: playback_state.duration_secs,
-                    generation: playback_state.progress_generation,
-                    sequence: playback_state.progress_sequence,
-                };
-                self.app_handle
-                    .emit("playback-progress", &progress)
-                    .unwrap_or_else(|_error| {
-                        eprintln!("[AudioPlayer][ERROR] Failed to emit playback-progress.");
-                    });
-            }
-
-            // Update System Media Controls (MPRIS / SMTC)
-            if let Some(controls_state) = self
-                .app_handle
-                .try_state::<Mutex<souvlaki::MediaControls>>()
-                && let Ok(mut controls) = controls_state.lock()
-            {
-                // Update playback position/status
-                if media_progress_due(self.last_media_progress_update, now, state_changed) {
-                    let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
-                        playback_state.position_secs.max(0.0),
-                    )));
-                    let playback = if playback_state.is_playing {
-                        souvlaki::MediaPlayback::Playing { progress }
-                    } else if playback_state.current_track.is_some() {
-                        souvlaki::MediaPlayback::Paused { progress }
-                    } else {
-                        souvlaki::MediaPlayback::Stopped
-                    };
-                    if let Err(_error) = controls.set_playback(playback) {
-                        eprintln!("[AudioPlayer][ERROR] Failed to update media playback state.");
+        let app_handle = self.app_handle.clone();
+        let global_eq_params = Arc::clone(&self.global_eq_params);
+        let pending_state_emit = self.pending_state_emit;
+        let prior_emit_sig = self.last_emit_sig.clone();
+        let last_progress_emit = self.last_progress_emit;
+        let last_progress_event = self.last_progress_event;
+        let last_media_progress_update = self.last_media_progress_update;
+        let outcome = publish_with_transition_try_lock(
+            &self.inner,
+            |state| {
+                let sig = playback_signature(state);
+                let changed = pending_state_emit || prior_emit_sig.as_ref() != Some(&sig);
+                let now = Instant::now();
+                let since_last = now.duration_since(last_progress_emit);
+                let min_elapsed = since_last >= PLAYBACK_STATE_MIN_INTERVAL;
+                let progress_due =
+                    playback_progress_due(last_progress_event, now, state.is_playing);
+                if min_elapsed && changed {
+                    advance_progress_sequence(state);
+                    Some(RuntimeUpdate::State {
+                        playback_state: Box::new(playback_state_from_inner(
+                            state,
+                            state.active_eq_params(&global_eq_params),
+                        )),
+                        signature: sig,
+                        now,
+                    })
+                } else if progress_due {
+                    advance_progress_sequence(state);
+                    Some(RuntimeUpdate::Progress(PlaybackProgressPayload {
+                        position_secs: state.position_secs,
+                        duration_secs: state.duration_secs,
+                        generation: state.progress_generation,
+                        sequence: state.progress_sequence,
+                    }))
+                } else {
+                    None
+                }
+            },
+            |update| match update {
+                RuntimeUpdate::State {
+                    playback_state,
+                    signature,
+                    now,
+                } => {
+                    let state_changed =
+                        pending_state_emit || prior_emit_sig.as_ref() != Some(signature);
+                    let frontend_visible = app_handle
+                        .try_state::<FrontendVisible>()
+                        .is_none_or(|state| state.0.load(std::sync::atomic::Ordering::Relaxed));
+                    if state_changed || frontend_visible {
+                        let mut playback_state = (**playback_state).clone();
+                        emit_playback_state(&app_handle, &mut playback_state);
+                        let progress = PlaybackProgressPayload {
+                            position_secs: playback_state.position_secs,
+                            duration_secs: playback_state.duration_secs,
+                            generation: playback_state.progress_generation,
+                            sequence: playback_state.progress_sequence,
+                        };
+                        app_handle
+                            .emit("playback-progress", &progress)
+                            .unwrap_or_else(|_error| {
+                                eprintln!("[AudioPlayer][ERROR] Failed to emit playback-progress.");
+                            });
                     }
-                    self.last_media_progress_update = Some(now);
-                }
 
-                // Update Metadata if track changed
-                let track_changed = self.last_emit_sig.as_ref().and_then(|sig| sig.1.as_ref())
-                    != playback_state.current_track.as_ref().map(|t| &t.id);
-                if track_changed || self.last_emit_sig.is_none() {
-                    queue_metadata(&self.app_handle, playback_state.current_track.clone());
+                    let mut media_progress_update = last_media_progress_update;
+                    if let Some(controls_state) =
+                        app_handle.try_state::<Mutex<souvlaki::MediaControls>>()
+                        && let Ok(mut controls) = controls_state.lock()
+                    {
+                        if media_progress_due(media_progress_update, *now, state_changed) {
+                            let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
+                                playback_state.position_secs.max(0.0),
+                            )));
+                            let playback = if playback_state.is_playing {
+                                souvlaki::MediaPlayback::Playing { progress }
+                            } else if playback_state.current_track.is_some() {
+                                souvlaki::MediaPlayback::Paused { progress }
+                            } else {
+                                souvlaki::MediaPlayback::Stopped
+                            };
+                            if let Err(_error) = controls.set_playback(playback) {
+                                eprintln!(
+                                    "[AudioPlayer][ERROR] Failed to update media playback state."
+                                );
+                            }
+                            media_progress_update = Some(*now);
+                        }
+
+                        let track_changed = prior_emit_sig.as_ref().and_then(|sig| sig.1.as_ref())
+                            != playback_state.current_track.as_ref().map(|track| &track.id);
+                        if track_changed || prior_emit_sig.is_none() {
+                            queue_metadata(&app_handle, playback_state.current_track.clone());
+                        }
+                    }
+                    PublishedUpdate {
+                        signature: Some(signature.clone()),
+                        state_now: Some(*now),
+                        progress_event_at: *now,
+                        media_progress_update,
+                    }
+                }
+                RuntimeUpdate::Progress(progress) => {
+                    let now = Instant::now();
+                    let mut media_progress_update = last_media_progress_update;
+                    publish_progress_update(&app_handle, progress, &mut media_progress_update, now);
+                    PublishedUpdate {
+                        signature: None,
+                        state_now: None,
+                        progress_event_at: now,
+                        media_progress_update,
+                    }
+                }
+            },
+        );
+        match outcome {
+            PeriodicPublish::Published(published) => {
+                if let Some(signature) = published.signature {
+                    self.last_emit_sig = Some(signature);
+                    self.pending_state_emit = false;
+                }
+                if let Some(now) = published.state_now {
+                    self.last_progress_emit = now;
+                }
+                self.last_progress_event = published.progress_event_at;
+                self.last_media_progress_update = published.media_progress_update;
+            }
+            PeriodicPublish::Busy => {
+                if pending_state_emit {
+                    self.last_progress_emit = Instant::now();
                 }
             }
-
-            self.last_emit_sig = Some(sig);
-            self.last_progress_emit = now;
-            self.last_progress_event = now;
-            self.pending_state_emit = false;
-        }
-
-        if let Some(progress) = progress_to_emit {
-            let now = Instant::now();
-            publish_progress_update(
-                &self.app_handle,
-                &progress,
-                &mut self.last_media_progress_update,
-                now,
-            );
-            self.last_progress_event = now;
+            PeriodicPublish::Skipped => {}
         }
     }
 }
 
-fn apply_track_eq_for_load(
-    eq_params: &EqParams,
-    global_eq_params: &EqParams,
+fn preload_eq(
+    app_handle: &AppHandle,
+    global_eq_params: &Arc<EqParams>,
+    track_id: &str,
+) -> Arc<EqParams> {
+    // The mirror stores Copy profiles pre-resolved on command/load threads, so
+    // preload only takes the short read lock and never touches SQLite or
+    // clones the variable-length override. A fresh EqParams Arc remains
+    // necessary because each queued source owns an independent mutable block.
+    let profile = app_handle
+        .try_state::<Database>()
+        .and_then(|db| db.cached_track_eq_profile(track_id));
+    track_eq_for_profile(global_eq_params, profile)
+}
+
+fn track_eq_for_source(
+    global_eq_params: &Arc<EqParams>,
     track_eq_override: Option<&TrackEqOverride>,
-) {
-    if let Some(override_) = track_eq_override {
-        let mut gains = [0.0; BAND_COUNT];
-        for (slot, gain) in gains.iter_mut().zip(&override_.gains) {
-            *slot = *gain;
-        }
-        eq_params.set(override_.enabled, override_.preamp_db, gains);
-    } else {
-        eq_params.apply_snapshot(&global_eq_params.snapshot());
+) -> Arc<EqParams> {
+    let profile = track_eq_override.map(|override_| {
+        TrackEqProfile::from_slice(override_.enabled, override_.preamp_db, &override_.gains)
+    });
+    track_eq_for_profile(global_eq_params, profile)
+}
+
+fn track_eq_for_profile(
+    global_eq_params: &Arc<EqParams>,
+    profile: Option<TrackEqProfile>,
+) -> Arc<EqParams> {
+    let eq_params = Arc::new(EqParams::for_track(global_eq_params.clone()));
+    if let Some(profile) = profile {
+        eq_params.set_track_override(Some(profile));
     }
+    eq_params
 }
 
 #[cfg(test)]
 mod track_eq_load_tests {
-    use super::apply_track_eq_for_load;
+    use super::track_eq_for_source;
     use crate::audio::eq::{BAND_COUNT, EqParams};
     use crate::models::TrackEqOverride;
+    use std::sync::Arc;
 
     fn track_override() -> TrackEqOverride {
         TrackEqOverride {
@@ -1864,12 +2292,9 @@ mod track_eq_load_tests {
 
     #[test]
     fn track_override_is_applied_to_eq_before_source_construction() {
-        let global = EqParams::new();
+        let global = Arc::new(EqParams::new());
         global.set(false, 3.0, [0.5; BAND_COUNT]);
-        let effective = EqParams::new();
-        effective.set(true, 8.0, [-4.0; BAND_COUNT]);
-
-        apply_track_eq_for_load(&effective, &global, Some(&track_override()));
+        let effective = track_eq_for_source(&global, Some(&track_override()));
 
         let snapshot = effective.snapshot();
         assert!(snapshot.enabled);
@@ -1881,12 +2306,9 @@ mod track_eq_load_tests {
 
     #[test]
     fn a_track_without_override_uses_the_latest_global_eq_snapshot() {
-        let global = EqParams::new();
-        let effective = EqParams::new();
-        effective.set(true, 8.0, [-4.0; BAND_COUNT]);
+        let global = Arc::new(EqParams::new());
+        let effective = track_eq_for_source(&global, None);
         global.set(true, 1.5, [2.0; BAND_COUNT]);
-
-        apply_track_eq_for_load(&effective, &global, None);
 
         let snapshot = effective.snapshot();
         assert!(snapshot.enabled);
@@ -1901,9 +2323,9 @@ mod tests {
         pending_state_emit_due, progress_publication_due, refresh_state_progress_for_publication,
         update_position_from_sink_fields,
     };
-    use crate::audio::player::{LoadId, initial_inner_state, test_track};
+    use crate::audio::player::{AudioPlayer, LoadId, initial_inner_state, test_track};
     use crate::playback::preferences::PlaybackPreferences;
-    use crate::playback::queue::PlaybackQueue;
+    use crate::playback::queue::{PlaybackQueue, QueueState};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1925,18 +2347,31 @@ mod tests {
 
         let stale = stage_next(&queue, &mut state);
         queue.remove(1); // The same track ID now refers to a different queue occurrence.
-        assert_eq!(state.commit_gapless_handoff(&mut queue, stale, 2.0), None);
+        assert!(
+            state
+                .commit_gapless_handoff(&mut queue, stale, 2.0)
+                .is_none()
+        );
         assert_eq!(queue.get_current_index(), Some(0));
         assert_eq!(state.current_track.as_ref().unwrap().id, "A");
         assert_eq!(state.load_id, LoadId::new(10));
 
         let fresh = stage_next(&queue, &mut state);
+        let promoted_eq = std::sync::Arc::new(crate::audio::eq::EqParams::new());
+        state.queued_track_eq = Some(std::sync::Arc::clone(&promoted_eq));
         assert_eq!(
             state
                 .commit_gapless_handoff(&mut queue, fresh, 2.0)
                 .as_deref(),
             Some("B")
         );
+        assert!(
+            state
+                .active_track_eq
+                .as_ref()
+                .is_some_and(|eq| std::sync::Arc::ptr_eq(eq, &promoted_eq))
+        );
+        assert!(state.queued_track_eq.is_none());
         assert_eq!(queue.get_current_index(), Some(1));
         assert_eq!(state.current_track.as_ref().unwrap().id, "B");
         assert_eq!(
@@ -2285,6 +2720,7 @@ mod tests {
 
     #[test]
     fn concurrent_queue_edit_after_preload_precheck_keeps_current_source_playing() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{PreloadHandoff, classify_preload_handoff};
         use crate::playback::transition::{
             PlaybackTransitionTickets, SourceOwnership, lock_playback_transition,
@@ -2462,6 +2898,8 @@ mod tests {
                 generation,
                 &decoded_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             );
             committed_tx.send(committed).unwrap();
         });
@@ -2527,6 +2965,8 @@ mod tests {
                 generation,
                 &decoded_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             );
             committed_tx.send(committed).unwrap();
         });
@@ -2560,6 +3000,63 @@ mod tests {
         assert_eq!(state.queued_channels, Some(2));
         assert_eq!(state.queued_bits_per_sample, Some(24));
         assert_eq!(state.progress_generation, generation);
+    }
+
+    #[test]
+    fn preload_commit_applies_eq_profile_saved_or_deleted_during_decode() {
+        use super::commit_preload_metadata;
+        use crate::audio::eq::{BAND_COUNT, EqParams, TrackEqProfile};
+        use crate::audio::session::DecodedTrackSpec;
+
+        let spec = DecodedTrackSpec {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: Some(16),
+        };
+        let (queue, state, token, decoded_track, generation, source_load_id) =
+            staged_decode_candidate(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let global = std::sync::Arc::new(EqParams::new());
+        global.set(true, 1.0, [0.5; BAND_COUNT]);
+        let track_eq = std::sync::Arc::new(EqParams::for_track(std::sync::Arc::clone(&global)));
+
+        let saved = TrackEqProfile::new(true, -3.0, [1.5; BAND_COUNT]);
+        let committed = commit_preload_metadata(
+            &queue.lock().unwrap(),
+            &mut state.lock().unwrap(),
+            Some(source_load_id),
+            &token,
+            generation,
+            &decoded_track,
+            spec,
+            std::sync::Arc::clone(&track_eq),
+            Some(Some(saved)),
+        );
+        assert!(committed);
+        let snapshot = track_eq.snapshot();
+        assert!(snapshot.enabled);
+        assert_eq!(snapshot.preamp_db, -3.0);
+        assert_eq!(snapshot.gains_db, [1.5; BAND_COUNT]);
+
+        let (queue, state, token, decoded_track, generation, source_load_id) =
+            staged_decode_candidate(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let deleted_eq = std::sync::Arc::new(EqParams::for_track(std::sync::Arc::clone(&global)));
+        deleted_eq.set_track_override(Some(saved));
+        let committed = commit_preload_metadata(
+            &queue.lock().unwrap(),
+            &mut state.lock().unwrap(),
+            Some(source_load_id),
+            &token,
+            generation,
+            &decoded_track,
+            spec,
+            std::sync::Arc::clone(&deleted_eq),
+            Some(None),
+        );
+        assert!(committed);
+        let restored = deleted_eq.snapshot();
+        assert!(restored.enabled);
+        assert_eq!(restored.preamp_db, 1.0);
+        assert_eq!(restored.gains_db, [0.5; BAND_COUNT]);
     }
 
     #[test]
@@ -2650,6 +3147,7 @@ mod tests {
 
     #[test]
     fn play_issued_between_eof_check_and_advance_defers_without_clearing_session_state() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{NaturalEofResolution, resolve_natural_eof};
         use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
         use crate::playback::transition::PlaybackTransitionTickets;
@@ -2739,6 +3237,7 @@ mod tests {
 
     #[test]
     fn eof_seeing_owned_source_after_play_resolution_keeps_state_and_retries() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{NaturalEofResolution, resolve_natural_eof};
         use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
         use crate::playback::transition::PlaybackTransitionTickets;
@@ -3069,6 +3568,7 @@ mod tests {
 
     #[test]
     fn revoked_eof_with_pending_play_retries_until_play_fails() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{
             NaturalEofResolution, eof_retry_needed, resolve_natural_eof, runtime_command_timeout,
         };
@@ -3360,6 +3860,8 @@ mod tests {
                 generation,
                 &decoded_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             );
             committed_tx.send(committed).unwrap();
         });
@@ -3421,6 +3923,8 @@ mod tests {
                 generation,
                 &fresh_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             )
         };
         assert!(committed);
@@ -3433,5 +3937,606 @@ mod tests {
                 .map(|track| track.id.as_str()),
             Some("C")
         );
+    }
+
+    fn promotion_fixture() -> (
+        AudioPlayer,
+        QueueState,
+        std::path::PathBuf,
+        crate::models::Track,
+        crate::models::Track,
+    ) {
+        use crate::models::Track;
+        use crate::playback::preferences::PlaybackPreferencesStore;
+        use crate::playback::queue::PlaybackQueue;
+        use std::sync::Mutex;
+
+        let track = |id: &str, title: &str| Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            album_artist: "Artist".to_string(),
+            genre: "Genre".to_string(),
+            year: Some(2024),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 180.0,
+            file_path: format!("/music/{id}.mp3"),
+            file_size: 1024,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".to_string(),
+        };
+        let current = track("current", "Current title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let survivor = track("survivor", "Survivor title");
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-gapless-alias-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(current.clone(), 1.0);
+        player.seed_queued_track_for_tests(duplicate.clone());
+        player.seed_playing_state_for_tests(true);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        {
+            let mut q = queue.0.lock().expect("queue lock");
+            q.add(current);
+            q.add(duplicate.clone());
+            q.jump_to(0);
+        }
+        (player, queue, prefs_path, duplicate, survivor)
+    }
+
+    fn assert_promotion_waits_for_alias_merge(commit_succeeds: bool) {
+        use crate::error::AppError;
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let (player, queue, prefs_path, duplicate, survivor) = promotion_fixture();
+        let survivor_id = survivor.id.clone();
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+        let (commit_entered_tx, commit_entered_rx) = mpsc::channel();
+        let (release_commit_tx, release_commit_rx) = mpsc::channel();
+        let (promotion_started_tx, promotion_started_rx) = mpsc::channel();
+        let (promotion_done_tx, promotion_done_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let replacements_ref = &replacements;
+            let merge = scope.spawn(move || {
+                let result = apply_playback_alias_merge_for_tests(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    || {
+                        assert!(playback_transition_is_locked());
+                        commit_entered_tx.send(()).expect("signal commit");
+                        release_commit_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for commit release");
+                        if commit_succeeds {
+                            Ok(())
+                        } else {
+                            Err(AppError::Other("injected merge failure".to_string()))
+                        }
+                    },
+                );
+                assert_eq!(result.is_ok(), commit_succeeds);
+            });
+            commit_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge reached commit");
+            let promotion = scope.spawn(move || {
+                promotion_started_tx
+                    .send(())
+                    .expect("signal promotion start");
+                let result = super::promote_queued_track_for_tests(player_ref, queue_ref, 2.0);
+                promotion_done_tx
+                    .send(result)
+                    .expect("signal promotion done");
+            });
+            promotion_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("promotion started");
+            assert!(playback_transition_is_locked());
+            release_commit_tx.send(()).expect("release commit");
+            merge.join().expect("merge join");
+            let promoted = promotion_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("promotion completes after merge transition")
+                .expect("promotion succeeds");
+            assert!(promoted);
+            promotion.join().expect("promotion join");
+        });
+
+        let expected_id = if commit_succeeds {
+            survivor_id.as_str()
+        } else {
+            duplicate.id.as_str()
+        };
+        let state = player.get_state();
+        assert_eq!(state.current_track.expect("current track").id, expected_id);
+        let q = queue.0.lock().expect("queue lock");
+        assert_eq!(
+            q.current().map(|track| track.id.as_str()),
+            Some(expected_id)
+        );
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn gapless_promotion_waits_for_failed_alias_merge_rollback() {
+        assert_promotion_waits_for_alias_merge(false);
+    }
+
+    #[test]
+    fn gapless_promotion_waits_for_successful_alias_merge_reconcile() {
+        assert_promotion_waits_for_alias_merge(true);
+    }
+
+    #[test]
+    fn gapless_promotion_records_history_before_failed_alias_merge_rollback() {
+        use crate::error::AppError;
+        use crate::library::database::Database;
+        use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
+        use crate::models::Track;
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_with_install_for_tests;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::{Arc, mpsc};
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let (player, queue, prefs_path, duplicate, survivor) = promotion_fixture();
+        let db = Database::open(":memory:").expect("open library database");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+        db.upsert_track(&survivor).expect("seed survivor");
+        let writer = Arc::new(PlayHistoryWriter::new(db.clone()).expect("start history writer"));
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+        let aliases = HashMap::from([(
+            duplicate.id.clone(),
+            replacements
+                .get(&duplicate.id)
+                .expect("replacement")
+                .id
+                .clone(),
+        )]);
+        let alias_keys = vec![duplicate.id.clone()];
+
+        let (record_entered_tx, record_entered_rx) = mpsc::channel();
+        let (release_record_tx, release_record_rx) = mpsc::channel();
+        let (merge_started_tx, merge_started_rx) = mpsc::channel();
+        let (merge_install_entered_tx, merge_install_entered_rx) = mpsc::channel();
+        let (promotion_tx, promotion_rx) = mpsc::channel();
+        let (merge_tx, merge_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let record_writer = Arc::clone(&writer);
+            let promotion = scope.spawn(move || {
+                let result = super::promote_queued_track_for_tests_with_history(
+                    player_ref,
+                    queue_ref,
+                    2.0,
+                    move |track_id| {
+                        assert!(playback_transition_is_locked());
+                        record_entered_tx.send(()).expect("signal record entry");
+                        release_record_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for merge attempt");
+                        assert!(playback_transition_is_locked());
+                        record_writer
+                            .try_record_play(track_id, "gapless_promotion")
+                            .expect("record promotion");
+                    },
+                )
+                .expect("promotion succeeds");
+                promotion_tx.send(result).expect("signal promotion result");
+            });
+
+            record_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("promotion holds transition during history record");
+
+            let replacements_ref = &replacements;
+            let install_writer = Arc::clone(&writer);
+            let rollback_writer = Arc::clone(&writer);
+            let merge = scope.spawn(move || {
+                merge_started_tx.send(()).expect("signal merge start");
+                let result = apply_playback_alias_merge_with_install_for_tests::<()>(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    move || {
+                        assert!(playback_transition_is_locked());
+                        merge_install_entered_tx
+                            .send(())
+                            .expect("signal merge install");
+                        install_writer
+                            .install_track_aliases(&aliases)
+                            .expect("install aliases");
+                        Ok(())
+                    },
+                    move || {
+                        assert!(playback_transition_is_locked());
+                        rollback_writer
+                            .remove_track_aliases(&alias_keys)
+                            .expect("rollback aliases");
+                    },
+                    || {
+                        assert!(playback_transition_is_locked());
+                        Err::<((), HashMap<String, Track>), _>(AppError::Other(
+                            "injected merge failure".to_string(),
+                        ))
+                    },
+                );
+                merge_tx.send(result).expect("signal merge result");
+            });
+
+            merge_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge started");
+            assert!(
+                merge_install_entered_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err(),
+                "alias install must wait for promotion history record under transition lock"
+            );
+
+            release_record_tx
+                .send(())
+                .expect("release promotion record");
+            merge_install_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("alias install proceeds after promotion releases transition lock");
+            assert!(
+                promotion_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("promotion completed")
+            );
+            assert!(
+                merge_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("merge completed")
+                    .is_err()
+            );
+            promotion.join().expect("promotion join");
+            merge.join().expect("merge join");
+        });
+
+        assert_eq!(
+            writer.shutdown(),
+            PlayHistoryShutdownOutcome::Completed {
+                persisted_records: 1,
+                failed_records: 0,
+            }
+        );
+        let entries = db.play_history_entries_for_test().expect("play history");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, duplicate.id);
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn metadata_refresh_while_load_pending_survives_load_completion() {
+        use crate::audio::output::OutputSummary;
+        use crate::audio::player::AudioCommand;
+        use crate::audio::session::DecodedTrackSpec;
+
+        let original = test_track("pending", 180.0);
+        let (player, commands) = AudioPlayer::new_for_test();
+        player
+            .load_track(&original.file_path, original.clone())
+            .expect("enqueue load");
+        let AudioCommand::LoadTrack(request) = commands.try_recv().expect("queued load") else {
+            panic!("expected a queued LoadTrack request");
+        };
+        assert!(player.metadata_track_ids().contains(&original.id));
+
+        let mut refreshed = original.clone();
+        refreshed.title = "Refreshed title".to_string();
+        refreshed.replaygain_track_gain = Some(-4.5);
+        refreshed.replaygain_track_peak = Some(0.8);
+        refreshed.normalization_source = Some("analysis".to_string());
+        assert!(player.refresh_track_metadata(std::slice::from_ref(&refreshed)));
+
+        let spec = DecodedTrackSpec {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: Some(16),
+        };
+        let output = OutputSummary {
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "f32".to_string(),
+            fallback_reason: None,
+        };
+        let installed = player.with_inner_for_tests(|inner| {
+            let mut state = inner.lock().expect("state lock");
+            super::install_loaded_track_state(
+                &mut state,
+                super::LoadedTrackInstall {
+                    load_id: request.load_id,
+                    fallback_path: &request.path,
+                    fallback_track: request.track.as_ref(),
+                    play_after_load: true,
+                    seek_after_load: Some(1.0),
+                    current_baseline: 0.0,
+                    source_spec: spec,
+                    output_summary: &output,
+                    seek_used_fallback: false,
+                },
+            )
+        });
+        assert!(installed);
+        let current = player.get_state().current_track.expect("current track");
+        assert_eq!(current.title, "Refreshed title");
+        assert_eq!(current.replaygain_track_gain, Some(-4.5));
+        assert_eq!(current.replaygain_track_peak, Some(0.8));
+        assert_eq!(current.normalization_source.as_deref(), Some("analysis"));
+    }
+
+    #[test]
+    fn stale_queued_load_cannot_resurrect_alias_after_transition_rekey() {
+        use crate::audio::output::OutputSummary;
+        use crate::audio::player::AudioCommand;
+        use crate::audio::session::DecodedTrackSpec;
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+        use crate::playback::transition::{
+            PlaybackTransitionTicket, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = test_track("duplicate", 180.0);
+        let mut survivor = test_track("survivor", 180.0);
+        survivor.title = "Survivor title".to_string();
+        let (player, commands) = AudioPlayer::new_for_test();
+        player
+            .load_track_with_eq_override(
+                &duplicate.file_path,
+                duplicate.clone(),
+                None,
+                PlaybackTransitionTicket::INITIAL,
+            )
+            .expect("enqueue load");
+        let AudioCommand::LoadTrack(request) = commands.try_recv().expect("queued load") else {
+            panic!("expected a queued LoadTrack request");
+        };
+        assert_eq!(request.track.id, duplicate.id);
+        let queue = QueueState(std::sync::Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+
+        apply_playback_alias_merge_for_tests(&player, &queue, &replacements, || Ok(()))
+            .expect("alias merge rekeys live state and pending load");
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            survivor.id
+        );
+
+        let spec = DecodedTrackSpec {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: Some(16),
+        };
+        let output = OutputSummary {
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "f32".to_string(),
+            fallback_reason: None,
+        };
+        let installed = player.with_inner_for_tests(|inner| {
+            let mut state = inner.lock().expect("state lock");
+            super::install_loaded_track_state(
+                &mut state,
+                super::LoadedTrackInstall {
+                    load_id: request.load_id,
+                    fallback_path: &request.path,
+                    fallback_track: request.track.as_ref(),
+                    play_after_load: true,
+                    seek_after_load: Some(4.0),
+                    current_baseline: 0.0,
+                    source_spec: spec,
+                    output_summary: &output,
+                    seek_used_fallback: false,
+                },
+            )
+        });
+        assert!(installed, "queued load should install while still current");
+        let current = player.get_state().current_track.expect("current");
+        assert_eq!(current.id, survivor.id);
+        assert_eq!(current.title, "Survivor title");
+        assert_eq!(
+            player.track_paths_for_tests().0,
+            Some(survivor.file_path.clone())
+        );
+    }
+
+    #[test]
+    fn periodic_progress_publication_defers_while_transition_lock_is_held() {
+        use super::{PeriodicPublish, publish_progress_with_transition_lock};
+        use crate::audio::player::{TrackedMutex, initial_inner_state};
+        use crate::playback::preferences::PlaybackPreferences;
+        use crate::playback::transition::{
+            lock_playback_transition, serialize_playback_transition_test,
+        };
+
+        let _serial = serialize_playback_transition_test();
+        let load_id = LoadId::new(9);
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.load_id = load_id;
+        state.current_track = Some(test_track("A", 30.0));
+        state.duration_secs = 30.0;
+        state.is_playing = true;
+        state.position_secs = 1.0;
+        state.progress_generation = 4;
+        state.progress_sequence = 7;
+        state.track_revision = 3;
+        let inner = TrackedMutex::new(state);
+        let now = std::time::Instant::now();
+
+        {
+            let _transition = lock_playback_transition().expect("transition lock");
+            let outcome =
+                publish_progress_with_transition_lock(&inner, Some(load_id), 2.5, now, |_| {
+                    panic!("progress must not publish while a transition owns the lock")
+                });
+            assert!(matches!(outcome, PeriodicPublish::Busy));
+            let state = inner.lock().expect("state lock");
+            assert_eq!(state.position_secs, 1.0);
+            assert_eq!(state.progress_sequence, 7);
+            assert_eq!(state.track_revision, 3);
+        }
+
+        let outcome =
+            publish_progress_with_transition_lock(&inner, Some(load_id), 2.5, now, |progress| {
+                (
+                    progress.position_secs,
+                    progress.generation,
+                    progress.sequence,
+                )
+            });
+        match outcome {
+            PeriodicPublish::Published((position, generation, sequence)) => {
+                assert_eq!(position, 2.5);
+                assert_eq!(generation, 4);
+                assert_eq!(sequence, 8);
+            }
+            PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                panic!("progress should publish after the transition lock is released")
+            }
+        }
+        let state = inner.lock().expect("state lock");
+        assert_eq!(state.position_secs, 2.5);
+        assert_eq!(state.progress_sequence, 8);
+    }
+
+    #[test]
+    fn periodic_publish_is_deferred_while_alias_merge_holds_transition_lock() {
+        use super::{PeriodicPublish, playback_state_from_inner, publish_with_transition_try_lock};
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+        use crate::playback::preferences::PlaybackPreferencesStore;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::{Mutex, mpsc};
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = test_track("duplicate", 180.0);
+        let mut survivor = test_track("survivor", 180.0);
+        survivor.title = "Survivor title".to_string();
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-publish-alias-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 1.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let eq_params = std::sync::Arc::clone(player.eq_params());
+        let (commit_entered_tx, commit_entered_rx) = mpsc::channel();
+        let (release_commit_tx, release_commit_rx) = mpsc::channel();
+        let (published_tx, published_rx) = mpsc::channel();
+        let (merge_done_tx, merge_done_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let replacements_ref = &replacements;
+            let published_ref = &published_tx;
+            let merge = scope.spawn(move || {
+                let result = apply_playback_alias_merge_for_tests(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    || {
+                        assert!(playback_transition_is_locked());
+                        let id = player_ref
+                            .get_state()
+                            .current_track
+                            .map(|track| track.id)
+                            .unwrap_or_default();
+                        published_ref.send(("merge", id)).expect("publish merge");
+                        commit_entered_tx.send(()).expect("signal commit");
+                        release_commit_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for commit release");
+                        Ok(())
+                    },
+                );
+                assert!(result.is_ok());
+                merge_done_tx.send(()).expect("signal merge done");
+            });
+            commit_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge reached publish callback");
+            let periodic = player.with_inner_for_tests(|inner| {
+                publish_with_transition_try_lock(
+                    inner,
+                    |state| Some(playback_state_from_inner(state, &eq_params)),
+                    |state| {
+                        let id = state
+                            .current_track
+                            .as_ref()
+                            .map(|track| track.id.clone())
+                            .unwrap_or_default();
+                        published_tx
+                            .send(("periodic", id))
+                            .expect("publish periodic");
+                    },
+                )
+            });
+            assert!(
+                matches!(periodic, PeriodicPublish::Busy),
+                "periodic audio publication must yield while a merge owns the transition lock"
+            );
+            release_commit_tx.send(()).expect("release commit");
+            merge_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge finished");
+            merge.join().expect("merge join");
+            let retry = player.with_inner_for_tests(|inner| {
+                publish_with_transition_try_lock(
+                    inner,
+                    |state| Some(playback_state_from_inner(state, &eq_params)),
+                    |state| {
+                        let id = state
+                            .current_track
+                            .as_ref()
+                            .map(|track| track.id.clone())
+                            .unwrap_or_default();
+                        published_tx
+                            .send(("periodic", id))
+                            .expect("publish periodic");
+                    },
+                )
+            });
+            assert!(matches!(retry, PeriodicPublish::Published(())));
+        });
+        let first = published_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("merge publication");
+        let second = published_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("retried periodic publication");
+        assert_eq!(first, ("merge", survivor.id.clone()));
+        assert_eq!(second, ("periodic", survivor.id.clone()));
+        let _ = std::fs::remove_file(prefs_path);
     }
 }

@@ -233,6 +233,50 @@ pub(crate) fn lock_playback_transition() -> Result<MutexGuard<'static, ()>, AppE
         .map_err(|error| AppError::Other(error.to_string()))
 }
 
+/// Best-effort admission for audio-thread periodic work and publication.
+/// Missing the lock must defer work instead of stalling the audio worker while
+/// a UI transition or alias reconciliation owns it.
+pub(crate) fn try_lock_playback_transition() -> Option<MutexGuard<'static, ()>> {
+    match PLAYBACK_TRANSITION_LOCK.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn playback_transition_is_locked() -> bool {
+    PLAYBACK_TRANSITION_LOCK.try_lock().is_err()
+}
+
+/// Run `action` while the process-global transition mutex is poisoned, then
+/// clear the poison even if the action unwinds so later tests stay isolated.
+#[cfg(test)]
+pub(crate) fn with_poisoned_playback_transition_lock_for_test<T>(action: impl FnOnce() -> T) -> T {
+    let poisoned = std::panic::catch_unwind(|| {
+        let _guard = PLAYBACK_TRANSITION_LOCK.lock().expect("transition lock");
+        panic!("poison transition lock for test");
+    });
+    assert!(poisoned.is_err(), "transition lock must be poisoned");
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action));
+    PLAYBACK_TRANSITION_LOCK.clear_poison();
+    match outcome {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+#[cfg(test)]
+static PLAYBACK_TRANSITION_TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+/// Serializes tests that observe process-global transition lock ownership.
+#[cfg(test)]
+pub(crate) fn serialize_playback_transition_test() -> MutexGuard<'static, ()> {
+    PLAYBACK_TRANSITION_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub(crate) fn run_latest_transition_with_tickets<T>(
     tickets: &PlaybackTransitionTickets,
     ticket: PlaybackTransitionTicket,

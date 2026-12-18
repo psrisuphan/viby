@@ -27,7 +27,7 @@
 //   - `Box<dyn Error>` → like `any` for errors — can hold any error type
 // =============================================================================
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::audio::decoder::SymphoniaDecoder;
-use crate::audio::eq::{BAND_COUNT, BandConfig, EqParams, PEQ_BAND_COUNT};
+use crate::audio::eq::{BAND_COUNT, BandConfig, EqParams, PEQ_BAND_COUNT, TrackEqProfile};
 use crate::audio::normalization::NormalizationParams;
 use crate::audio::output::OutputSummary;
 use crate::audio::runtime::run_audio_thread;
@@ -46,6 +46,9 @@ use crate::models::{
 };
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
 use crate::playback::queue::{PlaybackQueue, PreloadToken, QueueState};
+use crate::playback::track_references::{
+    refresh_track_from_updates, same_track_metadata, track_updates_by_id,
+};
 use crate::playback::transition::PlaybackTransitionTicket;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,6 +118,7 @@ pub(crate) fn clear_playback_if_owned(state: &mut AudioPlayerInner, load_id: Loa
         return false;
     }
     advance_progress_generation(state);
+    advance_track_revision(state);
     clear_playback(state);
     true
 }
@@ -122,7 +126,9 @@ pub(crate) fn clear_playback_if_owned(state: &mut AudioPlayerInner, load_id: Loa
 fn clear_playback(state: &mut AudioPlayerInner) {
     state.is_playing = false;
     state.current_track = None;
+    state.active_track_eq = None;
     state.current_path = None;
+    state.pending_load = None;
     state.clear_queued();
     state.position_secs = 0.0;
     state.duration_secs = 0.0;
@@ -137,9 +143,45 @@ fn clear_playback(state: &mut AudioPlayerInner) {
     state.output_sample_format = None;
     state.output_fallback_reason = None;
 }
+
+/// Apply a track EQ profile to whichever active/queued sources match the
+/// target identity. Returns whether the active source matched.
+fn apply_track_eq_profile_to_state(
+    state: &AudioPlayerInner,
+    track_id: &str,
+    profile: Option<TrackEqProfile>,
+) -> bool {
+    let active_matches = state.active_track_eq.is_some()
+        && state
+            .current_track
+            .as_ref()
+            .is_some_and(|track| track.id == track_id);
+    if active_matches && let Some(active_eq) = state.active_track_eq.as_deref() {
+        active_eq.set_track_override(profile);
+    }
+    if state
+        .queued_track
+        .as_ref()
+        .is_some_and(|track| track.id == track_id)
+        && let Some(queued_eq) = state.queued_track_eq.as_deref()
+    {
+        queued_eq.set_track_override(profile);
+    }
+    active_matches
+}
+
 // =============================================================================
 // AudioCommand — messages we send to the audio thread
 // =============================================================================
+
+/// The latest queued load target. Alias reconciliation remaps this together
+/// with the live slots so a queued load cannot install a deleted duplicate.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingLoad {
+    pub(crate) load_id: LoadId,
+    pub(crate) track: Track,
+    pub(crate) path: String,
+}
 
 /// Commands that can be sent to the audio thread.
 pub(crate) struct LoadTrackRequest {
@@ -184,8 +226,12 @@ pub(crate) struct AudioPlayerInner {
     pub(crate) current_track: Option<Track>,
     /// The file path of the currently loaded track (needed for seek fallback)
     pub(crate) current_path: Option<String>,
+    /// Target metadata/path for the latest accepted load not installed yet.
+    pub(crate) pending_load: Option<PendingLoad>,
     /// The next track already appended to the sink for gapless playback.
     pub(crate) queued_track: Option<Track>,
+    pub(crate) active_track_eq: Option<Arc<EqParams>>,
+    pub(crate) queued_track_eq: Option<Arc<EqParams>>,
     /// The path for the preloaded next track.
     pub(crate) queued_path: Option<String>,
     /// Current position in seconds (updated by the progress timer)
@@ -194,6 +240,9 @@ pub(crate) struct AudioPlayerInner {
     pub(crate) duration_secs: f64,
     /// Identifies a continuous playback segment across track changes and seeks.
     pub(crate) progress_generation: u64,
+    /// Identifies the currently assigned track slots across loads, stops, and
+    /// track transitions. Progress-only updates such as seeks do not advance it.
+    pub(crate) track_revision: u64,
     /// Orders progress snapshots within and across playback segments.
     pub(crate) progress_sequence: u64,
     /// Current volume level (0.0 to 1.0)
@@ -243,12 +292,21 @@ impl AudioPlayerInner {
         owner == Some(self.load_id)
     }
 
+    /// Reset the preloaded-next-track bundle as one unit so its metadata,
+    /// preload identity, and EQ params cannot drift apart.
     pub(crate) fn clear_queued(&mut self) {
         self.queued_track = None;
+        self.queued_track_eq = None;
         self.queued_path = None;
         self.queued_sample_rate = None;
         self.queued_channels = None;
         self.queued_bits_per_sample = None;
+    }
+
+    /// The track source's EQ, inheriting the global profile when no track
+    /// override block has been attached yet.
+    pub(crate) fn active_eq_params<'a>(&'a self, global: &'a Arc<EqParams>) -> &'a EqParams {
+        self.active_track_eq.as_deref().unwrap_or(global)
     }
 
     /// Commit the decoded occurrence and matching queue cursor together.
@@ -260,12 +318,15 @@ impl AudioPlayerInner {
     ) -> Option<String> {
         let next = queue.commit_preloaded_next(token)?.clone();
         advance_progress_generation(self);
+        advance_track_revision(self);
         self.load_id = self.load_id.next();
         let queued_path = self.queued_path.take();
         let queued_sample_rate = self.queued_sample_rate.take();
         let queued_channels = self.queued_channels.take();
         let queued_bits_per_sample = self.queued_bits_per_sample.take();
+        let active_eq = self.queued_track_eq.take();
         self.clear_queued();
+        self.active_track_eq = active_eq;
         self.current_path = queued_path;
         self.duration_secs = next.duration_secs;
         let track_id = next.id.clone();
@@ -288,6 +349,10 @@ pub(crate) fn advance_progress_sequence(state: &mut AudioPlayerInner) {
 pub(crate) fn advance_progress_generation(state: &mut AudioPlayerInner) {
     state.progress_generation = state.progress_generation.wrapping_add(1);
     advance_progress_sequence(state);
+}
+
+pub(crate) fn advance_track_revision(state: &mut AudioPlayerInner) {
+    state.track_revision = state.track_revision.wrapping_add(1);
 }
 
 pub(crate) fn update_output_state(state: &mut AudioPlayerInner, output: &OutputSummary) {
@@ -534,11 +599,8 @@ pub struct AudioPlayer {
     /// Arc = "Atomically Reference Counted" — like a shared pointer.
     /// Mutex = lock for safe concurrent access.
     inner: Arc<TrackedMutex<AudioPlayerInner>>,
-    /// Equalizer parameters, shared lock-free with the audio thread's EqSource.
-    /// Writing here is picked up by the playing source without a round-trip.
-    eq_params: Arc<EqParams>,
+    /// Global settings inherited by each source's independent EQ block.
     global_eq_params: Arc<EqParams>,
-    track_eq_override_active: AtomicBool,
     eq_mode_lock: Mutex<()>,
     /// Sound Check enabled flag, shared lock-free with each NormalizationSource.
     normalization_params: Arc<NormalizationParams>,
@@ -562,7 +624,7 @@ impl AudioPlayer {
         let initial_preferences = preferences.snapshot();
         let player = Self::with_command_sender(tx, &initial_preferences);
         let inner_clone = Arc::clone(&player.inner);
-        let eq_params_thread = Arc::clone(&player.eq_params);
+        let eq_params_thread = Arc::clone(&player.global_eq_params);
         let global_eq_params_thread = Arc::clone(&player.global_eq_params);
         let normalization_params_thread = Arc::clone(&player.normalization_params);
         let preferences_thread = preferences.clone();
@@ -586,9 +648,7 @@ impl AudioPlayer {
         Self {
             command_tx: Mutex::new(tx),
             inner: Arc::new(TrackedMutex::new(initial_inner_state(preferences))),
-            eq_params: Arc::new(EqParams::new()),
             global_eq_params: Arc::new(EqParams::new()),
-            track_eq_override_active: AtomicBool::new(false),
             eq_mode_lock: Mutex::new(()),
             normalization_params: Arc::new(NormalizationParams::new(false)),
         }
@@ -619,6 +679,51 @@ impl AudioPlayer {
         state.current_path = Some(track.file_path.clone());
         state.current_track = Some(track);
         state.position_secs = position_secs;
+    }
+
+    /// Place a track in the preloaded next slot.
+    #[cfg(test)]
+    pub(crate) fn seed_queued_track_for_tests(&self, track: Track) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.queued_path = Some(track.file_path.clone());
+        state.queued_track = Some(track);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_playing_state_for_tests(&self, is_playing: bool) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.is_playing = is_playing;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_inner_for_tests<R>(
+        &self,
+        f: impl FnOnce(&TrackedMutex<AudioPlayerInner>) -> R,
+    ) -> R {
+        f(&self.inner)
+    }
+
+    /// Advance progress state as a seek does without changing track slots.
+    #[cfg(test)]
+    pub(crate) fn record_seek_progress_for_tests(&self, position_secs: f64) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.position_secs = position_secs;
+        advance_progress_generation(&mut state);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn track_paths_for_tests(&self) -> (Option<String>, Option<String>) {
+        self.inner
+            .lock()
+            .map(|state| (state.current_path.clone(), state.queued_path.clone()))
+            .unwrap_or((None, None))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_active_track_eq_for_tests(&self, track: Track, eq: Arc<EqParams>) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.current_track = Some(track);
+        state.active_track_eq = Some(eq);
     }
 
     // =========================================================================
@@ -670,10 +775,6 @@ impl AudioPlayer {
         track_eq_override: Option<TrackEqOverride>,
         ticket: PlaybackTransitionTicket,
     ) -> Result<(), String> {
-        let _eq_mode = self
-            .eq_mode_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         debug_log_event(
             "player_api",
             &format!("load_track: path={}, title={}", path, track.title),
@@ -686,22 +787,16 @@ impl AudioPlayer {
             .command_tx
             .lock()
             .map_err(|error| format!("Could not access audio thread: {error}"))?;
-        let previous_track_eq_override = self.track_eq_override_active.load(Ordering::SeqCst);
-        self.track_eq_override_active
-            .store(track_eq_override.is_some(), Ordering::SeqCst);
+        let request_path = path.to_string();
         let request = LoadTrackRequest {
             load_id: state.load_id.next(),
             ticket,
-            path: path.to_string(),
+            path: request_path,
             track: Box::new(track),
             prepared_source,
             track_eq_override,
         };
-        if let Err(error) = enqueue_track_request(&mut state, &tx, request) {
-            self.track_eq_override_active
-                .store(previous_track_eq_override, Ordering::SeqCst);
-            return Err(error);
-        }
+        enqueue_track_request(&mut state, &tx, request)?;
         debug_log_event("player_api", "load_track: AudioCommand::LoadTrack sent");
         Ok(())
     }
@@ -781,9 +876,6 @@ impl AudioPlayer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.global_eq_params.set(enabled, preamp_db, gains_db);
-        if !self.track_eq_override_active.load(Ordering::SeqCst) {
-            self.eq_params.set(enabled, preamp_db, gains_db);
-        }
     }
 
     pub fn set_peq(
@@ -797,53 +889,71 @@ impl AudioPlayer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.global_eq_params.set_peq(enabled, preamp_db, bands);
-        if !self.track_eq_override_active.load(Ordering::SeqCst) {
-            self.eq_params.set_peq(enabled, preamp_db, bands);
-        }
     }
 
-    pub fn apply_track_eq_override(
+    /// Apply a track EQ profile to the active source and an identical queued
+    /// occurrence. Returns whether the target is still active; DB-backed
+    /// save/delete use this no-op path so an inactive (stale UI) target still
+    /// persists its override without touching a different playing track.
+    pub(crate) fn apply_track_eq_profile(
         &self,
-        enabled: bool,
-        preamp_db: f32,
-        gains_db: [f32; BAND_COUNT],
-    ) {
-        let _eq_mode = self
-            .eq_mode_lock
+        track_id: &str,
+        profile: Option<TrackEqProfile>,
+    ) -> Result<bool, crate::error::AppError> {
+        use crate::error::AppError;
+        let state = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.track_eq_override_active.store(true, Ordering::SeqCst);
-        self.eq_params.set(enabled, preamp_db, gains_db);
+            .map_err(|err| AppError::Other(err.to_string()))?;
+        // Persistence-style updates must also refresh a preloaded next track
+        // even while another track is active, or gapless promotion would keep
+        // the stale EqParams captured at preload time.
+        Ok(apply_track_eq_profile_to_state(&state, track_id, profile))
     }
 
-    pub fn clear_track_eq_override(&self) {
-        let _eq_mode = self
-            .eq_mode_lock
+    /// Preview/cancel paths must target the currently loaded track identity.
+    pub(crate) fn apply_current_track_eq_profile(
+        &self,
+        track_id: &str,
+        profile: Option<TrackEqProfile>,
+    ) -> Result<(), crate::error::AppError> {
+        use crate::error::AppError;
+        let state = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.track_eq_override_active.store(false, Ordering::SeqCst);
-        self.eq_params
-            .apply_snapshot(&self.global_eq_params.snapshot());
+            .map_err(|err| AppError::Other(err.to_string()))?;
+        let active_matches = state.active_track_eq.is_some()
+            && state
+                .current_track
+                .as_ref()
+                .is_some_and(|track| track.id == track_id);
+        if !active_matches {
+            return Err(AppError::Other(
+                "Track EQ target is no longer active.".into(),
+            ));
+        }
+        apply_track_eq_profile_to_state(&state, track_id, profile);
+        Ok(())
     }
 
     /// Set oversampling ratio (1, 2, or 4). Default is 2.
     pub fn set_eq_oversampling(&self, ratio: u8) {
-        self.eq_params.set_oversampling(ratio);
+        self.global_eq_params.set_oversampling(ratio);
     }
 
     /// Set EQ topology (0 = TDF2, 1 = SVF). Default is 0.
     pub fn set_eq_topology(&self, mode: u8) {
-        self.eq_params.set_topology(mode);
+        self.global_eq_params.set_topology(mode);
     }
 
-    /// Get a reference to the shared EqParams (for reading state).
+    /// The global profile being edited/exported in settings.
     pub fn eq_params(&self) -> &Arc<EqParams> {
-        &self.eq_params
+        &self.global_eq_params
     }
 
     /// Compute recommended preamp gain from current PEQ bands.
     pub fn recommended_preamp_db(&self) -> f32 {
-        let snap = self.eq_params.snapshot();
+        let snap = self.global_eq_params.snapshot();
         if snap.peq_mode {
             let bands: Vec<BandConfig> = snap
                 .peq_bands
@@ -873,7 +983,7 @@ impl AudioPlayer {
     /// This reads from the shared state (no need to ask the audio thread).
     pub fn get_state(&self) -> PlaybackState {
         if let Ok(state) = self.inner.lock() {
-            playback_state_from_inner(&state, &self.eq_params)
+            playback_state_from_inner(&state, state.active_eq_params(&self.global_eq_params))
         } else {
             default_playback_state()
         }
@@ -887,6 +997,7 @@ impl AudioPlayer {
                     .current_track
                     .iter()
                     .chain(state.queued_track.iter())
+                    .chain(state.pending_load.iter().map(|pending| &pending.track))
                     .map(|track| track.id.clone())
                     .collect()
             })
@@ -900,11 +1011,30 @@ impl AudioPlayer {
         refresh_track_metadata_in_state(&mut state, tracks)
     }
 
+    pub(crate) fn replace_track_references_with_snapshot(
+        &self,
+        replacements: &HashMap<String, Track>,
+    ) -> (bool, PlayerTrackReferenceSnapshot) {
+        let Ok(mut state) = self.inner.lock() else {
+            return (false, PlayerTrackReferenceSnapshot::default());
+        };
+        let snapshot = replace_track_references_snapshot_in_state(&mut state, replacements);
+        let changed = !snapshot.is_empty();
+        (changed, snapshot)
+    }
+
+    pub(crate) fn restore_track_references(&self, snapshot: &PlayerTrackReferenceSnapshot) -> bool {
+        let Ok(mut state) = self.inner.lock() else {
+            return false;
+        };
+        restore_track_references_in_state(&mut state, snapshot)
+    }
+
     /// Snapshot state for an event publication and advance its ordering cursor.
     pub fn get_state_for_event(&self) -> PlaybackState {
         if let Ok(mut state) = self.inner.lock() {
             advance_progress_sequence(&mut state);
-            playback_state_from_inner(&state, &self.eq_params)
+            playback_state_from_inner(&state, state.active_eq_params(&self.global_eq_params))
         } else {
             default_playback_state()
         }
@@ -950,15 +1080,22 @@ fn enqueue_track_request(
 ) -> Result<(), String> {
     let load_id = request.load_id;
     let current_track = (*request.track).clone();
+    let pending_path = request.path.clone();
     tx.send(AudioCommand::LoadTrack(request)).map_err(|_| {
         "Audio thread is no longer running; track load was not accepted".to_string()
     })?;
 
     state.load_id = load_id;
     advance_progress_generation(state);
+    advance_track_revision(state);
     clear_playback(state);
     state.duration_secs = current_track.duration_secs;
-    state.current_track = Some(current_track);
+    state.current_track = Some(current_track.clone());
+    state.pending_load = Some(PendingLoad {
+        load_id,
+        track: current_track,
+        path: pending_path,
+    });
     Ok(())
 }
 
@@ -1035,11 +1172,15 @@ pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPla
         is_playing: false,
         current_track: None,
         current_path: None,
+        pending_load: None,
         queued_track: None,
+        active_track_eq: None,
+        queued_track_eq: None,
         queued_path: None,
         position_secs: 0.0,
         duration_secs: 0.0,
         progress_generation: 0,
+        track_revision: 0,
         progress_sequence: 0,
         volume: preferences.volume,
         is_muted: preferences.is_muted,
@@ -1060,39 +1201,185 @@ pub(super) fn initial_inner_state(preferences: &PlaybackPreferences) -> AudioPla
     }
 }
 
-fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track]) -> bool {
+#[derive(Clone)]
+struct ReplacedTrackSlot {
+    original_track: Option<Track>,
+    original_path: Option<String>,
+    replacement: Track,
+}
+
+struct ReplacedPendingLoadSlot {
+    load_id: LoadId,
+    original_track: Track,
+    original_path: String,
+    replacement: Track,
+}
+
+#[derive(Default)]
+pub(crate) struct PlayerTrackReferenceSnapshot {
+    track_revision: u64,
+    current: Option<ReplacedTrackSlot>,
+    queued: Option<ReplacedTrackSlot>,
+    pending_load: Option<ReplacedPendingLoadSlot>,
+}
+
+impl PlayerTrackReferenceSnapshot {
+    fn is_empty(&self) -> bool {
+        self.current.is_none() && self.queued.is_none() && self.pending_load.is_none()
+    }
+}
+
+fn replace_track_reference_in_slot(
+    track: &mut Option<Track>,
+    path: &mut Option<String>,
+    replacements: &HashMap<String, Track>,
+) -> Option<ReplacedTrackSlot> {
+    let current = track.as_ref()?;
+    let updated = replacements.get(&current.id)?;
+    let track_changed = current.id != updated.id || !same_track_metadata(current, updated);
+    let path_changed = path.as_deref() != Some(updated.file_path.as_str());
+    if !track_changed && !path_changed {
+        return None;
+    }
+    let replacement = updated.clone();
+    let original = ReplacedTrackSlot {
+        original_track: track.clone(),
+        original_path: path.clone(),
+        replacement: replacement.clone(),
+    };
+    if track_changed {
+        *track = Some(replacement.clone());
+    }
+    if path_changed {
+        *path = Some(replacement.file_path.clone());
+    }
+    Some(original)
+}
+
+fn replace_pending_load_reference(
+    pending_load: &mut Option<PendingLoad>,
+    replacements: &HashMap<String, Track>,
+) -> Option<ReplacedPendingLoadSlot> {
+    let pending = pending_load.as_mut()?;
+    let updated = replacements.get(&pending.track.id)?;
+    let track_changed =
+        pending.track.id != updated.id || !same_track_metadata(&pending.track, updated);
+    let path_changed = pending.path != updated.file_path;
+    if !track_changed && !path_changed {
+        return None;
+    }
+    let replacement = updated.clone();
+    let change = ReplacedPendingLoadSlot {
+        load_id: pending.load_id,
+        original_track: pending.track.clone(),
+        original_path: pending.path.clone(),
+        replacement: replacement.clone(),
+    };
+    if track_changed {
+        pending.track = replacement.clone();
+    }
+    if path_changed {
+        pending.path = replacement.file_path;
+    }
+    Some(change)
+}
+
+fn replace_track_references_snapshot_in_state(
+    state: &mut AudioPlayerInner,
+    replacements: &HashMap<String, Track>,
+) -> PlayerTrackReferenceSnapshot {
+    PlayerTrackReferenceSnapshot {
+        track_revision: state.track_revision,
+        current: replace_track_reference_in_slot(
+            &mut state.current_track,
+            &mut state.current_path,
+            replacements,
+        ),
+        queued: replace_track_reference_in_slot(
+            &mut state.queued_track,
+            &mut state.queued_path,
+            replacements,
+        ),
+        pending_load: replace_pending_load_reference(&mut state.pending_load, replacements),
+    }
+}
+
+fn restore_track_reference_in_slot(
+    track: &mut Option<Track>,
+    path: &mut Option<String>,
+    change: &ReplacedTrackSlot,
+) -> bool {
+    let matches_replacement = track.as_ref().is_some_and(|current| {
+        current.id == change.replacement.id && same_track_metadata(current, &change.replacement)
+    }) && path.as_deref() == Some(change.replacement.file_path.as_str());
+    if !matches_replacement {
+        return false;
+    }
+    *track = change.original_track.clone();
+    *path = change.original_path.clone();
+    true
+}
+
+fn restore_track_references_in_state(
+    state: &mut AudioPlayerInner,
+    snapshot: &PlayerTrackReferenceSnapshot,
+) -> bool {
+    // Any load, stop, or track transition after the provisional rekey means the
+    // live slot now reflects a newer user/runtime action and must not be rolled
+    // back to the pre-merge duplicate row. Progress-only updates such as seeks
+    // leave the track revision unchanged.
+    if state.track_revision != snapshot.track_revision {
+        return false;
+    }
     let mut changed = false;
-    for current in [&mut state.current_track, &mut state.queued_track]
-        .into_iter()
-        .flatten()
+    if let Some(change) = snapshot.current.as_ref() {
+        changed |= restore_track_reference_in_slot(
+            &mut state.current_track,
+            &mut state.current_path,
+            change,
+        );
+    }
+    if let Some(change) = snapshot.queued.as_ref() {
+        changed |= restore_track_reference_in_slot(
+            &mut state.queued_track,
+            &mut state.queued_path,
+            change,
+        );
+    }
+    if let Some(change) = snapshot.pending_load.as_ref()
+        && let Some(pending) = state.pending_load.as_mut()
+        && pending.load_id == change.load_id
+        && pending.track.id == change.replacement.id
+        && same_track_metadata(&pending.track, &change.replacement)
+        && pending.path == change.replacement.file_path
     {
-        if let Some(updated) = tracks.iter().find(|track| track.id == current.id)
-            && !same_track_metadata(current, updated)
-        {
-            *current = updated.clone();
-            changed = true;
-        }
+        pending.track = change.original_track.clone();
+        pending.path = change.original_path.clone();
+        changed = true;
     }
     changed
 }
 
-fn same_track_metadata(left: &Track, right: &Track) -> bool {
-    left.title == right.title
-        && left.artist == right.artist
-        && left.album == right.album
-        && left.album_artist == right.album_artist
-        && left.genre == right.genre
-        && left.year == right.year
-        && left.track_number == right.track_number
-        && left.disc_number == right.disc_number
-        && left.duration_secs == right.duration_secs
-        && left.file_path == right.file_path
-        && left.file_size == right.file_size
-        && left.replaygain_track_gain == right.replaygain_track_gain
-        && left.replaygain_track_peak == right.replaygain_track_peak
-        && left.normalization_source == right.normalization_source
-        && left.file_modified_unix == right.file_modified_unix
-        && left.date_added == right.date_added
+fn refresh_track_metadata_in_state(state: &mut AudioPlayerInner, tracks: &[Track]) -> bool {
+    if tracks.is_empty() {
+        return false;
+    }
+    let updates = track_updates_by_id(tracks);
+    let mut changed = false;
+    for current in [
+        state.current_track.as_mut(),
+        state.queued_track.as_mut(),
+        state
+            .pending_load
+            .as_mut()
+            .map(|pending| &mut pending.track),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        changed |= refresh_track_from_updates(current, &updates);
+    }
+    changed
 }
 
 /// Send a Shutdown command to the audio thread when AudioPlayer is dropped
@@ -1133,6 +1420,7 @@ mod transport_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::audio::eq::{BAND_COUNT, EqParams, TrackEqProfile};
     use crate::audio::session::normalized_seek_position;
     use crate::integrations::media::prune_artwork_files;
     use crate::models::Track;
@@ -1146,6 +1434,7 @@ mod tests {
         media_progress_due, refresh_track_metadata_in_state, toggle_mute_state,
         update_command_media_controls,
     };
+    use std::sync::Arc;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -1294,11 +1583,15 @@ mod tests {
             is_playing: true,
             current_track: None,
             current_path: Some("/music/broken.flac".into()),
+            pending_load: None,
             queued_track: None,
+            active_track_eq: Some(Arc::new(EqParams::new())),
+            queued_track_eq: Some(Arc::new(EqParams::new())),
             queued_path: Some("/music/next.flac".into()),
             position_secs: 12.0,
             duration_secs: 180.0,
             progress_generation: 0,
+            track_revision: 0,
             progress_sequence: 0,
             volume: 0.5,
             is_muted: false,
@@ -1327,6 +1620,8 @@ mod tests {
         assert!(state.current_track.is_none());
         assert_eq!(state.current_path, None);
         assert!(state.queued_track.is_none());
+        assert!(state.active_track_eq.is_none());
+        assert!(state.queued_track_eq.is_none());
         assert_eq!(state.queued_path, None);
         assert_eq!(state.position_secs, 0.0);
         assert_eq!(state.duration_secs, 0.0);
@@ -1346,17 +1641,181 @@ mod tests {
     }
 
     #[test]
+    fn cleared_or_failed_session_audio_path_matches_global_eq() {
+        use crate::audio::eq::PEQ_BAND_COUNT;
+        use crate::audio::player::playback_state_from_inner;
+
+        let global = Arc::new(EqParams::new());
+        global.set_peq(true, 2.0, [(true, 0, 1000.0, 1.0, 1.0); PEQ_BAND_COUNT]);
+        let track_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        track_eq.set_track_override(Some(TrackEqProfile::new(false, -3.0, [1.0; BAND_COUNT])));
+        let mut state = crate::audio::player::initial_inner_state(&PlaybackPreferences::default());
+        state.current_track = Some(make_track("active", "Active"));
+        state.active_track_eq = Some(Arc::clone(&track_eq));
+
+        let active = playback_state_from_inner(&state, state.active_eq_params(&global));
+        assert!(!active.audio_path.dsp_enabled);
+        assert_eq!(active.audio_path.eq_mode, "graphic");
+
+        let load_id = state.load_id;
+        assert!(clear_playback_if_owned(&mut state, load_id));
+        let cleared = playback_state_from_inner(&state, state.active_eq_params(&global));
+        assert_eq!(cleared.audio_path.status, "idle");
+        assert!(cleared.audio_path.dsp_enabled);
+        assert_eq!(cleared.audio_path.eq_mode, "parametric");
+    }
+
+    #[test]
+    fn track_eq_edits_require_the_active_track_and_follow_an_identical_queued_track() {
+        let (player, _queue) = AudioPlayer::new_for_test();
+        let active_eq = Arc::new(EqParams::new());
+        let queued_eq = Arc::new(EqParams::new());
+        {
+            let mut state = player.inner.lock().expect("state lock");
+            state.current_track = Some(make_track("active", "Active"));
+            state.active_track_eq = Some(Arc::clone(&active_eq));
+            state.queued_track = Some(make_track("other", "Other"));
+            state.queued_track_eq = Some(Arc::clone(&queued_eq));
+        }
+
+        let stale = player.apply_current_track_eq_profile(
+            "other",
+            Some(TrackEqProfile::new(true, 4.0, [1.0; BAND_COUNT])),
+        );
+        assert!(stale.is_err());
+        assert!(!queued_eq.snapshot().enabled);
+
+        // Persistence-style update is a no-op on runtime params for a target
+        // that is neither active nor preloaded.
+        assert!(
+            !player
+                .apply_track_eq_profile(
+                    "unrelated",
+                    Some(TrackEqProfile::new(true, 4.0, [1.0; BAND_COUNT])),
+                )
+                .expect("inactive update")
+        );
+        assert!(!queued_eq.snapshot().enabled);
+
+        player
+            .apply_current_track_eq_profile(
+                "active",
+                Some(TrackEqProfile::new(true, 2.0, [1.0; BAND_COUNT])),
+            )
+            .expect("active track edit");
+        assert!(active_eq.snapshot().enabled);
+        assert!(!queued_eq.snapshot().enabled);
+
+        {
+            let mut state = player.inner.lock().expect("state lock");
+            state.queued_track = Some(make_track("active", "Active again"));
+        }
+        player
+            .apply_current_track_eq_profile(
+                "active",
+                Some(TrackEqProfile::new(false, 4.0, [-2.0; BAND_COUNT])),
+            )
+            .expect("active and queued edit");
+        assert_eq!(active_eq.snapshot().preamp_db, 4.0);
+        assert_eq!(queued_eq.snapshot().preamp_db, 4.0);
+        assert!(!active_eq.snapshot().enabled);
+        assert!(!queued_eq.snapshot().enabled);
+    }
+
+    #[test]
+    fn track_eq_persistence_updates_preloaded_next_track_even_while_another_track_is_active() {
+        let (player, _queue) = AudioPlayer::new_for_test();
+        let global = Arc::new(EqParams::new());
+        global.set(true, 5.0, [0.5; BAND_COUNT]);
+        let active_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        let queued_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        {
+            let mut state = player.inner.lock().expect("state lock");
+            state.current_track = Some(make_track("active", "Active"));
+            state.active_track_eq = Some(Arc::clone(&active_eq));
+            state.queued_track = Some(make_track("next", "Next"));
+            state.queued_track_eq = Some(Arc::clone(&queued_eq));
+        }
+
+        assert!(
+            !player
+                .apply_track_eq_profile(
+                    "next",
+                    Some(TrackEqProfile::new(false, -2.0, [1.0; BAND_COUNT])),
+                )
+                .expect("save preloaded override")
+        );
+        let active_snapshot = active_eq.snapshot();
+        assert!(active_snapshot.enabled);
+        assert_eq!(active_snapshot.preamp_db, 5.0);
+        let queued_snapshot = queued_eq.snapshot();
+        assert!(!queued_snapshot.enabled);
+        assert_eq!(queued_snapshot.preamp_db, -2.0);
+        assert_eq!(queued_snapshot.gains_db, [1.0; BAND_COUNT]);
+
+        assert!(
+            !player
+                .apply_track_eq_profile("next", None)
+                .expect("delete preloaded override")
+        );
+        let restored = queued_eq.snapshot();
+        assert!(restored.enabled);
+        assert_eq!(restored.preamp_db, 5.0);
+        assert_eq!(restored.gains_db, [0.5; BAND_COUNT]);
+    }
+
+    #[test]
+    fn track_eq_update_checks_target_identity_after_lock_handoff() {
+        let (player, _queue) = AudioPlayer::new_for_test();
+        let active_eq = Arc::new(EqParams::new());
+        {
+            let mut state = player.inner.lock().expect("state lock");
+            state.current_track = Some(make_track("active", "Active"));
+            state.active_track_eq = Some(Arc::clone(&active_eq));
+        }
+        // Simulate a track change after a save was prepared but before its
+        // runtime update: the new active track must not receive old settings.
+        {
+            let mut state = player.inner.lock().expect("state lock");
+            state.current_track = Some(make_track("next", "Next"));
+            state.active_track_eq = Some(Arc::new(EqParams::new()));
+        }
+        assert!(
+            !player
+                .apply_track_eq_profile(
+                    "active",
+                    Some(TrackEqProfile::new(true, 6.0, [3.0; BAND_COUNT])),
+                )
+                .expect("stale save update")
+        );
+        assert!(!active_eq.snapshot().enabled);
+        let state = player.inner.lock().expect("state lock");
+        assert!(
+            !state
+                .active_track_eq
+                .as_deref()
+                .expect("next active eq")
+                .snapshot()
+                .enabled
+        );
+    }
+
+    #[test]
     fn volume_state_preserves_previous_level_and_restores_after_mute() {
         let mut state = AudioPlayerInner {
             load_id: LoadId::INITIAL,
             is_playing: false,
             current_track: None,
             current_path: None,
+            pending_load: None,
             queued_track: None,
+            active_track_eq: None,
+            queued_track_eq: None,
             queued_path: None,
             position_secs: 0.0,
             duration_secs: 0.0,
             progress_generation: 0,
+            track_revision: 0,
             progress_sequence: 0,
             volume: 0.5,
             is_muted: false,
@@ -1464,11 +1923,15 @@ mod tests {
             is_playing: true,
             current_track: Some(make_track("current", "Old current")),
             current_path: Some("/music/current.mp3".into()),
+            pending_load: None,
             queued_track: Some(make_track("queued", "Old queued")),
+            active_track_eq: None,
+            queued_track_eq: None,
             queued_path: Some("/music/queued.mp3".into()),
             position_secs: 42.0,
             duration_secs: 180.0,
             progress_generation: 4,
+            track_revision: 0,
             progress_sequence: 9,
             volume: 0.5,
             is_muted: false,

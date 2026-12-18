@@ -187,17 +187,18 @@ export async function saveTrackEqOverride(
 }
 
 export async function previewTrackEqOverride(
+  trackId: string,
   enabled: boolean,
   preampDb: number,
   gains: number[],
 ): Promise<void> {
   return discardResult(
-    commands.previewTrackEqOverride(enabled, preampDb, gains),
+    commands.previewTrackEqOverride(trackId, enabled, preampDb, gains),
   );
 }
 
-export async function clearTrackEqOverride(): Promise<void> {
-  return commands.clearTrackEqOverride();
+export async function clearTrackEqOverride(trackId: string): Promise<void> {
+  return discardResult(commands.clearTrackEqOverride(trackId));
 }
 
 export async function deleteTrackEqOverride(trackId: string): Promise<void> {
@@ -584,8 +585,12 @@ export async function clearPlayHistory(): Promise<void> {
   return discardResult(commands.clearPlayHistory());
 }
 
-export async function clearBackendArtworkCache(): Promise<void> {
-  return discardResult(commands.clearArtworkCache());
+export async function clearBackendArtworkCache(): Promise<number> {
+  return commands.clearArtworkCache();
+}
+
+export async function getArtworkCacheRevision(): Promise<number> {
+  return commands.getArtworkCacheRevision();
 }
 
 export async function getRecentlyPlayed(): Promise<Track[]> {
@@ -612,6 +617,7 @@ export async function getTrackArtwork(
 }
 
 export {
+  onArtworkCacheInvalidated,
   onPlaybackProgressChange,
   onPlaybackStateChange,
   onQueueChanged,

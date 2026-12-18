@@ -440,6 +440,73 @@ pub(crate) fn play_queue_index(
 }
 
 #[cfg(test)]
+mod queue_transaction_tests {
+    use super::QueueTransaction;
+    use crate::models::Track;
+    use crate::playback::queue::PlaybackQueue;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            album_artist: "Artist".to_string(),
+            genre: String::new(),
+            year: None,
+            track_number: None,
+            disc_number: None,
+            duration_secs: 180.0,
+            file_path: format!("/music/{id}.flac"),
+            file_size: 0,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn rollback_allocates_fresh_revision_and_invalidates_preloaded_tokens() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![track("A"), track("B")]);
+        let before = queue.revision();
+        let (token, _) = queue.preload_candidate().expect("preload candidate");
+
+        {
+            let mut transaction = QueueTransaction::begin(&mut queue);
+            assert_eq!(
+                transaction
+                    .queue_mut()
+                    .next(true)
+                    .map(|track| track.id.as_str()),
+                Some("B")
+            );
+            assert_eq!(transaction.queue().get_current_index(), Some(1));
+        }
+
+        assert_eq!(queue.get_current_index(), Some(0));
+        assert!(
+            queue.revision() >= before + 2,
+            "mutation and rollback must both advance the payload revision"
+        );
+        assert!(
+            !token.is_current(),
+            "pre-rollback preload token must not revive"
+        );
+        let (fresh, _) = queue.preload_candidate().expect("fresh candidate");
+        assert!(fresh.is_current());
+        assert_eq!(
+            queue
+                .commit_preloaded_next(fresh)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+    }
+}
+
+#[cfg(test)]
 mod concurrency_tests {
     use super::NextTransition;
     use crate::playback::transition::{
@@ -451,6 +518,7 @@ mod concurrency_tests {
 
     #[test]
     fn play_issued_between_source_check_and_commit_defers_then_retries() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
 
         for cancel_with_queue_edit in [false, true] {
@@ -520,6 +588,7 @@ mod concurrency_tests {
 
     #[test]
     fn pending_play_resolution_between_eof_check_and_classify_still_defers() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
 
         for cancel_with_queue_edit in [false, true] {
@@ -581,6 +650,7 @@ mod concurrency_tests {
 
     #[test]
     fn concurrent_eof_and_stop_never_resurrects_the_source() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let source = tickets.issue_play();
         tickets.commit_source(source);
@@ -622,6 +692,7 @@ mod concurrency_tests {
 
     #[test]
     fn stop_issued_while_eof_commits_still_revokes_the_source() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         let tickets = Arc::new(PlaybackTransitionTickets::default());
         let source = tickets.issue_play();
         tickets.commit_source(source);
@@ -667,6 +738,30 @@ mod concurrency_tests {
 
         assert!(eof_committed_rx.recv().unwrap());
         assert!(stopped.load(Ordering::SeqCst));
+        assert!(tickets.for_source(source).is_none());
+    }
+
+    #[test]
+    fn stop_ticket_prevents_natural_completion_from_advancing_or_enqueueing_next() {
+        use super::{AdvanceAttempt, AdvanceOutcome, advance_with_tickets};
+
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
+        let tickets = PlaybackTransitionTickets::default();
+        let source = tickets.issue_play();
+        tickets.commit_source(source);
+        let _stop = tickets.issue_stop();
+        let selected = AtomicBool::new(false);
+        let (outcome, _) =
+            advance_with_tickets::<()>(&tickets, NextTransition::Source(source), |_, _| {
+                selected.store(true, Ordering::SeqCst);
+                Ok(AdvanceAttempt::Completed(()))
+            })
+            .unwrap();
+        assert_eq!(outcome, AdvanceOutcome::Revoked);
+        assert!(
+            !selected.load(Ordering::SeqCst),
+            "natural completion must not select or enqueue a next track after a newer Stop"
+        );
         assert!(tickets.for_source(source).is_none());
     }
 }

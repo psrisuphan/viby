@@ -114,14 +114,15 @@ describe("SongTable source ordering", () => {
 });
 
 describe("SongTable row selection", () => {
-  it("keeps duplicate playlist entries independently selectable and focused when sorted", () => {
+  it("preserves duplicate entry identity through sorting, selection and removal", () => {
     const zebra = makeTrack("z", "Zebra");
-    render(
-      <SongTable
-        tracks={[zebra, makeTrack("a", "Apple"), zebra]}
-        entryIds={["first-zebra", "apple", "second-zebra"]}
-        hideArtwork
-      />,
+    const playlistRows = [
+      { id: "first-zebra", track: zebra },
+      { id: "apple", track: makeTrack("a", "Apple") },
+      { id: "second-zebra", track: zebra },
+    ];
+    const { rerender } = render(
+      <SongTable playlistRows={playlistRows} hideArtwork />,
     );
 
     const rows = screen.getAllByRole("listitem");
@@ -156,6 +157,11 @@ describe("SongTable row selection", () => {
     expect(checked()).toEqual([true, true, false]);
     fireEvent.keyDown(secondZebra, { key: " " });
     expect(checked()).toEqual([true, false, false]);
+
+    rerender(<SongTable playlistRows={playlistRows.slice(1)} hideArtwork />);
+    expect(checked()).toEqual([false, false]);
+    expect(screen.getAllByRole("listitem")[0]).toBe(secondZebra);
+    expect(secondZebra.tabIndex).toBe(0);
   });
 
   it("preserves selection by track ID when entry IDs are omitted", () => {

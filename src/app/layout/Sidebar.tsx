@@ -14,10 +14,12 @@ import { lazy, Suspense, useRef, useState } from "react";
 import FolderManagementModal from "../../features/library/FolderManagementModal";
 import { useLibraryStore } from "../../features/library/libraryStore";
 import {
+  clearIfSame,
+  createSavedPlaylist,
+  deleteSavedPlaylist,
+} from "../../features/playlist/playlistMutations";
+import {
   addTracksToQueue,
-  createPlaylist,
-  deletePlaylist,
-  getPlaylists,
   getPlaylistTracks,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
@@ -57,7 +59,6 @@ export default function Sidebar() {
 
   const isScanning = useLibraryStore((s) => s.isScanning);
   const playlists = useLibraryStore((s) => s.playlists);
-  const setPlaylists = useLibraryStore((s) => s.setPlaylists);
   const addToast = useToastStore((s) => s.addToast);
 
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
@@ -65,7 +66,7 @@ export default function Sidebar() {
 
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [contextPlaylist, setContextPlaylist] = useState<Playlist | null>(null);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
   const [isToggleHovered, setIsToggleHovered] = useState(false);
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
 
@@ -76,9 +77,7 @@ export default function Sidebar() {
     if (!newPlaylistName.trim()) return;
 
     try {
-      await createPlaylist(newPlaylistName.trim());
-      const updatedPlaylists = await getPlaylists();
-      setPlaylists(updatedPlaylists);
+      await createSavedPlaylist(newPlaylistName.trim());
       setCreateModalOpen(false);
       setNewPlaylistName("");
     } catch (error) {
@@ -109,24 +108,8 @@ export default function Sidebar() {
   };
 
   const handleDeletePlaylist = async () => {
-    if (!contextPlaylist) return;
-
-    try {
-      await deletePlaylist(contextPlaylist.id);
-      const updatedPlaylists = await getPlaylists();
-      setPlaylists(updatedPlaylists);
-      addToast(`Deleted playlist "${contextPlaylist.name}"`, "success");
-
-      // Navigate away if it was the active one
-      if (activePlaylist?.id === contextPlaylist.id) {
-        setActivePlaylist(null);
-        setActiveSection("home");
-      }
-      setIsDeleteModalOpen(false);
-      setContextPlaylist(null);
-    } catch (err) {
-      notifyActionFailure(err, "Couldn't delete the playlist.");
-      console.error("Failed to delete playlist:", err);
+    if (deleteTarget && (await deleteSavedPlaylist(deleteTarget))) {
+      setDeleteTarget((target) => clearIfSame(target, deleteTarget));
     }
   };
 
@@ -141,7 +124,7 @@ export default function Sidebar() {
       icon: <Trash2 size={14} />,
       isDanger: true,
       onClick: () => {
-        setIsDeleteModalOpen(true);
+        if (contextPlaylist) setDeleteTarget(contextPlaylist);
         setMenuPos(null);
       },
     },
@@ -366,13 +349,13 @@ export default function Sidebar() {
       )}
 
       {/* Delete Confirmation Modal */}
-      {isDeleteModalOpen && contextPlaylist && (
+      {deleteTarget && (
         <ConfirmDialog
           title="Delete Playlist?"
-          description={`Are you sure you want to delete “${contextPlaylist.name}”? This action cannot be undone.`}
+          description={`Are you sure you want to delete “${deleteTarget.name}”? This action cannot be undone.`}
           confirmLabel="Delete"
           onConfirm={handleDeletePlaylist}
-          onCancel={() => setIsDeleteModalOpen(false)}
+          onCancel={() => setDeleteTarget(null)}
         />
       )}
     </aside>

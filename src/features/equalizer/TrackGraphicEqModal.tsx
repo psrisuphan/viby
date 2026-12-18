@@ -5,6 +5,7 @@ import { useUiStore } from "../../app/state/uiStore";
 import {
   clearTrackEqOverride,
   deleteTrackEqOverride,
+  getTrackEqOverride,
   previewTrackEqOverride,
   saveTrackEqOverride,
 } from "../../infrastructure/ipc/tauri";
@@ -12,8 +13,13 @@ import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Track, TrackEqOverride } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import {
+  isCurrentTrack,
+  type TrackEqOverrideLoadState,
+} from "../playback/useTrackEqModal";
 import { EQ_BAND_COUNT, useSettingsStore } from "../settings/settingsStore";
 import EqGainSlider from "./EqGainSlider";
+import { enqueueTrackEqOperation } from "./trackEqOperations";
 import "./EqualizerTab.css";
 import "./TrackGraphicEqModal.css";
 
@@ -80,19 +86,27 @@ function GainInput({
 interface Props {
   track: Track;
   trackOverride: TrackEqOverride | null;
+  overrideLoadState?: TrackEqOverrideLoadState;
   anchorRect: DOMRect;
-  onSaved: (override: TrackEqOverride) => void;
-  onDeleted: () => void;
+  onRetry?: () => void;
+  onSaved: (override: TrackEqOverride, restoreToken?: number) => void;
+  onDeleted: (restoreToken?: number) => void;
   onClose: () => void;
+  onExplicitEdit?: () => void;
+  captureExplicitEditToken?: () => number;
 }
 
 export default function TrackGraphicEqModal({
   track,
   trackOverride,
+  overrideLoadState = "loaded",
   anchorRect,
+  onRetry,
   onSaved,
   onDeleted,
   onClose,
+  onExplicitEdit,
+  captureExplicitEditToken,
 }: Props) {
   const globalEnabled = useSettingsStore((s) => s.eqEnabled);
   const globalPreamp = useSettingsStore((s) => s.eqPreamp);
@@ -117,65 +131,174 @@ export default function TrackGraphicEqModal({
   const [enabled, setEnabled] = useState(startingProfile.enabled);
   const [preamp, setPreamp] = useState(startingProfile.preamp);
   const [gains, setGains] = useState(startingProfile.gains);
-  const eqStatus = trackOverride
-    ? enabled
-      ? "Overriding global EQ"
-      : "Track EQ disabled"
-    : enabled
-      ? "Overriding global EQ"
-      : globalEnabled
-        ? "Using global EQ"
-        : "Global EQ disabled";
+  const [overrideToggled, setOverrideToggled] = useState(false);
+  const [hasExplicitEdit, setHasExplicitEdit] = useState(false);
+  const persistedStateLoaded = overrideLoadState === "loaded";
+  const eqStatus =
+    overrideLoadState === "failed"
+      ? "Couldn't load track EQ"
+      : overrideLoadState === "loading"
+        ? "Loading track EQ…"
+        : trackOverride
+          ? enabled
+            ? "Overriding global EQ"
+            : "Track EQ disabled"
+          : enabled
+            ? "Overriding global EQ"
+            : globalEnabled
+              ? "Using global EQ"
+              : "Global EQ disabled";
 
   useEffect(() => {
+    // Without the persisted state, mount/Cancel/Done must not guess "no
+    // override" and clear a saved runtime or database override. Wait for an
+    // explicit user edit (or a successful retry) before previewing.
+    if (!persistedStateLoaded && !hasExplicitEdit) return;
     if (!enabled) {
-      clearTrackEqOverride().catch((err) =>
-        console.error("Failed to restore global EQ:", err),
-      );
+      // A saved disabled override must stay an explicit track override while
+      // the modal is open. Only an explicit toggle-off returns to global EQ.
+      if (trackOverride && !overrideToggled) {
+        enqueueTrackEqOperation(() =>
+          previewTrackEqOverride(
+            track.id,
+            false,
+            trackOverride.preamp_db,
+            trackOverride.gains,
+          ),
+        ).catch((err) => console.error("Failed to preview track EQ:", err));
+      } else {
+        enqueueTrackEqOperation(() => clearTrackEqOverride(track.id)).catch(
+          (err) => console.error("Failed to restore global EQ:", err),
+        );
+      }
       return;
     }
 
-    previewTrackEqOverride(enabled, preamp, gains).catch((err) =>
-      console.error("Failed to preview track EQ:", err),
-    );
-  }, [enabled, preamp, gains]);
+    enqueueTrackEqOperation(() =>
+      previewTrackEqOverride(track.id, enabled, preamp, gains),
+    ).catch((err) => console.error("Failed to preview track EQ:", err));
+  }, [
+    track.id,
+    enabled,
+    preamp,
+    gains,
+    overrideToggled,
+    trackOverride,
+    persistedStateLoaded,
+    hasExplicitEdit,
+  ]);
 
   const restoreAndClose = () => {
-    const restore = trackOverride
-      ? () =>
-          previewTrackEqOverride(
-            trackOverride.enabled,
-            trackOverride.preamp_db,
-            trackOverride.gains,
-          )
-      : () => clearTrackEqOverride();
-    void runActionWithFeedback(restore, {
-      failureMessage: "Couldn't restore the previous EQ settings.",
-    });
+    if (persistedStateLoaded) {
+      const isRestoreCurrent = () => isCurrentTrack(track.id);
+      const restore = trackOverride
+        ? () =>
+            previewTrackEqOverride(
+              track.id,
+              trackOverride.enabled,
+              trackOverride.preamp_db,
+              trackOverride.gains,
+            )
+        : () => clearTrackEqOverride(track.id);
+      void runActionWithFeedback(
+        () =>
+          enqueueTrackEqOperation(async () => {
+            if (!isRestoreCurrent()) return;
+            try {
+              await restore();
+            } catch (error) {
+              // A restore that races a track switch must not surface a stale
+              // failure toast on the newly active track.
+              if (isRestoreCurrent()) throw error;
+            }
+          }),
+        { failureMessage: "Couldn't restore the previous EQ settings." },
+      );
+    } else if (hasExplicitEdit) {
+      // An explicit edit previewed changes before the persisted override was
+      // known. Refetch it on cancel so we restore the real saved state (or
+      // clear it when no override exists) instead of leaking the preview.
+      const restoreToken = captureExplicitEditToken?.();
+      const isRestoreCurrent = () => isCurrentTrack(track.id);
+      const tokenAdvanced = () =>
+        restoreToken !== undefined &&
+        captureExplicitEditToken?.() !== restoreToken;
+      const notifySaved = (saved: TrackEqOverride) => {
+        if (restoreToken === undefined) onSaved(saved);
+        else onSaved(saved, restoreToken);
+      };
+      const notifyDeleted = () => {
+        if (restoreToken === undefined) onDeleted();
+        else onDeleted(restoreToken);
+      };
+      void runActionWithFeedback(
+        () =>
+          enqueueTrackEqOperation(async () => {
+            try {
+              if (!isRestoreCurrent()) return;
+              const saved = await getTrackEqOverride(track.id);
+              if (!isRestoreCurrent()) return;
+              if (saved) {
+                if (!tokenAdvanced()) {
+                  await previewTrackEqOverride(
+                    track.id,
+                    saved.enabled,
+                    saved.preamp_db,
+                    saved.gains,
+                  );
+                  if (!isRestoreCurrent()) return;
+                }
+                // Always carry the restore token: the user may have edited
+                // while the fetch or preview was in flight, in which case hook
+                // reconciliation must not remount and overwrite newer edits.
+                notifySaved(saved);
+              } else {
+                if (!tokenAdvanced()) {
+                  await clearTrackEqOverride(track.id);
+                  if (!isRestoreCurrent()) return;
+                }
+                notifyDeleted();
+              }
+            } catch (error) {
+              // A stale restore for a track that is no longer current must not
+              // surface an error toast on the new track.
+              if (isRestoreCurrent()) throw error;
+            }
+          }),
+        { failureMessage: "Couldn't restore the previous EQ settings." },
+      );
+    }
     onClose();
   };
 
   const save = () =>
     runActionWithFeedback(
-      async () => {
-        if (!enabled) {
-          if (trackOverride) {
-            await deleteTrackEqOverride(track.id);
-            onDeleted();
+      () =>
+        enqueueTrackEqOperation(async () => {
+          if (!enabled) {
+            // Only an explicit toggle-off deletes a persisted override. When
+            // the load failed and the user never edited, keep both runtime and
+            // database untouched.
+            if (
+              overrideToggled &&
+              (trackOverride !== null || !persistedStateLoaded)
+            ) {
+              await deleteTrackEqOverride(track.id);
+              onDeleted();
+            }
+            onClose();
+            return;
           }
-          onClose();
-          return;
-        }
 
-        const saved = await saveTrackEqOverride(
-          track.id,
-          enabled,
-          preamp,
-          gains,
-        );
-        onSaved(saved);
-        onClose();
-      },
+          const saved = await saveTrackEqOverride(
+            track.id,
+            enabled,
+            preamp,
+            gains,
+          );
+          onSaved(saved);
+          onClose();
+        }),
       { failureMessage: "Couldn't save the track EQ settings." },
     );
 
@@ -184,12 +307,24 @@ export default function TrackGraphicEqModal({
     openSettings("equalizer");
   };
 
+  const markExplicitEdit = () => {
+    setHasExplicitEdit(true);
+    onExplicitEdit?.();
+  };
+
+  const updatePreamp = (value: number) => {
+    markExplicitEdit();
+    setPreamp(value);
+  };
+
   const resetFlat = () => {
+    markExplicitEdit();
     setPreamp(0);
     setGains(Array(EQ_BAND_COUNT).fill(0));
   };
 
   const setBand = (index: number, value: number) => {
+    markExplicitEdit();
     setGains((current) => {
       const next = current.slice(0, EQ_BAND_COUNT);
       next[index] = clampGain(value);
@@ -246,6 +381,15 @@ export default function TrackGraphicEqModal({
             >
               {eqStatus}
             </span>
+            {overrideLoadState === "failed" && onRetry && (
+              <button
+                type="button"
+                className="track-eq-retry"
+                onClick={onRetry}
+              >
+                Retry
+              </button>
+            )}
           </div>
         </div>
         <button
@@ -269,7 +413,11 @@ export default function TrackGraphicEqModal({
               aria-label="Override global EQ"
               type="checkbox"
               checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
+              onChange={(event) => {
+                setOverrideToggled(true);
+                markExplicitEdit();
+                setEnabled(event.target.checked);
+              }}
             />
             <span className="track-eq-toggle-track">
               <span className="track-eq-toggle-thumb" />
@@ -304,14 +452,14 @@ export default function TrackGraphicEqModal({
                   value={preamp}
                   disabled={!enabled}
                   accent
-                  onCommit={setPreamp}
+                  onCommit={updatePreamp}
                 />
                 <EqGainSlider
                   value={preamp}
                   disabled={!enabled}
                   label="Track EQ preamp gain"
                   accent
-                  onChange={setPreamp}
+                  onChange={updatePreamp}
                 />
                 <div className="eq-band-label eq-band-label--accent">Pre</div>
               </div>

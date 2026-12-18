@@ -93,6 +93,9 @@ window-vibrancy = "0.6.0"
 ebur128-stream = "0.2.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
+[dev-dependencies]
+tauri = { version = "~2.13.0", features = ["test"] }
+
 [patch.crates-io]
 block = { path = "vendor/block" }
 # The published 0.5.30 lacks the architecture guard for the ARM NEON FIR kernel.

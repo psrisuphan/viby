@@ -95,8 +95,11 @@ function playbackTrack(
   };
 }
 
-function queueSnapshot(currentIndex: number | null): QueuePayload {
-  return { tracks: [], current_index: currentIndex };
+function queueSnapshot(
+  currentIndex: number | null,
+  revision = 0,
+): QueuePayload {
+  return { tracks: [], current_index: currentIndex, revision };
 }
 
 function emit<T>(listeners: Array<(payload: unknown) => void>, payload: T) {
@@ -155,11 +158,11 @@ describe("usePlayerSync queue snapshot races", () => {
     // The queue pull has completed, but Promise.all is still waiting for the
     // slower playback response. A queue event in this gap must invalidate it.
     await act(async () => {
-      queue.resolve(queueSnapshot(1));
+      queue.resolve(queueSnapshot(1, 1));
       await queue.promise;
     });
 
-    act(() => emit(ipc.queueChangedListeners, queueSnapshot(7)));
+    act(() => emit(ipc.queueChangedListeners, queueSnapshot(7, 2)));
     act(() => emit(ipc.playbackStateListeners, playbackSnapshot(2, 0.8)));
     expect(rafCallbacks).toHaveLength(1);
     act(() => rafCallbacks.shift()?.(0));
@@ -172,6 +175,57 @@ describe("usePlayerSync queue snapshot races", () => {
 
     expect(useQueueStore.getState().currentIndex).toBe(7);
     expect(usePlayerStore.getState().volume).toBe(0.8);
+  });
+
+  it.each([1, null])(
+    "loads the initial tracks without overwriting a newer cursor (%s)",
+    async (currentIndex) => {
+      const queue = deferred<QueuePayload>();
+      ipc.getQueue.mockReturnValue(queue.promise);
+      renderHook(() => usePlayerSync());
+      await waitFor(() => expect(ipc.getQueue).toHaveBeenCalledTimes(1));
+
+      const tracks = [playbackTrack("a"), playbackTrack("b")];
+      act(() =>
+        emit(ipc.queuePositionListeners, {
+          current_index: currentIndex,
+          revision: 5,
+        }),
+      );
+      await act(async () => {
+        queue.resolve({ tracks, current_index: 0, revision: 4 });
+        await queue.promise;
+      });
+
+      expect(useQueueStore.getState()).toMatchObject({ tracks, currentIndex });
+    },
+  );
+
+  it("ignores a stale cursor event arriving during an in-flight snapshot fetch", async () => {
+    const queue = deferred<QueuePayload>();
+    ipc.getQueue.mockReturnValue(queue.promise);
+    renderHook(() => usePlayerSync());
+    await waitFor(() => expect(ipc.getQueue).toHaveBeenCalledTimes(1));
+
+    const tracks = [playbackTrack("a"), playbackTrack("b")];
+    act(() => {
+      emit(ipc.queuePositionListeners, { current_index: 4, revision: 5 });
+      emit(ipc.queuePositionListeners, { current_index: 1, revision: 4 });
+      emit(ipc.queueChangedListeners, {
+        tracks,
+        current_index: 2,
+        revision: 3,
+      });
+    });
+    await act(async () => {
+      queue.resolve({ tracks, current_index: 0, revision: 2 });
+      await queue.promise;
+    });
+
+    expect(useQueueStore.getState()).toMatchObject({
+      tracks,
+      currentIndex: 4,
+    });
   });
 
   it("ignores an older overlapping resume pull after the newer pull applies", async () => {
@@ -194,14 +248,14 @@ describe("usePlayerSync queue snapshot races", () => {
     expect(newestRequest).toBeDefined();
 
     await act(async () => {
-      newestRequest?.resolve(queueSnapshot(2));
+      newestRequest?.resolve(queueSnapshot(2, 2));
       await newestRequest?.promise;
     });
     await waitFor(() => expect(useQueueStore.getState().currentIndex).toBe(2));
 
     await act(async () => {
       for (const olderRequest of queueResponses.slice(0, -1)) {
-        olderRequest.resolve(queueSnapshot(1));
+        olderRequest.resolve(queueSnapshot(1, 1));
       }
       await Promise.all(
         queueResponses.slice(0, -1).map((request) => request.promise),
@@ -382,7 +436,7 @@ describe("usePlayerSync queue snapshot races", () => {
     };
     await act(async () => {
       playback.resolve(initial);
-      queue.resolve(queueSnapshot(0));
+      queue.resolve(queueSnapshot(0, 0));
       await Promise.all([playback.promise, queue.promise]);
     });
 

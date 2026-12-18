@@ -1,8 +1,7 @@
 {
-  "baselineCommit": "22391a29ca3d99ff5135c5d79e13b8ac5fc0252d",
-  "clippyVersion": "0.1.96 (ac68faa20c 2026-05-25)",
+  "baselineCommit": "d91e1fd3d265135f200a9f73fd5a8853573b2277",
+  "clippyVersion": "0.1.100 (20ddd01716 2026-11-25)",
   "diagnosticsByLint": {
-    "clippy::collapsible_if": 3,
     "clippy::explicit_counter_loop": 1,
     "clippy::map_flatten": 1,
     "clippy::needless_question_mark": 18,
