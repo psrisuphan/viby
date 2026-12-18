@@ -261,6 +261,7 @@ fn send_presence(
     if !authorize() {
         return Err(SendFailure::Stale);
     }
+    let mut connect_attempt_before = guard.last_connect_attempt;
     let mut connected_here = false;
     if guard.client.is_none() {
         if let Some(last_attempt) = guard.last_connect_attempt
@@ -279,6 +280,7 @@ fn send_presence(
     if !authorize() {
         if connected_here {
             guard.client = None;
+            guard.last_connect_attempt = connect_attempt_before;
         }
         return Err(SendFailure::Stale);
     }
@@ -291,11 +293,13 @@ fn send_presence(
             return Err(SendFailure::Stale);
         }
         eprintln!("[Discord RPC] Lost connection — reconnecting...");
+        connect_attempt_before = guard.last_connect_attempt;
         guard.client = None;
         guard.last_connect_attempt = Some(now);
         guard.client = connect();
         if !authorize() {
             guard.client = None;
+            guard.last_connect_attempt = connect_attempt_before;
             return Err(SendFailure::Stale);
         }
         sent = guard
@@ -1074,6 +1078,125 @@ mod tests {
         );
 
         assert_eq!(connector.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.sends.load(Ordering::SeqCst), 0);
+        let guard = rpc.0.lock().expect("rpc lock");
+        assert!(guard.client.is_none());
+        assert!(guard.last_connect_attempt.is_none());
+        assert!(guard.pending.is_none());
+    }
+
+    #[test]
+    fn revocation_during_connect_prevents_update_from_sending_and_drops_connection() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let connector = CountingConnector::new();
+        let authorized = AtomicBool::new(true);
+        let state = playback_state(true);
+
+        assert_eq!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(1),
+                || authorized.load(Ordering::SeqCst),
+                &quality,
+                &state,
+                None,
+                &|| {
+                    authorized.store(false, Ordering::SeqCst);
+                    connector.connect()
+                },
+            ),
+            None
+        );
+
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.sends.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.clears.load(Ordering::SeqCst), 0);
+        let guard = rpc.0.lock().expect("rpc lock");
+        assert!(guard.client.is_none());
+        assert!(guard.last_connect_attempt.is_none());
+        assert!(guard.pending.is_none());
+    }
+
+    #[test]
+    fn revocation_during_connect_prevents_flush_from_sending_and_drops_connection() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let connector = CountingConnector::new();
+        let authorized = AtomicBool::new(true);
+        let pending_publication = PublicationToken(3);
+        rpc.0.lock().unwrap().pending = Some(PendingPresence::new(
+            pending_publication,
+            &playback_state(true),
+            None,
+        ));
+
+        assert_eq!(
+            flush_pending_presence_with_connect(
+                &rpc,
+                |_| authorized.load(Ordering::SeqCst),
+                &quality,
+                &|| {
+                    authorized.store(false, Ordering::SeqCst);
+                    connector.connect()
+                },
+            ),
+            None
+        );
+
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.sends.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.clears.load(Ordering::SeqCst), 0);
+        let guard = rpc.0.lock().expect("rpc lock");
+        assert!(guard.client.is_none());
+        assert!(guard.last_connect_attempt.is_none());
+        assert!(guard.pending.is_none());
+    }
+
+    struct FailingTransport {
+        sends: Arc<AtomicUsize>,
+    }
+
+    impl ActivityTransport for FailingTransport {
+        fn send(&mut self, _activity: Activity<'_>) -> bool {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+
+        fn clear(&mut self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn revocation_during_reconnect_drops_connection_without_delaying_next_attempt() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let connector = CountingConnector::new();
+        let authorized = AtomicBool::new(true);
+        let initial_sends = Arc::new(AtomicUsize::new(0));
+        rpc.0.lock().unwrap().client = Some(Box::new(FailingTransport {
+            sends: Arc::clone(&initial_sends),
+        }));
+
+        assert_eq!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(1),
+                || authorized.load(Ordering::SeqCst),
+                &quality,
+                &playback_state(true),
+                None,
+                &|| {
+                    authorized.store(false, Ordering::SeqCst);
+                    connector.connect()
+                },
+            ),
+            None
+        );
+
+        assert_eq!(initial_sends.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
         assert_eq!(connector.sends.load(Ordering::SeqCst), 0);
         let guard = rpc.0.lock().expect("rpc lock");
         assert!(guard.client.is_none());
