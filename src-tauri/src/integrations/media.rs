@@ -82,10 +82,7 @@ fn publish_metadata(app: &AppHandle) {
         let Some(controls) = app.try_state::<Mutex<souvlaki::MediaControls>>() else {
             continue;
         };
-        if let Ok(mut controls) = controls.lock() {
-            if !worker.0.lock().unwrap().is_current(generation) {
-                continue;
-            }
+        publish_metadata_if_current(&controls, &worker.0, generation, |controls| {
             let metadata = track
                 .as_ref()
                 .map_or_else(souvlaki::MediaMetadata::default, |track| {
@@ -102,8 +99,25 @@ fn publish_metadata(app: &AppHandle) {
             if let Err(error) = controls.set_metadata(metadata) {
                 eprintln!("[Viby] Failed to update system media metadata: {error}");
             }
-        }
+        });
     }
+}
+
+/// Publishes only if `generation` is still current. Locks controls before the
+/// worker queue, matching `queue_metadata`'s lock ordering.
+fn publish_metadata_if_current<C>(
+    controls: &Mutex<C>,
+    worker: &Mutex<MetadataQueue>,
+    generation: MetadataGeneration,
+    publish: impl FnOnce(&mut C),
+) {
+    let Ok(mut controls) = controls.lock() else {
+        return;
+    };
+    if !worker.lock().unwrap().is_current(generation) {
+        return;
+    }
+    publish(&mut controls);
 }
 
 fn native_cover_url(app_handle: &AppHandle, track: &Track) -> Option<String> {
@@ -191,7 +205,7 @@ pub(crate) fn path_to_file_uri(path: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::MetadataQueue;
+    use super::{MetadataQueue, NativeMetadataWorker, publish_metadata_if_current};
     use crate::models::Track;
 
     fn test_track(title: &str) -> Track {
@@ -258,5 +272,32 @@ mod tests {
         assert!(request.track.is_none());
         assert!(queue.is_current(request.generation));
         assert!(queue.next().is_none());
+    }
+
+    #[test]
+    fn publish_helper_discards_stale_generation_and_publishes_current() {
+        let worker = NativeMetadataWorker::default();
+        assert!(
+            worker
+                .0
+                .lock()
+                .unwrap()
+                .submit(Some(test_track("old track")))
+        );
+        let old = worker.0.lock().unwrap().next().unwrap();
+        assert!(!worker.0.lock().unwrap().submit(None));
+
+        let published = std::sync::Mutex::new(Vec::new());
+        publish_metadata_if_current(&published, &worker.0, old.generation, |titles| {
+            titles.push("stale")
+        });
+        assert!(published.lock().unwrap().is_empty());
+
+        let current = worker.0.lock().unwrap().next().unwrap();
+        assert!(current.track.is_none());
+        publish_metadata_if_current(&published, &worker.0, current.generation, |titles| {
+            titles.push("current")
+        });
+        assert_eq!(*published.lock().unwrap(), vec!["current"]);
     }
 }
