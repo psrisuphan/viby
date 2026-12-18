@@ -414,11 +414,15 @@ impl RepeatMode {
 pub struct QueuePayload {
     pub tracks: Vec<Track>,
     pub current_index: Option<usize>,
+    /// Backend queue revision for ordering events and snapshots.
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct QueuePositionPayload {
     pub current_index: Option<usize>,
+    /// Backend queue revision for ordering cursor events and snapshots.
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
@@ -435,6 +439,11 @@ pub struct QueuePositionChanged(pub QueuePositionPayload);
 #[serde(transparent)]
 #[tauri_specta(event_name = "frontend-visibility-changed")]
 pub struct FrontendVisibilityChanged(pub bool);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "artwork-cache-invalidated")]
+pub struct ArtworkCacheInvalidated(pub u64);
 
 // -----------------------------------------------------------------------------
 // TopArtist — an artist ranked by play count from play history

@@ -45,10 +45,7 @@ struct PlaybackRekeySnapshot {
 }
 
 fn queue_payload_if_changed(queue: &PlaybackQueue, changed: bool) -> Option<QueuePayload> {
-    changed.then(|| QueuePayload {
-        tracks: queue.get_play_order_tracks(),
-        current_index: queue.get_current_index(),
-    })
+    changed.then(|| super::events::queue_changed_payload(queue))
 }
 
 fn publish_metadata_refresh(
@@ -345,6 +342,7 @@ fn apply_playback_alias_merge_with_install<T>(
     }
 }
 
+#[cfg(test)]
 fn apply_playback_alias_merge<T>(
     player: &AudioPlayer,
     queue: &QueueState,
@@ -927,6 +925,7 @@ mod metadata_refresh_tests {
         player.seed_current_track_for_tests(original.clone(), 42.0);
         let queue = QueueState(Mutex::new(PlaybackQueue::new()));
         queue.0.lock().expect("queue lock").add(original);
+        let before_revision = queue.0.lock().expect("queue lock").revision();
 
         // A rescan writes the corrected row through the same batch path the scan uses.
         db.upsert_tracks_batch(&[track("t1", "New title")])
@@ -939,6 +938,10 @@ mod metadata_refresh_tests {
             .queue_payload
             .expect("queue payload after metadata change");
         assert_eq!(payload.tracks[0].title, "New title");
+        assert!(
+            payload.revision > before_revision,
+            "metadata refresh payloads must advance the queue state revision"
+        );
 
         let snapshot = player.get_state();
         let current = snapshot.current_track.expect("current track in snapshot");

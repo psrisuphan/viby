@@ -9,6 +9,7 @@ pub(crate) fn queue_changed_payload(queue: &PlaybackQueue) -> QueuePayload {
     QueuePayload {
         tracks: queue.get_play_order_tracks(),
         current_index: queue.get_current_index(),
+        revision: queue.revision(),
     }
 }
 
@@ -28,6 +29,7 @@ pub(crate) fn emit_queue_payload_changed(app: &AppHandle, payload: &QueuePayload
 pub(crate) fn queue_position_payload(queue: &PlaybackQueue) -> QueuePositionPayload {
     QueuePositionPayload {
         current_index: queue.get_current_index(),
+        revision: queue.revision(),
     }
 }
 

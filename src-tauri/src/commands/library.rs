@@ -32,9 +32,9 @@ use crate::library::path_identity;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::library::scanner;
 use crate::models::{
-    Album, Artist, NormalizationAnalysisStatus, NormalizationProgress, ScanComplete, ScanIssue,
-    ScanPayload, ScanProgress, ScanRootOutcome, ScanRootStatus, ScanStatus, SearchResults,
-    TopArtist, Track,
+    Album, Artist, ArtworkCacheInvalidated, NormalizationAnalysisStatus, NormalizationProgress,
+    ScanComplete, ScanIssue, ScanPayload, ScanProgress, ScanRootOutcome, ScanRootStatus,
+    ScanStatus, SearchResults, TopArtist, Track,
 };
 use crate::playback::metadata_refresh;
 use image::{ImageReader, Limits};
@@ -924,8 +924,13 @@ async fn run_guarded_library_scan(
             // A folder cover may have changed without changing a track
             // fingerprint. Invalidate before notifying WebViews, including
             // after partial scans.
-            if let Ok(mut cache) = app.state::<Mutex<ArtworkCache>>().lock() {
-                cache.clear();
+            let artwork_revision = app
+                .state::<Mutex<ArtworkCache>>()
+                .lock()
+                .ok()
+                .map(|mut cache| cache.invalidate());
+            if let Some(revision) = artwork_revision {
+                let _ = ArtworkCacheInvalidated(revision).emit(&app);
             }
         },
         |event, payload| {
@@ -1675,12 +1680,27 @@ pub fn get_track_artwork(
 
 #[tauri::command]
 #[specta::specta]
-pub fn clear_artwork_cache(artwork_cache: State<'_, Mutex<ArtworkCache>>) -> Result<(), AppError> {
-    let mut cache = artwork_cache
+pub fn clear_artwork_cache(
+    app: AppHandle,
+    artwork_cache: State<'_, Mutex<ArtworkCache>>,
+) -> Result<u64, AppError> {
+    let revision = artwork_cache
+        .lock()
+        .map_err(|e| AppError::Other(e.to_string()))?
+        .invalidate();
+    let _ = ArtworkCacheInvalidated(revision).emit(&app);
+    Ok(revision)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_artwork_cache_revision(
+    artwork_cache: State<'_, Mutex<ArtworkCache>>,
+) -> Result<u64, AppError> {
+    let cache = artwork_cache
         .lock()
         .map_err(|e| AppError::Other(e.to_string()))?;
-    cache.clear();
-    Ok(())
+    Ok(cache.revision())
 }
 
 /// Simple base64 encoding (to avoid adding a crate dependency).

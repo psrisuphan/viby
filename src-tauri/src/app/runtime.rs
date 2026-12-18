@@ -43,51 +43,95 @@ pub(super) fn configure_process() {
     webview_gpu::configure_webview_gpu(gpu_enabled);
 }
 
+pub(super) struct AppStorage {
+    pub(super) db: Database,
+    pub(super) play_history_writer: PlayHistoryWriter,
+    pub(super) preferences: PlaybackPreferencesStore,
+}
+
+pub(super) fn open_storage(app_data_dir: &Path) -> Result<AppStorage, Box<dyn std::error::Error>> {
+    let db = Database::open(app_data_dir.join("viby.db"))?;
+    let play_history_writer = PlayHistoryWriter::new(db.clone())?;
+    let preferences =
+        PlaybackPreferencesStore::open(app_data_dir.join("playback-preferences.json"));
+    Ok(AppStorage {
+        db,
+        play_history_writer,
+        preferences,
+    })
+}
+
+pub(super) fn initialize_persistence<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    app_data_dir: &Path,
+) -> Result<PlaybackPreferencesStore, Box<dyn std::error::Error>> {
+    let AppStorage {
+        db,
+        play_history_writer,
+        preferences,
+    } = open_storage(app_data_dir)?;
+
+    // Inject persistence states into Tauri Manager so commands and the exit path share them.
+    app.manage(db.clone());
+    app.manage(play_history_writer);
+    app.manage(Mutex::new(db));
+    app.manage(preferences.clone());
+    Ok(preferences)
+}
+
 pub(super) fn initialize_playback(
     app: &tauri::App,
     app_data_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize Database
-    let db_path = app_data_dir.join("viby.db");
-    let db = Database::open(&db_path)?;
-    let play_history_writer = PlayHistoryWriter::new(db.clone())?;
-
-    // Initialize Audio Engine
-    let preferences =
-        PlaybackPreferencesStore::open(app_data_dir.join("playback-preferences.json"));
+    let preferences = initialize_persistence(app, app_data_dir)?;
     let initial_preferences = preferences.snapshot();
-    let player = AudioPlayer::new(app.handle().clone(), preferences.clone());
+    let player = AudioPlayer::new(app.handle().clone(), preferences);
     let mut queue = PlaybackQueue::new();
     queue.set_shuffle(initial_preferences.shuffle);
     queue.set_repeat_mode(RepeatMode::from_str(&initial_preferences.repeat_mode));
 
-    // Inject states into Tauri Manager so commands can access them
-    app.manage(db.clone());
-    app.manage(play_history_writer);
-    app.manage(Mutex::new(db));
     app.manage(player);
-    app.manage(preferences);
     app.manage(QueueState(Mutex::new(queue)));
     Ok(())
 }
 
+pub(super) fn shutdown_persistence<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(history) = app.try_state::<PlayHistoryWriter>() {
+        history.shutdown();
+    }
+    if let Some(preferences) = app.try_state::<PlaybackPreferencesStore>()
+        && let Err(error) = preferences.flush()
+    {
+        eprintln!("[Viby] Failed to flush playback preferences on exit: {error}");
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    handle_run_event(app, event, show_main_window);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    handle_run_event(app, event, |_| {});
+}
+
+pub(super) fn handle_run_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event: tauri::RunEvent,
+    on_reopen: fn(&tauri::AppHandle<R>),
+) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_reopen;
     match event {
         tauri::RunEvent::Exit => {
             if let Some(player) = app.try_state::<AudioPlayer>() {
                 player.shutdown();
             }
-            if let Some(history) = app.try_state::<PlayHistoryWriter>() {
-                history.shutdown();
-            }
-            if let Some(preferences) = app.try_state::<PlaybackPreferencesStore>()
-                && let Err(error) = preferences.flush()
-            {
-                eprintln!("[Viby] Failed to flush playback preferences on exit: {error}");
-            }
+            shutdown_persistence(app);
         }
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => show_main_window(app),
+        tauri::RunEvent::Reopen { .. } => on_reopen(app),
         _ => {}
     }
 }

@@ -17,10 +17,6 @@
     "README.md": {
       "format": 1
     },
-    "scripts/measure-memory.mjs": {
-      "format": 1,
-      "lint/correctness/noUnsafeFinally": 1
-    },
     "src-tauri/tests/fixtures/autoeq_baseline.json": {
       "format": 1
     },

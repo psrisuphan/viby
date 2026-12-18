@@ -2,10 +2,13 @@ import {
   getAlbums,
   getAllTracks,
   getArtists,
-  getPlaylists,
   refreshPlaybackMetadata,
 } from "../../infrastructure/ipc/tauri";
 import { formatInvokeError } from "../../shared/utils/errorMessage";
+import {
+  applyFreshPlaylistList,
+  readPlaylistList,
+} from "../playlist/playlistList";
 import { useLibraryStore } from "./libraryStore";
 
 let latestRequest = 0;
@@ -18,16 +21,25 @@ export async function refreshLibrary(): Promise<void> {
   library.setLibraryLoading();
 
   try {
-    const [tracks, albums, artists, playlists] = await Promise.all([
-      getAllTracks(),
-      getAlbums(),
-      getArtists(),
-      getPlaylists(),
-    ]);
-    if (request !== latestRequest) return;
+    const [tracks, albums, artists, initialPlaylistSnapshot] =
+      await Promise.all([
+        getAllTracks(),
+        getAlbums(),
+        getArtists(),
+        readPlaylistList(),
+      ]);
+    const playlistResult = await applyFreshPlaylistList(
+      (playlists) => {
+        library.setLibraryData({ tracks, albums, artists, playlists });
+      },
+      {
+        initialSnapshot: initialPlaylistSnapshot,
+        isActive: () => request === latestRequest,
+      },
+    );
+    if (playlistResult === "cancelled") return;
 
     latestAcceptedRequest = request;
-    library.setLibraryData({ tracks, albums, artists, playlists });
 
     // The IPC mutates playback state. Serialize accepted updates and skip a
     // queued update if a newer snapshot was accepted before it can start.

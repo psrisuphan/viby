@@ -129,6 +129,7 @@ fn apply_play_tracks_after_handoff(
     Ok(Some(QueuePayload {
         tracks: queue.get_play_order_tracks(),
         current_index: queue.get_current_index(),
+        revision: queue.revision(),
     }))
 }
 
@@ -1411,6 +1412,8 @@ mod play_tracks_tests {
             current_path: Some(old_track.file_path.clone()),
             pending_load: None,
             queued_track: Some(sample_track("old-a")),
+            active_track_eq: None,
+            queued_track_eq: None,
             queued_path: Some(sample_track("old-a").file_path),
             position_secs: 14.0,
             duration_secs: old_track.duration_secs,

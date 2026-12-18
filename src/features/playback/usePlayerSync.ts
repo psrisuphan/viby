@@ -15,7 +15,7 @@ import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { PlaybackSyncOrder, QueueSnapshotOrder } from "./playbackSyncOrder";
 import { usePlayerStore } from "./playerStore";
-import { useQueueStore } from "./queueStore";
+import { mergeQueuePayload, useQueueStore } from "./queueStore";
 
 export function usePlayerSync() {
   const setPlaybackSnapshot = usePlayerStore((s) => s.setPlaybackSnapshot);
@@ -86,8 +86,13 @@ export function usePlayerSync() {
           ]);
           if (cancelled) return;
           applyInitialSnapshot(playback);
-          if (queueSnapshotOrder.canApply(queueRequest)) {
-            setQueueState(queue);
+          const accepted = queueSnapshotOrder.acceptSnapshot(
+            queueRequest,
+            queue.revision,
+          );
+          if (accepted) {
+            const current = useQueueStore.getState();
+            setQueueState(mergeQueuePayload(current, queue, accepted));
           }
         } catch (err) {
           console.error("Failed to restore initial player sync state:", err);
@@ -148,9 +153,11 @@ export function usePlayerSync() {
         }),
         onQueueChanged((payload) => {
           if (cancelled) return;
-          queueSnapshotOrder.noteQueueUpdate();
+          const accepted = queueSnapshotOrder.noteQueueUpdate(payload.revision);
+          if (!accepted.applyQueue && !accepted.applyCursor) return;
           const started = performance.now();
-          setQueueState(payload);
+          const current = useQueueStore.getState();
+          setQueueState(mergeQueuePayload(current, payload, accepted));
           if (debugPlayback) {
             logPlaybackDebug("debug", "queue-changed", {
               tracks: payload.tracks.length,
@@ -161,7 +168,7 @@ export function usePlayerSync() {
         }),
         onQueuePositionChanged((payload) => {
           if (cancelled) return;
-          queueSnapshotOrder.noteQueueUpdate();
+          if (!queueSnapshotOrder.noteCursorUpdate(payload.revision)) return;
           const started = performance.now();
           setCurrentIndex(payload.current_index);
           if (debugPlayback) {

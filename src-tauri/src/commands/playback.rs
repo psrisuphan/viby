@@ -24,7 +24,9 @@ pub use super::curves::{
     get_target_curves, import_headphone_measurement, import_target_curve, pick_eq_filter_file,
 };
 use crate::audio::dsp::BandConfig;
-use crate::audio::eq::{BAND_COUNT, PEQ_BAND_COUNT, graphic_band_configs, response_db_at};
+use crate::audio::eq::{
+    BAND_COUNT, PEQ_BAND_COUNT, TrackEqProfile, graphic_band_configs, response_db_at,
+};
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::database::Database;
@@ -63,6 +65,64 @@ pub(crate) fn validate_graphic_eq(preamp: f32, gains: &[f32]) -> Result<(), Stri
     gains
         .iter()
         .try_for_each(|gain| validate_gain(*gain, "gain"))
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_TRACK_EQ_RUNTIME_APPLY_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn set_before_track_eq_runtime_apply_hook_for_test(hook: Box<dyn FnOnce()>) {
+    BEFORE_TRACK_EQ_RUNTIME_APPLY_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+fn run_before_track_eq_runtime_apply_hook() {
+    if let Some(hook) = BEFORE_TRACK_EQ_RUNTIME_APPLY_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn run_before_track_eq_runtime_apply_hook() {}
+
+fn persist_track_eq_override(
+    db: &Mutex<Database>,
+    player: &AudioPlayer,
+    override_: &TrackEqOverride,
+) -> Result<(), AppError> {
+    // Hold the database lock across the runtime apply so concurrent save/delete
+    // commands cannot commit persistence and runtime updates in opposite orders.
+    let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
+    db.save_track_eq_override(override_)
+        .map_err(AppError::from)?;
+    run_before_track_eq_runtime_apply_hook();
+    player.apply_track_eq_profile(
+        &override_.track_id,
+        Some(TrackEqProfile::from_slice(
+            override_.enabled,
+            override_.preamp_db,
+            &override_.gains,
+        )),
+    )?;
+    Ok(())
+}
+
+fn remove_track_eq_override(
+    db: &Mutex<Database>,
+    player: &AudioPlayer,
+    track_id: &str,
+) -> Result<(), AppError> {
+    // Hold the database lock across the runtime apply so concurrent save/delete
+    // commands cannot commit persistence and runtime updates in opposite orders.
+    let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
+    db.delete_track_eq_override(track_id)
+        .map_err(AppError::from)?;
+    run_before_track_eq_runtime_apply_hook();
+    player.apply_track_eq_profile(track_id, None)?;
+    Ok(())
 }
 
 fn playback_invoke_arg<T>(
@@ -318,37 +378,43 @@ pub fn save_track_eq_override(
     db: State<'_, Mutex<Database>>,
 ) -> Result<TrackEqOverride, AppError> {
     validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
+    let gains_db = gains_array(gains);
     let override_ = TrackEqOverride {
         track_id: track_id.clone(),
         enabled,
         preamp_db,
-        gains: gains_array(gains).to_vec(),
+        gains: gains_db.to_vec(),
         updated_at: crate::utils::current_timestamp(),
     };
-    let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-    db.save_track_eq_override(&override_)
-        .map_err(AppError::from)?;
-    player.apply_track_eq_override(enabled, preamp_db, gains_array(override_.gains.clone()));
+    // Persistence targets the requested track even if playback moved on; the
+    // runtime update only applies when that track is still active.
+    persist_track_eq_override(&db, &player, &override_)?;
     Ok(override_)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn preview_track_eq_override(
+    track_id: String,
     enabled: bool,
     preamp_db: f32,
     gains: Vec<f32>,
     player: State<'_, AudioPlayer>,
-) -> Result<(), String> {
-    validate_graphic_eq(preamp_db, &gains)?;
-    player.apply_track_eq_override(enabled, preamp_db, gains_array(gains));
-    Ok(())
+) -> Result<(), AppError> {
+    validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
+    player.apply_current_track_eq_profile(
+        &track_id,
+        Some(TrackEqProfile::new(enabled, preamp_db, gains_array(gains))),
+    )
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn clear_track_eq_override(player: State<'_, AudioPlayer>) {
-    player.clear_track_eq_override();
+pub fn clear_track_eq_override(
+    track_id: String,
+    player: State<'_, AudioPlayer>,
+) -> Result<(), AppError> {
+    player.apply_current_track_eq_profile(&track_id, None)
 }
 
 #[tauri::command]
@@ -358,10 +424,7 @@ pub fn delete_track_eq_override(
     player: State<'_, AudioPlayer>,
     db: State<'_, Mutex<Database>>,
 ) -> Result<(), AppError> {
-    let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
-    db.delete_track_eq_override(&track_id)
-        .map_err(AppError::from)?;
-    player.clear_track_eq_override();
+    remove_track_eq_override(&db, &player, &track_id)?;
     Ok(())
 }
 
@@ -777,4 +840,153 @@ pub fn get_gpu_acceleration(app: tauri::AppHandle) -> Result<bool, String> {
         }
     }
     Ok(!cfg!(target_os = "linux"))
+}
+
+#[cfg(test)]
+mod track_eq_command_tests {
+    use super::{
+        persist_track_eq_override, remove_track_eq_override,
+        set_before_track_eq_runtime_apply_hook_for_test,
+    };
+    use crate::audio::eq::{BAND_COUNT, EqParams};
+    use crate::audio::player::AudioPlayer;
+    use crate::library::database::Database;
+    use crate::models::{Track, TrackEqOverride};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn inactive_track_eq_overrides_still_persist_and_delete() {
+        let db = Mutex::new(Database::open(":memory:").expect("database"));
+        let track = Track {
+            id: "not-playing".into(),
+            title: "Not Playing".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "Artist".into(),
+            genre: String::new(),
+            year: None,
+            track_number: None,
+            disc_number: None,
+            duration_secs: 180.0,
+            file_path: "/music/not-playing.flac".into(),
+            file_size: 0,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".into(),
+        };
+        db.lock().unwrap().upsert_track(&track).unwrap();
+        let (player, _commands) = AudioPlayer::new_for_test();
+        let override_ = TrackEqOverride {
+            track_id: "not-playing".into(),
+            enabled: false,
+            preamp_db: 1.5,
+            gains: vec![-2.0; 10],
+            updated_at: "2024-01-01T00:00:00Z".into(),
+        };
+
+        persist_track_eq_override(&db, &player, &override_).expect("save inactive override");
+        assert!(
+            db.lock()
+                .unwrap()
+                .get_track_eq_override("not-playing")
+                .unwrap()
+                .is_some()
+        );
+
+        remove_track_eq_override(&db, &player, "not-playing").expect("delete inactive override");
+        assert!(
+            db.lock()
+                .unwrap()
+                .get_track_eq_override("not-playing")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn concurrent_save_and_delete_keep_runtime_matched_to_persisted_override() {
+        let db = Arc::new(Mutex::new(Database::open(":memory:").expect("database")));
+        let track = Track {
+            id: "active".into(),
+            title: "Active".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "Artist".into(),
+            genre: String::new(),
+            year: None,
+            track_number: None,
+            disc_number: None,
+            duration_secs: 180.0,
+            file_path: "/music/active.flac".into(),
+            file_size: 0,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".into(),
+        };
+        db.lock().unwrap().upsert_track(&track).unwrap();
+        let (player, _commands) = AudioPlayer::new_for_test();
+        let player = Arc::new(player);
+        let global = Arc::new(EqParams::new());
+        global.set(true, 1.0, [0.5; BAND_COUNT]);
+        let active_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        player.seed_active_track_eq_for_tests(track, Arc::clone(&active_eq));
+        let expected_global = global.snapshot();
+        let override_ = TrackEqOverride {
+            track_id: "active".into(),
+            enabled: true,
+            preamp_db: 6.0,
+            gains: vec![2.0; BAND_COUNT],
+            updated_at: "2024-01-01T00:00:00Z".into(),
+        };
+
+        let (save_ready_tx, save_ready_rx) = mpsc::channel();
+        let (delete_attempting_tx, delete_attempting_rx) = mpsc::channel();
+        let save_db = Arc::clone(&db);
+        let save_player = Arc::clone(&player);
+        let saver = thread::spawn(move || {
+            let hook_db = Arc::clone(&save_db);
+            set_before_track_eq_runtime_apply_hook_for_test(Box::new(move || {
+                save_ready_tx.send(()).unwrap();
+                delete_attempting_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("delete should attempt while save holds the database lock");
+                assert!(
+                    matches!(hook_db.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+                    "database lock must remain held across runtime apply"
+                );
+            }));
+            persist_track_eq_override(&save_db, &save_player, &override_).expect("save");
+        });
+        save_ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("save should reach runtime apply");
+
+        let delete_db = Arc::clone(&db);
+        let delete_player = Arc::clone(&player);
+        let deleter = thread::spawn(move || {
+            delete_attempting_tx.send(()).unwrap();
+            remove_track_eq_override(&delete_db, &delete_player, "active").expect("delete");
+        });
+
+        saver.join().unwrap();
+        deleter.join().unwrap();
+
+        assert!(
+            db.lock()
+                .unwrap()
+                .get_track_eq_override("active")
+                .unwrap()
+                .is_none()
+        );
+        let runtime = active_eq.snapshot();
+        assert_eq!(runtime.enabled, expected_global.enabled);
+        assert_eq!(runtime.preamp_db, expected_global.preamp_db);
+        assert_eq!(runtime.gains_db, expected_global.gains_db);
+    }
 }

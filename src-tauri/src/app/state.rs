@@ -17,7 +17,10 @@ pub struct ArtworkCache {
     pub max_entries: usize,
     pub max_bytes: usize,
     pub current_bytes: usize,
+    /// Rejects reinsertion from fetches started before a memory-pressure clear.
     epoch: u64,
+    /// Advances only for explicit cross-webview invalidation, not memory clear.
+    revision: u64,
 }
 
 pub(crate) fn claim_artwork_fetch(
@@ -40,11 +43,16 @@ impl ArtworkCache {
             max_bytes,
             current_bytes: 0,
             epoch: 0,
+            revision: 0,
         }
     }
 
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn get(&self, key: &str) -> Option<(Vec<u8>, String)> {
@@ -78,11 +86,21 @@ impl ArtworkCache {
         self.entries.insert(key, value);
     }
 
+    /// Memory-pressure eviction: clear stored bytes and fence in-flight
+    /// inserts without advertising a content invalidation to other webviews.
     pub fn clear(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.entries.clear();
         self.order.clear();
         self.current_bytes = 0;
+    }
+
+    /// Explicit content invalidation (rescan or user clear): clear plus bump
+    /// the observable revision so every webview refreshes mounted artwork.
+    pub fn invalidate(&mut self) -> u64 {
+        self.clear();
+        self.revision = self.revision.wrapping_add(1);
+        self.revision
     }
 }
 

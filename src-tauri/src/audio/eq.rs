@@ -94,7 +94,41 @@ fn geq_band_type(index: usize) -> BandType {
 // EqParams — shared, lock-free parameter block
 // =============================================================================
 
+/// Complete saved track EQ profile. Keeping this typed avoids carrying loose
+/// `(enabled, preamp, gains)` tuples through IPC and runtime code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TrackEqProfile {
+    pub(crate) enabled: bool,
+    pub(crate) preamp_db: f32,
+    pub(crate) gains_db: [f32; BAND_COUNT],
+}
+
+impl TrackEqProfile {
+    pub(crate) fn new(enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) -> Self {
+        Self {
+            enabled,
+            preamp_db,
+            gains_db,
+        }
+    }
+
+    pub(crate) fn from_slice(enabled: bool, preamp_db: f32, gains: &[f32]) -> Self {
+        let mut gains_db = [0.0; BAND_COUNT];
+        for (slot, gain) in gains_db.iter_mut().zip(gains.iter()) {
+            *slot = *gain;
+        }
+        Self {
+            enabled,
+            preamp_db,
+            gains_db,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct EqParams {
+    global: Option<Arc<EqParams>>,
+    track_override: AtomicBool,
     // --- shared ---
     enabled: AtomicBool,
     preamp_db: AtomicU32,
@@ -119,6 +153,8 @@ pub struct EqParams {
 impl EqParams {
     pub fn new() -> Self {
         EqParams {
+            global: None,
+            track_override: AtomicBool::new(false),
             enabled: AtomicBool::new(false),
             preamp_db: AtomicU32::new(0f32.to_bits()),
             generation: AtomicU64::new(0),
@@ -137,8 +173,27 @@ impl EqParams {
         }
     }
 
-    /// Update GEQ parameters and switch to graphic mode.
-    pub fn set(&self, enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) {
+    pub(crate) fn for_track(global: Arc<Self>) -> Self {
+        Self {
+            global: Some(global),
+            ..Self::new()
+        }
+    }
+
+    pub(crate) fn set_track_override(&self, profile: Option<TrackEqProfile>) {
+        if let Some(profile) = profile {
+            self.write_graphic_fields(profile.enabled, profile.preamp_db, profile.gains_db);
+        }
+        // Publish the flag before the single generation bump so the audio
+        // thread can never observe the new generation with a stale flag (and
+        // fall back to the global profile for a block). The release bump
+        // orders the field writes and flag store before the reader's acquire.
+        self.track_override
+            .store(profile.is_some(), Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    fn write_graphic_fields(&self, enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) {
         self.enabled.store(enabled, Ordering::Relaxed);
         self.preamp_db.store(
             (quantize_db_f64(preamp_db as f64) as f32).to_bits(),
@@ -148,6 +203,11 @@ impl EqParams {
         for (atom, g) in self.gains_db.iter().zip(gains_db.iter()) {
             atom.store(g.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Update GEQ parameters and switch to graphic mode.
+    pub fn set(&self, enabled: bool, preamp_db: f32, gains_db: [f32; BAND_COUNT]) {
+        self.write_graphic_fields(enabled, preamp_db, gains_db);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -189,21 +249,37 @@ impl EqParams {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
-    /// Get current oversampling ratio.
+    /// Get current oversampling ratio, inheriting the global setting when unset.
     pub fn get_oversampling(&self) -> u8 {
-        self.oversampling.load(Ordering::Relaxed)
+        match &self.global {
+            Some(global) => global.get_oversampling(),
+            None => self.oversampling.load(Ordering::Relaxed),
+        }
     }
 
-    /// Get current topology mode.
+    /// Get current topology mode, inheriting the global setting when unset.
     pub fn get_topology(&self) -> u8 {
-        self.topology.load(Ordering::Relaxed)
+        match &self.global {
+            Some(global) => global.get_topology(),
+            None => self.topology.load(Ordering::Relaxed),
+        }
     }
 
-    fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+    fn generation(&self) -> (u64, u64) {
+        (
+            self.generation.load(Ordering::Acquire),
+            self.global
+                .as_ref()
+                .map_or(0, |global| global.generation.load(Ordering::Acquire)),
+        )
     }
 
     pub fn snapshot(&self) -> EqSnapshot {
+        if let Some(global) = &self.global
+            && !self.track_override.load(Ordering::Acquire)
+        {
+            return global.snapshot();
+        }
         EqSnapshot {
             enabled: self.enabled.load(Ordering::Relaxed),
             preamp_db: f32::from_bits(self.preamp_db.load(Ordering::Relaxed)),
@@ -218,20 +294,8 @@ impl EqParams {
                 gain: f32::from_bits(self.peq_gains[i].load(Ordering::Relaxed)),
                 q: f32::from_bits(self.peq_qs[i].load(Ordering::Relaxed)),
             }),
-            oversampling: self.oversampling.load(Ordering::Relaxed),
-            topology: self.topology.load(Ordering::Relaxed),
-        }
-    }
-
-    pub fn apply_snapshot(&self, snap: &EqSnapshot) {
-        if snap.peq_mode {
-            let bands = std::array::from_fn(|i| {
-                let band = snap.peq_bands[i];
-                (band.enabled, band.filter_type, band.freq, band.gain, band.q)
-            });
-            self.set_peq(snap.enabled, snap.preamp_db, bands);
-        } else {
-            self.set(snap.enabled, snap.preamp_db, snap.gains_db);
+            oversampling: self.get_oversampling(),
+            topology: self.get_topology(),
         }
     }
 }
@@ -456,7 +520,7 @@ pub struct EqSource<S> {
     dsp: DspEngine,
     current_channel: usize,
     enabled: bool,
-    last_generation: u64,
+    last_generation: (u64, u64),
     counter: u32,
 
     // Oversampling buffers: collect one interleaved input frame, then drain one
@@ -485,8 +549,8 @@ where
             dsp: DspEngine::new(channels, sample_rate, oversampling, topology),
             current_channel: 0,
             enabled: false,
-            last_generation: u64::MAX,
-            counter: 0,
+            last_generation: (0, 0),
+            counter: RECHECK_INTERVAL,
             frame_in: vec![0.0; channels],
             frame_out: vec![0.0; channels],
             frame_out_pos: 0,
@@ -954,6 +1018,73 @@ mod tests {
         let params = EqParams::new();
         params.set(false, 1.234, [0.0; BAND_COUNT]);
         assert_eq!(params.snapshot().preamp_db, 1.23);
+    }
+
+    #[test]
+    fn track_eq_source_inherits_global_profile_until_overridden() {
+        let global = Arc::new(EqParams::new());
+        global.set(true, 1.5, [2.0; BAND_COUNT]);
+        global.set_oversampling(4);
+        global.set_topology(1);
+        let track = EqParams::for_track(Arc::clone(&global));
+
+        let inherited = track.snapshot();
+        assert!(inherited.enabled);
+        assert_eq!(inherited.preamp_db, 1.5);
+        assert_eq!(inherited.gains_db, [2.0; BAND_COUNT]);
+        assert_eq!(track.get_oversampling(), 4);
+        assert_eq!(track.get_topology(), 1);
+
+        track.set_track_override(Some(crate::audio::eq::TrackEqProfile::new(
+            false,
+            8.0,
+            [-4.0; BAND_COUNT],
+        )));
+        let overridden = track.snapshot();
+        assert!(!overridden.enabled);
+        assert_eq!(overridden.preamp_db, 8.0);
+        assert_eq!(overridden.gains_db, [-4.0; BAND_COUNT]);
+
+        let before = track.generation();
+        global.set(true, 3.0, [1.0; BAND_COUNT]);
+        assert_ne!(track.generation(), before);
+        assert_eq!(track.snapshot().preamp_db, 8.0);
+
+        track.set_track_override(None);
+        let restored = track.snapshot();
+        assert!(restored.enabled);
+        assert_eq!(restored.preamp_db, 3.0);
+        assert_eq!(restored.gains_db, [1.0; BAND_COUNT]);
+    }
+
+    #[test]
+    fn track_override_publishes_profile_before_single_generation_bump() {
+        let global = Arc::new(EqParams::new());
+        global.set(true, 1.0, [2.0; BAND_COUNT]);
+        let track = EqParams::for_track(Arc::clone(&global));
+
+        let before = track.generation();
+        track.set_track_override(Some(crate::audio::eq::TrackEqProfile::new(
+            false,
+            4.0,
+            [-3.0; BAND_COUNT],
+        )));
+        let after_override = track.generation();
+        assert_eq!(after_override.0, before.0 + 1);
+        assert_eq!(after_override.1, before.1);
+        let snapshot = track.snapshot();
+        assert!(!snapshot.enabled);
+        assert_eq!(snapshot.preamp_db, 4.0);
+        assert_eq!(snapshot.gains_db, [-3.0; BAND_COUNT]);
+
+        track.set_track_override(None);
+        let after_clear = track.generation();
+        assert_eq!(after_clear.0, after_override.0 + 1);
+        assert_eq!(after_clear.1, before.1);
+        let inherited = track.snapshot();
+        assert!(inherited.enabled);
+        assert_eq!(inherited.preamp_db, 1.0);
+        assert_eq!(inherited.gains_db, [2.0; BAND_COUNT]);
     }
 }
 

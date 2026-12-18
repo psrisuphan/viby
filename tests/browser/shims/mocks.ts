@@ -196,6 +196,7 @@ export const mockHeadphoneMeasurements = [
 export const mockQueue: QueuePayload = {
   tracks: mockTracks,
   current_index: 0,
+  revision: 0,
 };
 
 export const mockPlaybackState: PlaybackState = {

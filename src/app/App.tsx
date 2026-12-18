@@ -37,7 +37,6 @@ import {
   readAutoScanTimestamp,
   writeAutoScanTimestamp,
 } from "../infrastructure/storage/autoScanTimestamp";
-import { invalidateArtwork } from "../shared/hooks/useArtwork";
 import {
   notifyActionFailure,
   runActionWithFeedback,
@@ -410,10 +409,6 @@ function App() {
           presentation.error,
           presentation.completionNotice,
         );
-        // Folder covers can change even when the audio fingerprints don't.
-        if (progress.status === "complete" || progress.status === "error") {
-          invalidateArtwork();
-        }
         if (presentation.shouldRefreshLibrary) {
           void refreshLibrary();
         }

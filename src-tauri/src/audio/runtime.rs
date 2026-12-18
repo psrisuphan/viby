@@ -8,7 +8,7 @@ use rodio::{Sink, Source};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::FrontendVisible;
-use crate::audio::eq::{BAND_COUNT, EqParams, EqSource};
+use crate::audio::eq::{EqParams, EqSource, TrackEqProfile};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
 use crate::audio::session::{
@@ -478,6 +478,10 @@ fn apply_recovered_state(
     update_output_state(state, output_summary);
 }
 
+// Preload commit needs the queue, player state, occurrence identity, decoded
+// spec, and per-source EQ reconciliation args; grouping them would only add
+// wrapper boilerplate at every call site.
+#[allow(clippy::too_many_arguments)]
 fn commit_preload_metadata(
     queue: &PlaybackQueue,
     state: &mut AudioPlayerInner,
@@ -486,6 +490,8 @@ fn commit_preload_metadata(
     generation: u64,
     decoded_track: &Track,
     spec: DecodedTrackSpec,
+    track_eq: Arc<EqParams>,
+    latest_profile: Option<Option<TrackEqProfile>>,
 ) -> bool {
     if !state.is_owned_by(source_load_id)
         || state.progress_generation != generation
@@ -508,8 +514,12 @@ fn commit_preload_metadata(
     if fresh.id != decoded_track.id || fresh.file_path != decoded_track.file_path {
         return false;
     }
+    if let Some(profile) = latest_profile {
+        track_eq.set_track_override(profile);
+    }
     state.queued_path = Some(fresh.file_path.clone());
     state.queued_track = Some(fresh.clone());
+    state.queued_track_eq = Some(track_eq);
     state.queued_sample_rate = Some(spec.sample_rate);
     state.queued_channels = Some(spec.channels);
     state.queued_bits_per_sample = spec.bits_per_sample;
@@ -890,7 +900,7 @@ impl AudioRuntime {
             .as_ref()
             .map(|active| active.sink.get_pos().as_secs_f64());
         let source_load_id = self.source_load_id;
-        let eq_params = Arc::clone(&self.eq_params);
+        let global_eq_params = Arc::clone(&self.global_eq_params);
         let app_handle = self.app_handle.clone();
         let mut next_progress_event = self.last_progress_event;
         let outcome = publish_with_transition_try_lock(
@@ -907,7 +917,7 @@ impl AudioRuntime {
                 );
                 advance_progress_sequence(state);
                 Some((
-                    playback_state_from_inner(state, &eq_params),
+                    playback_state_from_inner(state, state.active_eq_params(&global_eq_params)),
                     playback_signature(state),
                 ))
             },
@@ -1009,7 +1019,10 @@ impl AudioRuntime {
                         active.sink.set_volume(volume);
                     }
                     (
-                        playback_state_from_inner(&state, &self.eq_params),
+                        playback_state_from_inner(
+                            &state,
+                            state.active_eq_params(&self.global_eq_params),
+                        ),
                         playback_signature(&state),
                     )
                 });
@@ -1224,11 +1237,7 @@ impl AudioRuntime {
             path = latest_path;
             track = latest_track;
         }
-        apply_track_eq_for_load(
-            &self.eq_params,
-            &self.global_eq_params,
-            track_eq_override.as_ref(),
-        );
+        let track_eq = track_eq_for_source(&self.global_eq_params, track_eq_override.as_ref());
 
         debug_log_event("audio_thread", "Creating EqSource and appending to sink");
         let normalized_source = NormalizationSource::new(
@@ -1237,7 +1246,7 @@ impl AudioRuntime {
             track.replaygain_track_gain,
             track.replaygain_track_peak,
         );
-        let eq_source = EqSource::new(normalized_source, Arc::clone(&self.eq_params));
+        let eq_source = EqSource::new(normalized_source, Arc::clone(&track_eq));
         sink.append(eq_source.fade_in(TRACK_START_FADE));
         debug_log_event("audio_thread", "Source appended to sink");
 
@@ -1260,11 +1269,7 @@ impl AudioRuntime {
                     gain_db: track.replaygain_track_gain,
                     peak: track.replaygain_track_peak,
                 };
-                match open_session_at(
-                    &fallback_request,
-                    &self.eq_params,
-                    &self.normalization_params,
-                ) {
+                match open_session_at(&fallback_request, &track_eq, &self.normalization_params) {
                     Ok((new_session, _, reopened_summary, used_fallback)) => {
                         sink.stop();
                         output = new_session.output;
@@ -1306,8 +1311,32 @@ impl AudioRuntime {
                     seek_used_fallback,
                 },
             );
-            if installed && play_after_load {
-                sink.play();
+            if installed {
+                // Reconcile the profile captured when the load was requested with
+                // the latest persisted mirror while the player lock is held. A
+                // save/delete racing with this load either lands before this read
+                // or waits for the lock and updates the same shared EqParams after.
+                let profile_track_id = state
+                    .current_track
+                    .as_ref()
+                    .map(|current| current.id.clone())
+                    .unwrap_or_else(|| track.id.clone());
+                let latest_profile = match self.app_handle.try_state::<Database>() {
+                    Some(db) => db.cached_track_eq_profile(&profile_track_id),
+                    None => track_eq_override.as_ref().map(|override_| {
+                        TrackEqProfile::from_slice(
+                            override_.enabled,
+                            override_.preamp_db,
+                            &override_.gains,
+                        )
+                    }),
+                };
+                track_eq.set_track_override(latest_profile);
+                state.active_track_eq = Some(Arc::clone(&track_eq));
+                self.eq_params = Arc::clone(&track_eq);
+                if play_after_load {
+                    sink.play();
+                }
             }
             installed
         };
@@ -1430,6 +1459,7 @@ impl AudioRuntime {
         self.source_ticket = None;
         self.source_load_id = None;
         self.preload_token = None;
+        self.eq_params = Arc::clone(&self.global_eq_params);
         self.preload_deferred = false;
         self.eof_retry_pending = false;
         self.release_after_track_end = false;
@@ -1533,14 +1563,14 @@ impl AudioRuntime {
 
     fn handle_timeout(&mut self) {
         if self.pending_state_emit && self.session.is_none() {
-            let eq_params = Arc::clone(&self.eq_params);
+            let global_eq_params = Arc::clone(&self.global_eq_params);
             let app_handle = self.app_handle.clone();
             let outcome = publish_with_transition_try_lock(
                 &self.inner,
                 |state| {
                     advance_progress_sequence(state);
                     Some((
-                        playback_state_from_inner(state, &eq_params),
+                        playback_state_from_inner(state, state.active_eq_params(&global_eq_params)),
                         playback_signature(state),
                     ))
                 },
@@ -1740,6 +1770,7 @@ impl AudioRuntime {
             let output = active.output.summary().clone();
             (token, next_track, generation, output)
         };
+        let next_eq = preload_eq(&self.app_handle, &self.global_eq_params, &next_track.id);
         let decoded = match decode_preload_track(&next_track, &output) {
             Ok(PreloadDecodeOutcome::Ready(decoded)) => decoded,
             Ok(PreloadDecodeOutcome::Skipped { spec, reason }) => {
@@ -1800,6 +1831,13 @@ impl AudioRuntime {
             PreloadCandidateLookup::Unavailable => return,
         };
         let source_load_id = self.source_load_id;
+        // Refresh under the player lock so a save/delete racing with preload
+        // decode either updates the mirror before this read or waits for the
+        // lock and patches the committed queued EqParams.
+        let latest_profile = self
+            .app_handle
+            .try_state::<Database>()
+            .map(|db| db.cached_track_eq_profile(&next_track.id));
         let committed = commit_preload_metadata(
             &q,
             &mut state,
@@ -1808,13 +1846,15 @@ impl AudioRuntime {
             generation,
             &fresh_track,
             decoded.spec(),
+            Arc::clone(&next_eq),
+            latest_profile,
         );
         if committed {
             append_preloaded_source(
                 &active.sink,
                 &fresh_track,
                 decoded,
-                &self.eq_params,
+                &next_eq,
                 &self.normalization_params,
                 token.clone(),
             );
@@ -1915,7 +1955,11 @@ impl AudioRuntime {
             if handoff == PreloadHandoff::PendingPlay && token.is_current() {
                 token.hold_until_promotion();
             }
-            let outcome = apply_preload_handoff(
+            let PreloadHandoffOutcome {
+                promoted,
+                ended,
+                reload_preload,
+            } = apply_preload_handoff(
                 handoff,
                 token,
                 &mut q,
@@ -1924,20 +1968,27 @@ impl AudioRuntime {
                 sink_pos,
                 owns_state,
             );
-            clear_eof_retry_after_promotion(
-                &mut self.eof_retry_pending,
-                outcome.promoted.is_some(),
-            );
-            if outcome.promoted.is_some() {
+            let active_eq = if promoted.is_some() {
+                state.active_track_eq.clone()
+            } else {
+                None
+            };
+            clear_eof_retry_after_promotion(&mut self.eof_retry_pending, promoted.is_some());
+            if promoted.is_some() {
                 self.source_load_id = Some(state.load_id);
             }
-            if outcome.ended && !active.sink.empty() {
+            if ended && !active.sink.empty() {
                 active.sink.stop();
             }
-            (outcome.promoted, outcome.ended, outcome.reload_preload)
+            (
+                promoted.map(|(track_id, payload)| (track_id, active_eq, payload)),
+                ended,
+                reload_preload,
+            )
         };
 
-        if let Some((track_id, payload)) = promoted {
+        if let Some((track_id, active_eq, payload)) = promoted {
+            self.eq_params = active_eq.unwrap_or_else(|| Arc::clone(&self.global_eq_params));
             finish_gapless_promotion(transition, || {
                 emit_queue_position_changed(&self.app_handle, &payload);
                 // Record history before releasing the transition lock so an
@@ -2049,7 +2100,7 @@ impl AudioRuntime {
         }
 
         let app_handle = self.app_handle.clone();
-        let eq_params = Arc::clone(&self.eq_params);
+        let global_eq_params = Arc::clone(&self.global_eq_params);
         let pending_state_emit = self.pending_state_emit;
         let prior_emit_sig = self.last_emit_sig.clone();
         let last_progress_emit = self.last_progress_emit;
@@ -2068,7 +2119,10 @@ impl AudioRuntime {
                 if min_elapsed && changed {
                     advance_progress_sequence(state);
                     Some(RuntimeUpdate::State {
-                        playback_state: Box::new(playback_state_from_inner(state, &eq_params)),
+                        playback_state: Box::new(playback_state_from_inner(
+                            state,
+                            state.active_eq_params(&global_eq_params),
+                        )),
                         signature: sig,
                         now,
                     })
@@ -2203,27 +2257,48 @@ impl AudioRuntime {
     }
 }
 
-fn apply_track_eq_for_load(
-    eq_params: &EqParams,
-    global_eq_params: &EqParams,
+fn preload_eq(
+    app_handle: &AppHandle,
+    global_eq_params: &Arc<EqParams>,
+    track_id: &str,
+) -> Arc<EqParams> {
+    // The mirror stores Copy profiles pre-resolved on command/load threads, so
+    // preload only takes the short read lock and never touches SQLite or
+    // clones the variable-length override. A fresh EqParams Arc remains
+    // necessary because each queued source owns an independent mutable block.
+    let profile = app_handle
+        .try_state::<Database>()
+        .and_then(|db| db.cached_track_eq_profile(track_id));
+    track_eq_for_profile(global_eq_params, profile)
+}
+
+fn track_eq_for_source(
+    global_eq_params: &Arc<EqParams>,
     track_eq_override: Option<&TrackEqOverride>,
-) {
-    if let Some(override_) = track_eq_override {
-        let mut gains = [0.0; BAND_COUNT];
-        for (slot, gain) in gains.iter_mut().zip(&override_.gains) {
-            *slot = *gain;
-        }
-        eq_params.set(override_.enabled, override_.preamp_db, gains);
-    } else {
-        eq_params.apply_snapshot(&global_eq_params.snapshot());
+) -> Arc<EqParams> {
+    let profile = track_eq_override.map(|override_| {
+        TrackEqProfile::from_slice(override_.enabled, override_.preamp_db, &override_.gains)
+    });
+    track_eq_for_profile(global_eq_params, profile)
+}
+
+fn track_eq_for_profile(
+    global_eq_params: &Arc<EqParams>,
+    profile: Option<TrackEqProfile>,
+) -> Arc<EqParams> {
+    let eq_params = Arc::new(EqParams::for_track(global_eq_params.clone()));
+    if let Some(profile) = profile {
+        eq_params.set_track_override(Some(profile));
     }
+    eq_params
 }
 
 #[cfg(test)]
 mod track_eq_load_tests {
-    use super::apply_track_eq_for_load;
+    use super::track_eq_for_source;
     use crate::audio::eq::{BAND_COUNT, EqParams};
     use crate::models::TrackEqOverride;
+    use std::sync::Arc;
 
     fn track_override() -> TrackEqOverride {
         TrackEqOverride {
@@ -2237,12 +2312,9 @@ mod track_eq_load_tests {
 
     #[test]
     fn track_override_is_applied_to_eq_before_source_construction() {
-        let global = EqParams::new();
+        let global = Arc::new(EqParams::new());
         global.set(false, 3.0, [0.5; BAND_COUNT]);
-        let effective = EqParams::new();
-        effective.set(true, 8.0, [-4.0; BAND_COUNT]);
-
-        apply_track_eq_for_load(&effective, &global, Some(&track_override()));
+        let effective = track_eq_for_source(&global, Some(&track_override()));
 
         let snapshot = effective.snapshot();
         assert!(snapshot.enabled);
@@ -2254,12 +2326,9 @@ mod track_eq_load_tests {
 
     #[test]
     fn a_track_without_override_uses_the_latest_global_eq_snapshot() {
-        let global = EqParams::new();
-        let effective = EqParams::new();
-        effective.set(true, 8.0, [-4.0; BAND_COUNT]);
+        let global = Arc::new(EqParams::new());
+        let effective = track_eq_for_source(&global, None);
         global.set(true, 1.5, [2.0; BAND_COUNT]);
-
-        apply_track_eq_for_load(&effective, &global, None);
 
         let snapshot = effective.snapshot();
         assert!(snapshot.enabled);
@@ -2298,18 +2367,31 @@ mod tests {
 
         let stale = stage_next(&queue, &mut state);
         queue.remove(1); // The same track ID now refers to a different queue occurrence.
-        assert_eq!(state.commit_gapless_handoff(&mut queue, stale, 2.0), None);
+        assert!(
+            state
+                .commit_gapless_handoff(&mut queue, stale, 2.0)
+                .is_none()
+        );
         assert_eq!(queue.get_current_index(), Some(0));
         assert_eq!(state.current_track.as_ref().unwrap().id, "A");
         assert_eq!(state.load_id, LoadId::new(10));
 
         let fresh = stage_next(&queue, &mut state);
+        let promoted_eq = std::sync::Arc::new(crate::audio::eq::EqParams::new());
+        state.queued_track_eq = Some(std::sync::Arc::clone(&promoted_eq));
         assert_eq!(
             state
                 .commit_gapless_handoff(&mut queue, fresh, 2.0)
                 .as_deref(),
             Some("B")
         );
+        assert!(
+            state
+                .active_track_eq
+                .as_ref()
+                .is_some_and(|eq| std::sync::Arc::ptr_eq(eq, &promoted_eq))
+        );
+        assert!(state.queued_track_eq.is_none());
         assert_eq!(queue.get_current_index(), Some(1));
         assert_eq!(state.current_track.as_ref().unwrap().id, "B");
         assert_eq!(
@@ -2836,6 +2918,8 @@ mod tests {
                 generation,
                 &decoded_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             );
             committed_tx.send(committed).unwrap();
         });
@@ -2901,6 +2985,8 @@ mod tests {
                 generation,
                 &decoded_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             );
             committed_tx.send(committed).unwrap();
         });
@@ -2934,6 +3020,63 @@ mod tests {
         assert_eq!(state.queued_channels, Some(2));
         assert_eq!(state.queued_bits_per_sample, Some(24));
         assert_eq!(state.progress_generation, generation);
+    }
+
+    #[test]
+    fn preload_commit_applies_eq_profile_saved_or_deleted_during_decode() {
+        use super::commit_preload_metadata;
+        use crate::audio::eq::{BAND_COUNT, EqParams, TrackEqProfile};
+        use crate::audio::session::DecodedTrackSpec;
+
+        let spec = DecodedTrackSpec {
+            sample_rate: 48_000,
+            channels: 2,
+            bits_per_sample: Some(16),
+        };
+        let (queue, state, token, decoded_track, generation, source_load_id) =
+            staged_decode_candidate(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let global = std::sync::Arc::new(EqParams::new());
+        global.set(true, 1.0, [0.5; BAND_COUNT]);
+        let track_eq = std::sync::Arc::new(EqParams::for_track(std::sync::Arc::clone(&global)));
+
+        let saved = TrackEqProfile::new(true, -3.0, [1.5; BAND_COUNT]);
+        let committed = commit_preload_metadata(
+            &queue.lock().unwrap(),
+            &mut state.lock().unwrap(),
+            Some(source_load_id),
+            &token,
+            generation,
+            &decoded_track,
+            spec,
+            std::sync::Arc::clone(&track_eq),
+            Some(Some(saved)),
+        );
+        assert!(committed);
+        let snapshot = track_eq.snapshot();
+        assert!(snapshot.enabled);
+        assert_eq!(snapshot.preamp_db, -3.0);
+        assert_eq!(snapshot.gains_db, [1.5; BAND_COUNT]);
+
+        let (queue, state, token, decoded_track, generation, source_load_id) =
+            staged_decode_candidate(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let deleted_eq = std::sync::Arc::new(EqParams::for_track(std::sync::Arc::clone(&global)));
+        deleted_eq.set_track_override(Some(saved));
+        let committed = commit_preload_metadata(
+            &queue.lock().unwrap(),
+            &mut state.lock().unwrap(),
+            Some(source_load_id),
+            &token,
+            generation,
+            &decoded_track,
+            spec,
+            std::sync::Arc::clone(&deleted_eq),
+            Some(None),
+        );
+        assert!(committed);
+        let restored = deleted_eq.snapshot();
+        assert!(restored.enabled);
+        assert_eq!(restored.preamp_db, 1.0);
+        assert_eq!(restored.gains_db, [0.5; BAND_COUNT]);
     }
 
     #[test]
@@ -3737,6 +3880,8 @@ mod tests {
                 generation,
                 &decoded_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             );
             committed_tx.send(committed).unwrap();
         });
@@ -3798,6 +3943,8 @@ mod tests {
                 generation,
                 &fresh_track,
                 spec,
+                Arc::new(crate::audio::eq::EqParams::new()),
+                None,
             )
         };
         assert!(committed);

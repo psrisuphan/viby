@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addToPlaylist,
+  deletePlaylist,
   getAlbums,
   getAllTracks,
   getArtists,
@@ -7,10 +9,16 @@ import {
   refreshPlaybackMetadata,
 } from "../../infrastructure/ipc/tauri";
 import type { Track } from "../../shared/types";
+import {
+  addToSavedPlaylist,
+  deleteSavedPlaylist,
+} from "../playlist/playlistMutations";
 import { useLibraryStore } from "./libraryStore";
 import { refreshLibrary } from "./refreshLibrary";
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  addToPlaylist: vi.fn(),
+  deletePlaylist: vi.fn(),
   getAlbums: vi.fn(),
   getAllTracks: vi.fn(),
   getArtists: vi.fn(),
@@ -76,6 +84,52 @@ describe("refreshLibrary ownership", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("loads the library without resurrecting a playlist deleted after its snapshot", async () => {
+    const older = stageRefresh("deleted");
+    const kept = snapshot("kept").playlists[0];
+    vi.mocked(getPlaylists).mockResolvedValueOnce([kept]);
+    const refresh = refreshLibrary();
+    await deleteSavedPlaylist(older.data.playlists[0]);
+
+    older.resolve();
+    await refresh;
+
+    expect(useLibraryStore.getState()).toMatchObject({
+      ...older.data,
+      playlists: [kept],
+      isLoaded: true,
+      isLoading: false,
+    });
+  });
+
+  it("retries an already-started mutation read invalidated by a later delete", async () => {
+    const deleted = snapshot("deleted").playlists[0];
+    const kept = snapshot("kept").playlists[0];
+    const stale = deferred<(typeof deleted)[]>();
+    const reading = deferred<void>();
+    useLibraryStore.getState().setPlaylists([deleted, kept]);
+    vi.mocked(getPlaylists)
+      .mockImplementationOnce(() => {
+        reading.resolve();
+        return stale.promise;
+      })
+      .mockResolvedValueOnce([{ ...kept, track_count: 2 }]);
+
+    const adding = addToSavedPlaylist(kept.id, ["song"]);
+    await reading.promise;
+    await deleteSavedPlaylist(deleted);
+    expect(useLibraryStore.getState().playlists).toEqual([kept]);
+    stale.resolve([deleted, { ...kept, track_count: 2 }]);
+    await adding;
+
+    expect(addToPlaylist).toHaveBeenCalledWith(kept.id, ["song"]);
+    expect(deletePlaylist).toHaveBeenCalledWith(deleted.id);
+    expect(getPlaylists).toHaveBeenCalledTimes(2);
+    expect(useLibraryStore.getState().playlists).toEqual([
+      { ...kept, track_count: 2 },
+    ]);
   });
 
   it("keeps the newer snapshot and skips playback refresh for a late success", async () => {
