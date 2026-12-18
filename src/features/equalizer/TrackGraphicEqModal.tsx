@@ -176,7 +176,7 @@ export default function TrackGraphicEqModal({
       () =>
         enqueueTrackEqOperation(async () => {
           if (!enabled) {
-            if (trackOverride) {
+            if (trackOverride && overrideToggled) {
               await deleteTrackEqOverride(track.id);
               onDeleted();
             }

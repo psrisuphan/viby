@@ -118,6 +118,64 @@ describe("TrackGraphicEqModal preview semantics", () => {
     await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(track.id));
   });
 
+  it("keeps a saved disabled override when Done is clicked without toggling", async () => {
+    const onClose = vi.fn();
+    const onDeleted = vi.fn();
+    render(
+      <TrackGraphicEqModal
+        track={track}
+        trackOverride={savedOverride(false)}
+        anchorRect={anchorRect}
+        onSaved={vi.fn()}
+        onDeleted={onDeleted}
+        onClose={onClose}
+      />,
+    );
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        false,
+        expect.any(Number),
+        expect.any(Array),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
+
+  it("deletes the saved override when the user explicitly toggles off and saves", async () => {
+    const onClose = vi.fn();
+    const onDeleted = vi.fn();
+    render(
+      <TrackGraphicEqModal
+        track={track}
+        trackOverride={savedOverride(true)}
+        anchorRect={anchorRect}
+        onSaved={vi.fn()}
+        onDeleted={onDeleted}
+        onClose={onClose}
+      />,
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(track.id));
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => expect(mocks.delete).toHaveBeenCalledWith(track.id));
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
   it("closes the modal and opens global EQ settings without restoring preview work", async () => {
     const onClose = vi.fn();
     render(
