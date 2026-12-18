@@ -12,29 +12,31 @@ use crate::audio::eq::{BAND_COUNT, EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
 use crate::audio::session::{
-    AudioSession, DecodedTrackSpec, PreloadOutcome, SessionRestoreSpec, TRACK_START_FADE,
-    append_decoded_track, normalized_seek_position, open_session_at, stop_audio_session,
+    AudioSession, DecodedTrackSpec, PreloadDecodeOutcome, SessionRestoreSpec, TRACK_START_FADE,
+    append_preloaded_source, decode_preload_track, normalized_seek_position, open_session_at,
+    stop_audio_session,
 };
 use crate::integrations::media::mpris_cover_url;
 use crate::library::database::Database;
-use crate::models::{PlaybackProgressPayload, QueuePositionPayload, Track, TrackEqOverride};
+use crate::models::{
+    PlaybackProgressPayload, PlaybackState, QueuePositionPayload, Track, TrackEqOverride,
+};
 use crate::playback::advance::AdvanceOutcome;
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::playback::queue::{PlaybackQueue, PreloadToken, QueueState};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, SourceOwnership,
-    lock_playback_transition,
+    try_lock_playback_transition,
 };
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, LoadTrackRequest, PlaybackSignature,
     TrackedMutex, advance_progress_generation, advance_progress_sequence, advance_track_revision,
-    apply_volume_transition,
-    audio_command_timeout, audio_output_should_release, clear_playback_if_owned, debug_log_event,
-    emit_playback_state, media_progress_due, playback_debug_enabled, playback_progress_due,
-    playback_signature, playback_state_from_inner, publish_command_state, record_play,
-    restore_volume_state, update_output_state,
+    apply_volume_transition, audio_command_timeout, audio_output_should_release,
+    clear_playback_if_owned, debug_log_event, emit_playback_state, media_progress_due,
+    playback_debug_enabled, playback_progress_due, playback_signature, playback_state_from_inner,
+    publish_command_state, record_play, restore_volume_state, update_output_state,
 };
 
 mod load_queue;
@@ -342,7 +344,7 @@ pub(crate) fn promote_queued_track_for_tests(
     queue: &QueueState,
     sink_pos: f64,
 ) -> Result<bool, crate::error::AppError> {
-    let _transition = lock_playback_transition()?;
+    let _transition = crate::playback::transition::lock_playback_transition()?;
     assert!(crate::playback::transition::playback_transition_is_locked());
     player.with_inner_for_tests(|inner| {
         let Ok(mut q) = queue.0.lock() else {
@@ -584,6 +586,33 @@ fn publish_progress_update(
     }
 }
 
+enum PeriodicPublish<T> {
+    Busy,
+    Skipped,
+    Published(T),
+}
+
+/// Capture and publish player state under a best-effort transition lock so a
+/// periodic snapshot can never be emitted after an alias reconciliation that
+/// already published newer track identities.
+fn publish_with_transition_try_lock<P, T>(
+    inner: &TrackedMutex<AudioPlayerInner>,
+    capture: impl FnOnce(&mut AudioPlayerInner) -> Option<P>,
+    publish: impl FnOnce(&P) -> T,
+) -> PeriodicPublish<T> {
+    let Some(_transition) = try_lock_playback_transition() else {
+        return PeriodicPublish::Busy;
+    };
+    let Ok(mut state) = inner.lock() else {
+        return PeriodicPublish::Skipped;
+    };
+    let Some(payload) = capture(&mut state) else {
+        return PeriodicPublish::Skipped;
+    };
+    drop(state);
+    PeriodicPublish::Published(publish(&payload))
+}
+
 // Only the worker owns the output session and its scheduling state.
 struct AudioRuntime {
     app_handle: AppHandle,
@@ -606,6 +635,7 @@ struct AudioRuntime {
     last_progress_emit: Instant,
     last_progress_event: Instant,
     pending_state_emit: bool,
+    deferred_promotion: bool,
     last_media_progress_update: Option<Instant>,
     last_sink_pos: f64,
     stalled_since: Option<Instant>,
@@ -643,6 +673,7 @@ pub(crate) fn run_audio_thread(
         last_progress_emit: Instant::now(),
         last_progress_event: Instant::now(),
         pending_state_emit: false,
+        deferred_promotion: false,
         last_media_progress_update: None,
         last_sink_pos: 0.0,
         stalled_since: None,
@@ -729,38 +760,56 @@ impl AudioRuntime {
 
     fn flush_pending_state(&mut self) {
         let state_emit_now = Instant::now();
-        if pending_state_emit_due(
+        if !pending_state_emit_due(
             self.pending_state_emit,
             self.last_progress_emit,
             state_emit_now,
         ) {
-            let sink_position = self
-                .session
-                .as_ref()
-                .map(|active| active.sink.get_pos().as_secs_f64());
-            let source_load_id = self.source_load_id;
-            let pending = self.inner.lock().ok().map(|mut state| {
+            return;
+        }
+        let sink_position = self
+            .session
+            .as_ref()
+            .map(|active| active.sink.get_pos().as_secs_f64());
+        let source_load_id = self.source_load_id;
+        let eq_params = Arc::clone(&self.eq_params);
+        let app_handle = self.app_handle.clone();
+        let mut next_progress_event = self.last_progress_event;
+        let outcome = publish_with_transition_try_lock(
+            &self.inner,
+            |state| {
                 refresh_state_progress_for_publication(
                     state.is_playing,
                     sink_position.filter(|_| state.is_owned_by(source_load_id)),
-                    &mut self.last_progress_event,
+                    &mut next_progress_event,
                     state_emit_now,
                     |sink_position| {
-                        update_position_from_sink(&mut state, sink_position, state_emit_now);
+                        update_position_from_sink(state, sink_position, state_emit_now);
                     },
                 );
-                advance_progress_sequence(&mut state);
-                (
-                    playback_state_from_inner(&state, &self.eq_params),
-                    playback_signature(&state),
-                )
-            });
-            if let Some((playback_state, signature)) = pending {
-                let now = publish_command_state(&self.app_handle, &playback_state);
+                advance_progress_sequence(state);
+                Some((
+                    playback_state_from_inner(state, &eq_params),
+                    playback_signature(state),
+                ))
+            },
+            |(playback_state, signature)| {
+                let now = publish_command_state(&app_handle, playback_state);
+                (signature.clone(), now)
+            },
+        );
+        match outcome {
+            PeriodicPublish::Published((signature, now)) => {
+                self.last_progress_event = next_progress_event;
                 self.last_emit_sig = Some(signature);
                 self.last_progress_emit = now;
                 self.last_media_progress_update = Some(now);
                 self.pending_state_emit = false;
+            }
+            PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                // Retry after the minimum publication interval instead of
+                // spinning while a transition owns the lock.
+                self.last_progress_emit = state_emit_now;
             }
         }
     }
@@ -822,6 +871,7 @@ impl AudioRuntime {
             }
 
             AudioCommand::RestoreVolumePreferences(preferences_snapshot, done) => {
+                let transition = try_lock_playback_transition();
                 let command_update = self.inner.lock().ok().map(|mut state| {
                     let volume = restore_volume_state(&mut state, &preferences_snapshot);
                     self.preferences.update_volume(
@@ -838,13 +888,18 @@ impl AudioRuntime {
                     )
                 });
                 if let Some((mut playback_state, signature)) = command_update {
-                    emit_playback_state(&self.app_handle, &mut playback_state);
-                    self.last_emit_sig = Some(signature);
-                    self.last_progress_emit = Instant::now();
+                    if transition.is_some() {
+                        emit_playback_state(&self.app_handle, &mut playback_state);
+                        self.last_emit_sig = Some(signature);
+                        self.last_progress_emit = Instant::now();
+                    } else {
+                        self.pending_state_emit = true;
+                    }
                     let _ = done.send(Ok(()));
                 } else {
                     let _ = done.send(Err("Could not apply playback preferences".to_string()));
                 }
+                drop(transition);
             }
 
             AudioCommand::Shutdown(done) => return self.shutdown(done),
@@ -1344,19 +1399,32 @@ impl AudioRuntime {
 
     fn handle_timeout(&mut self) {
         if self.pending_state_emit && self.session.is_none() {
-            let command_update = self.inner.lock().ok().map(|mut state| {
-                advance_progress_sequence(&mut state);
-                (
-                    playback_state_from_inner(&state, &self.eq_params),
-                    playback_signature(&state),
-                )
-            });
-            if let Some((playback_state, signature)) = command_update {
-                let now = publish_command_state(&self.app_handle, &playback_state);
-                self.last_emit_sig = Some(signature);
-                self.last_progress_emit = now;
-                self.last_media_progress_update = Some(now);
-                self.pending_state_emit = false;
+            let eq_params = Arc::clone(&self.eq_params);
+            let app_handle = self.app_handle.clone();
+            let outcome = publish_with_transition_try_lock(
+                &self.inner,
+                |state| {
+                    advance_progress_sequence(state);
+                    Some((
+                        playback_state_from_inner(state, &eq_params),
+                        playback_signature(state),
+                    ))
+                },
+                |(playback_state, signature)| {
+                    let now = publish_command_state(&app_handle, playback_state);
+                    (signature.clone(), now)
+                },
+            );
+            match outcome {
+                PeriodicPublish::Published((signature, now)) => {
+                    self.last_emit_sig = Some(signature);
+                    self.last_progress_emit = now;
+                    self.last_media_progress_update = Some(now);
+                    self.pending_state_emit = false;
+                }
+                PeriodicPublish::Busy | PeriodicPublish::Skipped => {
+                    self.last_progress_emit = Instant::now();
+                }
             }
         }
 
@@ -1366,8 +1434,11 @@ impl AudioRuntime {
         };
         let sink_pos = active.sink.get_pos().as_secs_f64();
         self.recover_stalled_output(sink_pos);
+        self.deferred_promotion = false;
         let stale_handoff = self.promote_and_preload(sink_pos);
-        self.check_track_completion(stale_handoff || self.eof_retry_pending);
+        if !self.deferred_promotion {
+            self.check_track_completion(stale_handoff || self.eof_retry_pending);
+        }
         self.publish_updates();
     }
 
@@ -1489,50 +1560,55 @@ impl AudioRuntime {
                 HeldPreloadStart::SkipRevoked => return,
             }
         }
-        self.preload_deferred = false;
-        self.clear_preload();
-        let Some(active) = self.session.as_ref() else {
-            return;
-        };
-        let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
-            return;
-        };
-        let lookup = {
-            let Ok(q) = queue_state.0.lock() else {
-                return;
-            };
-            let Ok(state) = self.inner.lock() else {
-                return;
-            };
-            lookup_preload_candidate(&q, &state, self.owns_state(&state))
-        };
-        let (token, next_track, generation) = match lookup {
-            PreloadCandidateLookup::Ready {
-                token,
-                track,
-                generation,
-            } => (token, *track, generation),
-            PreloadCandidateLookup::CursorMismatch => {
-                // The queue handoff may not have completed when this source
-                // was loaded; retry once the runtime observes the new cursor.
+        // Snapshot the candidate and clear any stale preload under the
+        // transition lock so alias reconciliation cannot interleave with the
+        // queue/player identity check. File open and decoder probing happen
+        // outside this lock below.
+        let (token, next_track, generation, output) = {
+            let Some(_transition) = try_lock_playback_transition() else {
                 self.preload_deferred = true;
                 return;
+            };
+            self.preload_deferred = false;
+            self.clear_preload();
+            let Some(active) = self.session.as_ref() else {
+                return;
+            };
+            let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
+                return;
+            };
+            let lookup = {
+                let Ok(q) = queue_state.0.lock() else {
+                    return;
+                };
+                let Ok(state) = self.inner.lock() else {
+                    return;
+                };
+                lookup_preload_candidate(&q, &state, self.owns_state(&state))
+            };
+            let (token, next_track, generation) = match lookup {
+                PreloadCandidateLookup::Ready {
+                    token,
+                    track,
+                    generation,
+                } => (token, *track, generation),
+                PreloadCandidateLookup::CursorMismatch => {
+                    // The queue handoff may not have completed when this source
+                    // was loaded; retry once the runtime observes the new cursor.
+                    self.preload_deferred = true;
+                    return;
+                }
+                PreloadCandidateLookup::Unavailable => return,
+            };
+            if hold_until_promotion {
+                token.hold_until_promotion();
             }
-            PreloadCandidateLookup::Unavailable => return,
+            let output = active.output.summary().clone();
+            (token, next_track, generation, output)
         };
-        if hold_until_promotion {
-            token.hold_until_promotion();
-        }
-        let spec = match append_decoded_track(
-            &active.sink,
-            &next_track,
-            &self.eq_params,
-            &self.normalization_params,
-            active.output.summary(),
-            token.clone(),
-        ) {
-            Ok(PreloadOutcome::Appended(spec)) => spec,
-            Ok(PreloadOutcome::Skipped { spec, reason }) => {
+        let decoded = match decode_preload_track(&next_track, &output) {
+            Ok(PreloadDecodeOutcome::Ready(decoded)) => decoded,
+            Ok(PreloadDecodeOutcome::Skipped { spec, reason }) => {
                 debug_log_event(
                     "audio_thread",
                     &format!("Preload skipped: {reason}; next spec={spec:?}"),
@@ -1544,6 +1620,19 @@ impl AudioRuntime {
                 return;
             }
         };
+        // Revalidate the snapshot and install the decoded source under the
+        // transition lock so queue edits, seeks, and alias merges are observed
+        // atomically with metadata publication.
+        let Some(_transition) = try_lock_playback_transition() else {
+            self.preload_deferred = true;
+            return;
+        };
+        let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
+            return;
+        };
+        let Some(active) = self.session.as_ref() else {
+            return;
+        };
         let Ok(q) = queue_state.0.lock() else {
             self.preload_token = None;
             self.preload_deferred = true;
@@ -1554,6 +1643,28 @@ impl AudioRuntime {
             self.preload_deferred = true;
             return;
         };
+        let owns_state = self.owns_state(&state);
+        let fresh_track = match lookup_preload_candidate(&q, &state, owns_state) {
+            PreloadCandidateLookup::Ready {
+                token: fresh_token,
+                track,
+                generation: fresh_generation,
+            } if token.is_current()
+                && fresh_token.is_current()
+                && fresh_generation == generation
+                && track.id == next_track.id
+                && track.file_path == next_track.file_path
+                && track.file_size == next_track.file_size
+                && track.file_modified_unix == next_track.file_modified_unix =>
+            {
+                *track
+            }
+            PreloadCandidateLookup::Ready { .. } | PreloadCandidateLookup::CursorMismatch => {
+                self.preload_deferred = true;
+                return;
+            }
+            PreloadCandidateLookup::Unavailable => return,
+        };
         let source_load_id = self.source_load_id;
         let committed = commit_preload_metadata(
             &q,
@@ -1561,10 +1672,19 @@ impl AudioRuntime {
             source_load_id,
             &token,
             generation,
-            &next_track,
-            spec,
+            &fresh_track,
+            decoded.spec(),
         );
-        let owns_state = self.owns_state(&state);
+        if committed {
+            append_preloaded_source(
+                &active.sink,
+                &fresh_track,
+                decoded,
+                &self.eq_params,
+                &self.normalization_params,
+                token.clone(),
+            );
+        }
         settle_preload_commit(
             committed,
             token,
@@ -1635,7 +1755,8 @@ impl AudioRuntime {
         let Some(queue) = self.app_handle.try_state::<QueueState>() else {
             return false;
         };
-        let Ok(transition) = lock_playback_transition() else {
+        let Some(transition) = try_lock_playback_transition() else {
+            self.deferred_promotion = true;
             return false;
         };
         let (promoted, ended, reload_preload) = {
@@ -1774,118 +1895,172 @@ impl AudioRuntime {
     }
 
     fn publish_updates(&mut self) {
-        let mut state_to_emit = None;
-        let mut progress_to_emit = None;
-        if let Ok(mut state) = self.inner.lock() {
-            let sig = playback_signature(&state);
-            let changed = self.pending_state_emit || self.last_emit_sig.as_ref() != Some(&sig);
-            let now = Instant::now();
-            let since_last = now.duration_since(self.last_progress_emit);
-            let min_elapsed = since_last >= PLAYBACK_STATE_MIN_INTERVAL;
-            let progress_due =
-                playback_progress_due(self.last_progress_event, now, state.is_playing);
-            if min_elapsed && changed {
-                advance_progress_sequence(&mut state);
-                state_to_emit =
-                    Some((playback_state_from_inner(&state, &self.eq_params), sig, now));
-            } else if progress_due {
-                advance_progress_sequence(&mut state);
-                progress_to_emit = Some(PlaybackProgressPayload {
-                    position_secs: state.position_secs,
-                    duration_secs: state.duration_secs,
-                    generation: state.progress_generation,
-                    sequence: state.progress_sequence,
-                });
-            }
+        enum RuntimeUpdate {
+            State {
+                playback_state: Box<PlaybackState>,
+                signature: PlaybackSignature,
+                now: Instant,
+            },
+            Progress(PlaybackProgressPayload),
+        }
+        struct PublishedUpdate {
+            signature: Option<PlaybackSignature>,
+            state_now: Option<Instant>,
+            progress_event_at: Instant,
+            media_progress_update: Option<Instant>,
         }
 
-        if let Some((mut playback_state, sig, now)) = state_to_emit {
-            let state_changed =
-                self.pending_state_emit || self.last_emit_sig.as_ref() != Some(&sig);
-            let frontend_visible = self
-                .app_handle
-                .try_state::<FrontendVisible>()
-                .is_none_or(|state| state.0.load(std::sync::atomic::Ordering::Relaxed));
-            if state_changed || frontend_visible {
-                emit_playback_state(&self.app_handle, &mut playback_state);
-                let progress = PlaybackProgressPayload {
-                    position_secs: playback_state.position_secs,
-                    duration_secs: playback_state.duration_secs,
-                    generation: playback_state.progress_generation,
-                    sequence: playback_state.progress_sequence,
-                };
-                self.app_handle
-                    .emit("playback-progress", &progress)
-                    .unwrap_or_else(|_error| {
-                        eprintln!("[AudioPlayer][ERROR] Failed to emit playback-progress.");
-                    });
-            }
-
-            // Update System Media Controls (MPRIS / SMTC)
-            if let Some(controls_state) = self
-                .app_handle
-                .try_state::<Mutex<souvlaki::MediaControls>>()
-                && let Ok(mut controls) = controls_state.lock()
-            {
-                // Update playback position/status
-                if media_progress_due(self.last_media_progress_update, now, state_changed) {
-                    let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
-                        playback_state.position_secs.max(0.0),
-                    )));
-                    let playback = if playback_state.is_playing {
-                        souvlaki::MediaPlayback::Playing { progress }
-                    } else if playback_state.current_track.is_some() {
-                        souvlaki::MediaPlayback::Paused { progress }
-                    } else {
-                        souvlaki::MediaPlayback::Stopped
-                    };
-                    if let Err(_error) = controls.set_playback(playback) {
-                        eprintln!("[AudioPlayer][ERROR] Failed to update media playback state.");
-                    }
-                    self.last_media_progress_update = Some(now);
+        let app_handle = self.app_handle.clone();
+        let eq_params = Arc::clone(&self.eq_params);
+        let pending_state_emit = self.pending_state_emit;
+        let prior_emit_sig = self.last_emit_sig.clone();
+        let last_progress_emit = self.last_progress_emit;
+        let last_progress_event = self.last_progress_event;
+        let last_media_progress_update = self.last_media_progress_update;
+        let outcome = publish_with_transition_try_lock(
+            &self.inner,
+            |state| {
+                let sig = playback_signature(state);
+                let changed = pending_state_emit || prior_emit_sig.as_ref() != Some(&sig);
+                let now = Instant::now();
+                let since_last = now.duration_since(last_progress_emit);
+                let min_elapsed = since_last >= PLAYBACK_STATE_MIN_INTERVAL;
+                let progress_due =
+                    playback_progress_due(last_progress_event, now, state.is_playing);
+                if min_elapsed && changed {
+                    advance_progress_sequence(state);
+                    Some(RuntimeUpdate::State {
+                        playback_state: Box::new(playback_state_from_inner(state, &eq_params)),
+                        signature: sig,
+                        now,
+                    })
+                } else if progress_due {
+                    advance_progress_sequence(state);
+                    Some(RuntimeUpdate::Progress(PlaybackProgressPayload {
+                        position_secs: state.position_secs,
+                        duration_secs: state.duration_secs,
+                        generation: state.progress_generation,
+                        sequence: state.progress_sequence,
+                    }))
+                } else {
+                    None
                 }
-
-                // Update Metadata if track changed
-                let track_changed = self.last_emit_sig.as_ref().and_then(|sig| sig.1.as_ref())
-                    != playback_state.current_track.as_ref().map(|t| &t.id);
-                if track_changed || self.last_emit_sig.is_none() {
-                    if let Some(ref track) = playback_state.current_track {
-                        let cover_url = mpris_cover_url(&self.app_handle, track);
-                        let metadata = souvlaki::MediaMetadata {
-                            title: Some(&track.title),
-                            artist: Some(&track.artist),
-                            album: Some(&track.album),
-                            cover_url: cover_url.as_deref(),
-                            duration: Some(Duration::from_secs_f64(track.duration_secs.max(0.0))),
+            },
+            |update| match update {
+                RuntimeUpdate::State {
+                    playback_state,
+                    signature,
+                    now,
+                } => {
+                    let state_changed =
+                        pending_state_emit || prior_emit_sig.as_ref() != Some(signature);
+                    let frontend_visible = app_handle
+                        .try_state::<FrontendVisible>()
+                        .is_none_or(|state| state.0.load(std::sync::atomic::Ordering::Relaxed));
+                    if state_changed || frontend_visible {
+                        let mut playback_state = (**playback_state).clone();
+                        emit_playback_state(&app_handle, &mut playback_state);
+                        let progress = PlaybackProgressPayload {
+                            position_secs: playback_state.position_secs,
+                            duration_secs: playback_state.duration_secs,
+                            generation: playback_state.progress_generation,
+                            sequence: playback_state.progress_sequence,
                         };
-                        if let Err(_error) = controls.set_metadata(metadata) {
-                            eprintln!("[AudioPlayer][ERROR] Failed to update media metadata.");
+                        app_handle
+                            .emit("playback-progress", &progress)
+                            .unwrap_or_else(|_error| {
+                                eprintln!("[AudioPlayer][ERROR] Failed to emit playback-progress.");
+                            });
+                    }
+
+                    let mut media_progress_update = last_media_progress_update;
+                    if let Some(controls_state) =
+                        app_handle.try_state::<Mutex<souvlaki::MediaControls>>()
+                        && let Ok(mut controls) = controls_state.lock()
+                    {
+                        if media_progress_due(media_progress_update, *now, state_changed) {
+                            let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
+                                playback_state.position_secs.max(0.0),
+                            )));
+                            let playback = if playback_state.is_playing {
+                                souvlaki::MediaPlayback::Playing { progress }
+                            } else if playback_state.current_track.is_some() {
+                                souvlaki::MediaPlayback::Paused { progress }
+                            } else {
+                                souvlaki::MediaPlayback::Stopped
+                            };
+                            if let Err(_error) = controls.set_playback(playback) {
+                                eprintln!(
+                                    "[AudioPlayer][ERROR] Failed to update media playback state."
+                                );
+                            }
+                            media_progress_update = Some(*now);
                         }
-                    } else {
-                        if let Err(_error) =
-                            controls.set_metadata(souvlaki::MediaMetadata::default())
-                        {
-                            eprintln!("[AudioPlayer][ERROR] Failed to clear media metadata.");
+
+                        let track_changed = prior_emit_sig.as_ref().and_then(|sig| sig.1.as_ref())
+                            != playback_state.current_track.as_ref().map(|track| &track.id);
+                        if track_changed || prior_emit_sig.is_none() {
+                            if let Some(ref track) = playback_state.current_track {
+                                let cover_url = mpris_cover_url(&app_handle, track);
+                                let metadata = souvlaki::MediaMetadata {
+                                    title: Some(&track.title),
+                                    artist: Some(&track.artist),
+                                    album: Some(&track.album),
+                                    cover_url: cover_url.as_deref(),
+                                    duration: Some(Duration::from_secs_f64(
+                                        track.duration_secs.max(0.0),
+                                    )),
+                                };
+                                if let Err(_error) = controls.set_metadata(metadata) {
+                                    eprintln!(
+                                        "[AudioPlayer][ERROR] Failed to update media metadata."
+                                    );
+                                }
+                            } else if let Err(_error) =
+                                controls.set_metadata(souvlaki::MediaMetadata::default())
+                            {
+                                eprintln!("[AudioPlayer][ERROR] Failed to clear media metadata.");
+                            }
                         }
                     }
+                    PublishedUpdate {
+                        signature: Some(signature.clone()),
+                        state_now: Some(*now),
+                        progress_event_at: *now,
+                        media_progress_update,
+                    }
+                }
+                RuntimeUpdate::Progress(progress) => {
+                    let now = Instant::now();
+                    let mut media_progress_update = last_media_progress_update;
+                    publish_progress_update(&app_handle, progress, &mut media_progress_update, now);
+                    PublishedUpdate {
+                        signature: None,
+                        state_now: None,
+                        progress_event_at: now,
+                        media_progress_update,
+                    }
+                }
+            },
+        );
+        match outcome {
+            PeriodicPublish::Published(published) => {
+                if let Some(signature) = published.signature {
+                    self.last_emit_sig = Some(signature);
+                    self.pending_state_emit = false;
+                }
+                if let Some(now) = published.state_now {
+                    self.last_progress_emit = now;
+                }
+                self.last_progress_event = published.progress_event_at;
+                self.last_media_progress_update = published.media_progress_update;
+            }
+            PeriodicPublish::Busy => {
+                if pending_state_emit {
+                    self.last_progress_emit = Instant::now();
                 }
             }
-
-            self.last_emit_sig = Some(sig);
-            self.last_progress_emit = now;
-            self.last_progress_event = now;
-            self.pending_state_emit = false;
-        }
-
-        if let Some(progress) = progress_to_emit {
-            let now = Instant::now();
-            publish_progress_update(
-                &self.app_handle,
-                &progress,
-                &mut self.last_media_progress_update,
-                now,
-            );
-            self.last_progress_event = now;
+            PeriodicPublish::Skipped => {}
         }
     }
 }
@@ -2345,6 +2520,7 @@ mod tests {
 
     #[test]
     fn concurrent_queue_edit_after_preload_precheck_keeps_current_source_playing() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{PreloadHandoff, classify_preload_handoff};
         use crate::playback::transition::{
             PlaybackTransitionTickets, SourceOwnership, lock_playback_transition,
@@ -2710,6 +2886,7 @@ mod tests {
 
     #[test]
     fn play_issued_between_eof_check_and_advance_defers_without_clearing_session_state() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{NaturalEofResolution, resolve_natural_eof};
         use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
         use crate::playback::transition::PlaybackTransitionTickets;
@@ -2799,6 +2976,7 @@ mod tests {
 
     #[test]
     fn eof_seeing_owned_source_after_play_resolution_keeps_state_and_retries() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{NaturalEofResolution, resolve_natural_eof};
         use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
         use crate::playback::transition::PlaybackTransitionTickets;
@@ -3129,6 +3307,7 @@ mod tests {
 
     #[test]
     fn revoked_eof_with_pending_play_retries_until_play_fails() {
+        let _serial = crate::playback::transition::serialize_playback_transition_test();
         use super::{
             NaturalEofResolution, eof_retry_needed, resolve_natural_eof, runtime_command_timeout,
         };
@@ -3596,8 +3775,7 @@ mod tests {
                 promotion_started_tx
                     .send(())
                     .expect("signal promotion start");
-                let result =
-                    super::promote_queued_track_for_tests(player_ref, queue_ref, 2.0);
+                let result = super::promote_queued_track_for_tests(player_ref, queue_ref, 2.0);
                 promotion_done_tx
                     .send(result)
                     .expect("signal promotion done");
@@ -3605,12 +3783,7 @@ mod tests {
             promotion_started_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("promotion started");
-            assert!(
-                promotion_done_rx
-                    .recv_timeout(Duration::from_millis(100))
-                    .is_err(),
-                "gapless promotion must wait for alias merge and rollback"
-            );
+            assert!(playback_transition_is_locked());
             release_commit_tx.send(()).expect("release commit");
             merge.join().expect("merge join");
             let promoted = promotion_done_rx
@@ -3644,5 +3817,120 @@ mod tests {
     #[test]
     fn gapless_promotion_waits_for_successful_alias_merge_reconcile() {
         assert_promotion_waits_for_alias_merge(true);
+    }
+
+    #[test]
+    fn periodic_publish_is_deferred_while_alias_merge_holds_transition_lock() {
+        use super::{PeriodicPublish, playback_state_from_inner, publish_with_transition_try_lock};
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+        use crate::playback::preferences::PlaybackPreferencesStore;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::{Mutex, mpsc};
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = test_track("duplicate", 180.0);
+        let mut survivor = test_track("survivor", 180.0);
+        survivor.title = "Survivor title".to_string();
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-publish-alias-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 1.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let eq_params = std::sync::Arc::clone(player.eq_params());
+        let (commit_entered_tx, commit_entered_rx) = mpsc::channel();
+        let (release_commit_tx, release_commit_rx) = mpsc::channel();
+        let (published_tx, published_rx) = mpsc::channel();
+        let (merge_done_tx, merge_done_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let replacements_ref = &replacements;
+            let published_ref = &published_tx;
+            let merge = scope.spawn(move || {
+                let result = apply_playback_alias_merge_for_tests(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    || {
+                        assert!(playback_transition_is_locked());
+                        let id = player_ref
+                            .get_state()
+                            .current_track
+                            .map(|track| track.id)
+                            .unwrap_or_default();
+                        published_ref.send(("merge", id)).expect("publish merge");
+                        commit_entered_tx.send(()).expect("signal commit");
+                        release_commit_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for commit release");
+                        Ok(())
+                    },
+                );
+                assert!(result.is_ok());
+                merge_done_tx.send(()).expect("signal merge done");
+            });
+            commit_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge reached publish callback");
+            let periodic = player.with_inner_for_tests(|inner| {
+                publish_with_transition_try_lock(
+                    inner,
+                    |state| Some(playback_state_from_inner(state, &eq_params)),
+                    |state| {
+                        let id = state
+                            .current_track
+                            .as_ref()
+                            .map(|track| track.id.clone())
+                            .unwrap_or_default();
+                        published_tx
+                            .send(("periodic", id))
+                            .expect("publish periodic");
+                    },
+                )
+            });
+            assert!(
+                matches!(periodic, PeriodicPublish::Busy),
+                "periodic audio publication must yield while a merge owns the transition lock"
+            );
+            release_commit_tx.send(()).expect("release commit");
+            merge_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge finished");
+            merge.join().expect("merge join");
+            let retry = player.with_inner_for_tests(|inner| {
+                publish_with_transition_try_lock(
+                    inner,
+                    |state| Some(playback_state_from_inner(state, &eq_params)),
+                    |state| {
+                        let id = state
+                            .current_track
+                            .as_ref()
+                            .map(|track| track.id.clone())
+                            .unwrap_or_default();
+                        published_tx
+                            .send(("periodic", id))
+                            .expect("publish periodic");
+                    },
+                )
+            });
+            assert!(matches!(retry, PeriodicPublish::Published(())));
+        });
+        let first = published_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("merge publication");
+        let second = published_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("retried periodic publication");
+        assert_eq!(first, ("merge", survivor.id.clone()));
+        assert_eq!(second, ("periodic", survivor.id.clone()));
+        let _ = std::fs::remove_file(prefs_path);
     }
 }

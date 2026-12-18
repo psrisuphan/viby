@@ -233,6 +233,17 @@ pub(crate) fn lock_playback_transition() -> Result<MutexGuard<'static, ()>, AppE
         .map_err(|error| AppError::Other(error.to_string()))
 }
 
+/// Best-effort admission for audio-thread periodic work and publication.
+/// Missing the lock must defer work instead of stalling the audio worker while
+/// a UI transition or alias reconciliation owns it.
+pub(crate) fn try_lock_playback_transition() -> Option<MutexGuard<'static, ()>> {
+    match PLAYBACK_TRANSITION_LOCK.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn playback_transition_is_locked() -> bool {
     PLAYBACK_TRANSITION_LOCK.try_lock().is_err()

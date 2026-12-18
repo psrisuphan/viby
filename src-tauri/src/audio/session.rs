@@ -138,22 +138,31 @@ pub(crate) fn stop_audio_session(session: &mut Option<AudioSession>) {
     let _ = session.take();
 }
 
-pub(crate) enum PreloadOutcome {
-    Appended(DecodedTrackSpec),
+pub(crate) struct DecodedPreloadTrack {
+    spec: DecodedTrackSpec,
+    source: crate::audio::decoder::SymphoniaDecoder,
+}
+
+impl DecodedPreloadTrack {
+    pub(crate) fn spec(&self) -> DecodedTrackSpec {
+        self.spec
+    }
+}
+
+pub(crate) enum PreloadDecodeOutcome {
+    Ready(DecodedPreloadTrack),
     Skipped {
         spec: DecodedTrackSpec,
         reason: String,
     },
 }
 
-pub(crate) fn append_decoded_track(
-    sink: &Sink,
+/// Open and probe the next track without touching player/queue locks so file
+/// I/O and decoder setup stay off the playback transition critical section.
+pub(crate) fn decode_preload_track(
     track: &Track,
-    eq_params: &Arc<EqParams>,
-    normalization_params: &Arc<NormalizationParams>,
     output: &OutputSummary,
-    preload_token: PreloadToken,
-) -> Result<PreloadOutcome, String> {
+) -> Result<PreloadDecodeOutcome, String> {
     let path = &track.file_path;
     let file =
         File::open(path).map_err(|e| format!("[AudioPlayer] Failed to open file '{path}': {e}"))?;
@@ -169,7 +178,7 @@ pub(crate) fn append_decoded_track(
     };
 
     if output.sample_rate != spec.sample_rate || output.channels != spec.channels {
-        return Ok(PreloadOutcome::Skipped {
+        return Ok(PreloadDecodeOutcome::Skipped {
             spec,
             reason: format!(
                 "preload skipped to avoid resampling/remixing: source={} Hz/{} ch, output={} Hz/{} ch",
@@ -177,16 +186,31 @@ pub(crate) fn append_decoded_track(
             ),
         });
     }
-
-    let normalized_source = NormalizationSource::new(
+    Ok(PreloadDecodeOutcome::Ready(DecodedPreloadTrack {
+        spec,
         source,
+    }))
+}
+
+/// Install an already decoded preload source. Callers must have revalidated
+/// the queue occurrence, token, and track identity under the transition lock.
+pub(crate) fn append_preloaded_source(
+    sink: &Sink,
+    track: &Track,
+    decoded: DecodedPreloadTrack,
+    eq_params: &Arc<EqParams>,
+    normalization_params: &Arc<NormalizationParams>,
+    preload_token: PreloadToken,
+) -> DecodedTrackSpec {
+    let normalized_source = NormalizationSource::new(
+        decoded.source,
         Arc::clone(normalization_params),
         track.replaygain_track_gain,
         track.replaygain_track_peak,
     );
     let eq_source = EqSource::new(normalized_source, Arc::clone(eq_params));
     sink.append(PreloadGate::new(eq_source, preload_token));
-    Ok(PreloadOutcome::Appended(spec))
+    decoded.spec
 }
 
 pub(crate) fn open_session_at(
