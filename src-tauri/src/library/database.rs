@@ -1590,6 +1590,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn concurrent_normalization_analysis_during_alias_merge_is_preserved() {
+        use crate::library::database::Database;
+        use crate::library::path_identity::CanonicalTargetCache;
+        use std::os::unix::fs::symlink;
+
+        let directory = test_database_dir().canonicalize().unwrap();
+        let target = directory.join("target.wav");
+        let alias = directory.join("alias.wav");
+        std::fs::write(&target, b"audio fixture").unwrap();
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let target_track = sample_track("target", &target.to_string_lossy());
+        let alias_track = sample_track("alias", &alias.to_string_lossy());
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db.plan_duplicate_alias_reconciliation(&mut cache).unwrap();
+
+        // Analysis completes after the plan was built but before the merge
+        // transaction deletes the duplicate row.
+        db.update_track_normalization(&alias_track.id, -8.5, 0.75, "analysis")
+            .unwrap();
+        db.apply_duplicate_alias_reconciliation(&plan).unwrap();
+
+        assert!(db.get_track(&alias_track.id).unwrap().is_none());
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.replaygain_track_gain, Some(-8.5));
+        assert_eq!(survivor.replaygain_track_peak, Some(0.75));
+        assert_eq!(survivor.normalization_source.as_deref(), Some("analysis"));
+
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn reconcile_duplicate_alias_tracks_keeps_survivor_eq_on_timestamp_tie() {
         use crate::library::database::Database;
         use std::os::unix::fs::symlink;

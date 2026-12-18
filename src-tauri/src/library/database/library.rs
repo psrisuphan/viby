@@ -13,7 +13,6 @@ const TRACK_COLUMNS: &str = "id,title,artist,album,album_artist,genre,year,track
 
 struct ReconcileGroup {
     survivor: Track,
-    merged: Track,
     duplicates: Vec<Track>,
 }
 
@@ -123,6 +122,16 @@ fn merge_track_rows(survivor: &Track, group: &[Track]) -> Track {
         merged.normalization_source = selected.normalization_source.clone();
     }
     merged
+}
+
+fn load_track_row(conn: &rusqlite::Connection, id: &str) -> SqlResult<Option<Track>> {
+    let sql = format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id=?1");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query_map(params![id], Database::row_to_track)?;
+    match rows.next() {
+        Some(row) => Ok(Some(row?)),
+        None => Ok(None),
+    }
 }
 
 const UPSERT_TRACK: &str = "INSERT INTO tracks
@@ -516,7 +525,6 @@ impl Database {
             merged_tracks.insert(survivor.id.clone(), merged.clone());
             plans.push(ReconcileGroup {
                 survivor,
-                merged,
                 duplicates,
             });
         }
@@ -549,7 +557,20 @@ impl Database {
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         for group in &plan.groups {
             let survivor = &group.survivor;
-            let merged = &group.merged;
+            // Re-read the affected rows inside the immediate writer transaction.
+            // A normalization analysis may have updated a duplicate after the
+            // plan was computed; merge the freshest triples instead of
+            // overwriting them with the stale plan snapshot.
+            let Some(fresh_survivor) = load_track_row(&tx, &survivor.id)? else {
+                continue;
+            };
+            let mut fresh_group = vec![fresh_survivor];
+            for duplicate in &group.duplicates {
+                if let Some(row) = load_track_row(&tx, &duplicate.id)? {
+                    fresh_group.push(row);
+                }
+            }
+            let merged = merge_track_rows(&fresh_group[0], &fresh_group);
             tx.execute(
                 "UPDATE tracks
                  SET date_added=?1,
