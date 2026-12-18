@@ -9,7 +9,7 @@ use crate::models::{QueuePayload, Track};
 use super::events::{emit_queue_payload_changed, queue_changed_payload};
 use super::queue::{PlaybackQueue, QueueState};
 use super::transition::{
-    lock_playback_transition, request_playback_transition, run_latest_transition,
+    PLAYBACK_TRANSITION_TICKETS, lock_playback_transition, run_latest_transition,
 };
 
 fn mutate_queue<R>(
@@ -149,7 +149,7 @@ pub(crate) fn reorder_queue(
 }
 
 pub(crate) fn clear_all(app: &AppHandle, queue: &QueueState) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
     let _ = run_latest_transition(ticket, || {
         let (_, payload) = mutate_queue(queue, PlaybackQueue::clear_keeping_current)?;
         emit_queue_payload_changed(app, &payload);
@@ -159,7 +159,7 @@ pub(crate) fn clear_all(app: &AppHandle, queue: &QueueState) -> Result<(), AppEr
 }
 
 pub(crate) fn clear_up_next(app: &AppHandle, queue: &QueueState) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
     let _ = run_latest_transition(ticket, || {
         let (_, payload) = mutate_queue(queue, PlaybackQueue::clear_up_next)?;
         emit_queue_payload_changed(app, &payload);
@@ -169,7 +169,7 @@ pub(crate) fn clear_up_next(app: &AppHandle, queue: &QueueState) -> Result<(), A
 }
 
 pub(crate) fn clear_history(app: &AppHandle, queue: &QueueState) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
     let _ = run_latest_transition(ticket, || {
         let (_, payload) = mutate_queue(queue, PlaybackQueue::clear_history)?;
         emit_queue_payload_changed(app, &payload);
