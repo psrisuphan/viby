@@ -132,6 +132,27 @@ impl PresenceLifecycle {
 
 impl PresenceState {
     fn lock(&self) -> MutexGuard<'_, PresenceLifecycle> {
+        #[cfg(test)]
+        {
+            let hook = self
+                .1
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(hook) = hook {
+                match self.0.try_lock() {
+                    Ok(guard) => {
+                        hook(false);
+                        return guard;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                        hook(false);
+                        return poisoned.into_inner();
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => hook(true),
+                }
+            }
+        }
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -444,6 +465,7 @@ mod tests {
         let presence = Arc::new(PresenceState::default());
         let (capture_started_tx, capture_started_rx) = mpsc::channel();
         let (release_capture_tx, release_capture_rx) = mpsc::channel();
+        let (contention_tx, contention_rx) = mpsc::channel();
 
         let enabler = {
             let presence = Arc::clone(&presence);
@@ -456,25 +478,29 @@ mod tests {
             })
         };
         capture_started_rx.recv().unwrap();
+        *presence.1.lock().unwrap() = Some(Arc::new(move |contended| {
+            let _ = contention_tx.send(contended);
+        }));
 
-        let (observe_started_tx, observe_started_rx) = mpsc::channel();
         let observer = {
             let presence = Arc::clone(&presence);
-            std::thread::spawn(move || {
-                observe_started_tx.send(()).unwrap();
-                presence.observe(Arc::new(playback_state(2)))
-            })
+            std::thread::spawn(move || presence.observe(Arc::new(playback_state(2))))
         };
-        observe_started_rx.recv().unwrap();
-
+        let contended = contention_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("observer must reach the lifecycle lock");
+        presence.1.lock().unwrap().take();
         release_capture_tx.send(()).unwrap();
         let fresh = enabler.join().expect("enabler thread");
-        assert_eq!(fresh.progress_sequence, 1);
-        let newer_publication = observer
-            .join()
-            .expect("observer thread")
-            .expect("a playback event observed while enabling must not be dropped");
+        let observed = observer.join().expect("observer thread");
+        assert!(
+            contended,
+            "observer must contend for the lifecycle lock while capture is in progress"
+        );
+        let newer_publication =
+            observed.expect("a playback event observed while enabling must not be dropped");
 
+        assert_eq!(fresh.progress_sequence, 1);
         // The fresh enable snapshot is emitted after enabling, but the newer
         // concurrent event must win as the final published state.
         assert!(presence.observe(Arc::new(fresh)).is_none());
