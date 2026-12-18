@@ -446,14 +446,16 @@ async fn run_bounded_scan_tasks<J, I, O, W, C>(
 }
 
 type AliasRemapCallback = Box<dyn FnOnce() + Send>;
+type AliasCommitApply = Box<dyn FnOnce() -> Result<usize, AppError> + Send>;
+type AliasCommitCallback = Box<dyn FnOnce(AliasCommitApply) -> Result<usize, AppError> + Send>;
 
 struct AliasRemap {
-    on_commit: AliasRemapCallback,
+    on_commit: AliasCommitCallback,
     on_rollback: AliasRemapCallback,
 }
 
 impl AliasRemap {
-    fn new(on_commit: AliasRemapCallback, on_rollback: AliasRemapCallback) -> Self {
+    fn new(on_commit: AliasCommitCallback, on_rollback: AliasRemapCallback) -> Self {
         Self {
             on_commit,
             on_rollback,
@@ -461,15 +463,20 @@ impl AliasRemap {
     }
 
     fn noop() -> Self {
-        Self::new(Box::new(|| {}), Box::new(|| {}))
+        Self::new(Box::new(|apply| apply()), Box::new(|| {}))
     }
 
-    fn commit(self) {
-        (self.on_commit)();
-    }
-
-    fn rollback(self) {
-        (self.on_rollback)();
+    fn commit(
+        self,
+        apply: impl FnOnce() -> Result<usize, AppError> + Send + 'static,
+    ) -> Result<usize, AppError> {
+        match (self.on_commit)(Box::new(apply)) {
+            Ok(reconciled) => Ok(reconciled),
+            Err(error) => {
+                (self.on_rollback)();
+                Err(error)
+            }
+        }
     }
 }
 
@@ -854,41 +861,22 @@ async fn run_guarded_library_scan(
             })?;
             history_installed = true;
         }
-        let playback_rollback = match metadata_refresh::rekey_playback_track_aliases(
-            &playback_app,
-            replacements,
-        ) {
-            Ok(rollback) => rollback,
-            Err(error) => {
-                if history_installed
-                    && let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
-                    && let Err(remove_error) = writer.remove_track_aliases(&alias_keys)
-                {
-                    eprintln!(
-                        "[LibraryScan] Failed to roll back play-history track aliases: {remove_error}"
-                    );
-                }
-                return Err(error);
-            }
-        };
         let commit_app = playback_app.clone();
         let commit_replacements = replacements.clone();
+        let rollback_history_app = history_app.clone();
+        let rollback_alias_keys = alias_keys.clone();
         Ok(AliasRemap::new(
-            Box::new(move || {
-                if let Err(error) = metadata_refresh::reconcile_committed_playback_track_aliases(
+            Box::new(move |apply| {
+                metadata_refresh::rekey_playback_track_aliases_with_commit(
                     &commit_app,
                     &commit_replacements,
-                ) {
-                    eprintln!(
-                        "[LibraryScan] Failed to reconcile playback references after alias commit: {error}"
-                    );
-                }
+                    apply,
+                )
             }),
             Box::new(move || {
-                playback_rollback();
                 if history_installed
-                    && let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
-                    && let Err(error) = writer.remove_track_aliases(&alias_keys)
+                    && let Some(writer) = rollback_history_app.try_state::<PlayHistoryWriter>()
+                    && let Err(error) = writer.remove_track_aliases(&rollback_alias_keys)
                 {
                     eprintln!(
                         "[LibraryScan] Failed to roll back play-history track aliases: {error}"
@@ -1051,16 +1039,12 @@ where
             } else {
                 AliasRemap::noop()
             };
-            let reconciled = match reader.apply_duplicate_alias_reconciliation(&plan) {
-                Ok(reconciled) => {
-                    remap.commit();
-                    reconciled
-                }
-                Err(error) => {
-                    remap.rollback();
-                    return Err(error.into());
-                }
-            };
+            let commit_db = reader.clone();
+            let reconciled = remap.commit(move || {
+                commit_db
+                    .apply_duplicate_alias_reconciliation(&plan)
+                    .map_err(AppError::from)
+            })?;
             let existing_by_path = reader
                 .get_track_fingerprints()?
                 .into_iter()
@@ -3287,7 +3271,7 @@ mod tests {
             let rollback_writer = Arc::clone(&hook_writer);
             let alias_keys: Vec<String> = aliases.keys().cloned().collect();
             Ok(AliasRemap::new(
-                Box::new(|| {}),
+                Box::new(|apply| apply()),
                 Box::new(move || {
                     rollback_writer.remove_track_aliases(&alias_keys).unwrap();
                 }),

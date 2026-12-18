@@ -548,6 +548,20 @@ impl AudioPlayer {
         state.queued_track = Some(track);
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_playing_state_for_tests(&self, is_playing: bool) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.is_playing = is_playing;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_inner_for_tests<R>(
+        &self,
+        f: impl FnOnce(&TrackedMutex<AudioPlayerInner>) -> R,
+    ) -> R {
+        f(&self.inner)
+    }
+
     /// Advance progress state as a seek does without changing track slots.
     #[cfg(test)]
     pub(crate) fn record_seek_progress_for_tests(&self, position_secs: f64) {

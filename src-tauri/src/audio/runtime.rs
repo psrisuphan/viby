@@ -15,12 +15,14 @@ use crate::audio::session::{
     AudioSession, DecodedTrackSpec, PreloadOutcome, TRACK_START_FADE, append_decoded_track,
     normalized_seek_position, open_session_at, reopen_sink_at, stop_audio_session,
 };
+use crate::error::AppError;
 use crate::integrations::media::mpris_cover_url;
 use crate::library::database::Database;
-use crate::models::{PlaybackProgressPayload, TrackEqOverride};
+use crate::models::{PlaybackProgressPayload, QueuePositionPayload, Track, TrackEqOverride};
 use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
 use crate::playback::preferences::PlaybackPreferencesStore;
 use crate::playback::queue::QueueState;
+use crate::playback::transition::lock_playback_transition;
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadTrackRequest, PlaybackSignature, TrackedMutex,
@@ -35,6 +37,180 @@ mod load_queue;
 use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
 
 const PLAYBACK_STATE_MIN_INTERVAL: Duration = Duration::from_millis(50);
+
+enum PromotionStep {
+    None,
+    Promoted {
+        track: Box<Track>,
+        queue_position: Option<QueuePositionPayload>,
+    },
+    StalePreloadDiscarded,
+}
+
+/// Promote the preloaded track and advance the queue while the caller holds the
+/// playback transition lock, so alias rekey/rollback and user transitions cannot
+/// interleave between player and queue state updates.
+fn promote_queued_track_locked(
+    inner: &TrackedMutex<AudioPlayerInner>,
+    queue: Option<&QueueState>,
+    can_promote: bool,
+    sink_pos: f64,
+    stop_sink: impl FnOnce(),
+) -> Result<PromotionStep, AppError> {
+    let queued_track_at_handoff = if can_promote {
+        inner
+            .lock()
+            .ok()
+            .and_then(|state| state.is_playing.then(|| state.queued_track.clone()))
+            .flatten()
+    } else {
+        None
+    };
+    let Some(queued_track) = queued_track_at_handoff else {
+        return Ok(PromotionStep::None);
+    };
+
+    let expected_track = queue.and_then(|queue| {
+        queue
+            .0
+            .lock()
+            .ok()
+            .and_then(|q| q.peek_next(false).cloned())
+    });
+    let queued_still_matches = expected_track
+        .as_ref()
+        .is_some_and(|expected| expected.id == queued_track.id);
+
+    if queued_still_matches {
+        let promoted = {
+            let Ok(mut state) = inner.lock() else {
+                return Ok(PromotionStep::None);
+            };
+            if !(state.is_playing
+                && state
+                    .queued_track
+                    .as_ref()
+                    .is_some_and(|track| track.id == queued_track.id))
+            {
+                return Ok(PromotionStep::None);
+            }
+            let Some(next_track) = state.queued_track.take() else {
+                return Ok(PromotionStep::None);
+            };
+            advance_progress_generation(&mut state);
+            advance_track_revision(&mut state);
+            let next_path = state.queued_path.take();
+            state.current_path = next_path;
+            state.duration_secs = next_track.duration_secs;
+            state.current_track = Some(next_track.clone());
+            state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
+            state.channels = state.queued_channels.take().unwrap_or(2);
+            state.bits_per_sample = state.queued_bits_per_sample.take();
+
+            // Capture exact sink position at promotion.
+            // sink.get_pos() is cumulative; this baseline is subtracted
+            // from future sink.get_pos() calls to get relative position.
+            state.sink_baseline_secs = sink_pos;
+            state.position_secs = 0.0;
+            state.seek_position_offset = 0.0;
+            state.seek_guard_until = None;
+
+            if playback_debug_enabled() {
+                debug_log_event(
+                    "audio_thread",
+                    &format!(
+                        "Gapless promotion (baseline={:.3}s, sink_len={}).",
+                        state.sink_baseline_secs,
+                        if can_promote { 1 } else { 0 }
+                    ),
+                );
+            }
+            next_track
+        };
+
+        let queue_position = queue.and_then(|queue| {
+            queue.0.lock().ok().map(|mut q| {
+                let _ = q.next(false);
+                queue_position_payload(&q)
+            })
+        });
+        Ok(PromotionStep::Promoted {
+            track: Box::new(promoted),
+            queue_position,
+        })
+    } else {
+        if playback_debug_enabled() {
+            debug_log_event(
+                "audio_thread",
+                "Discarding stale preload after queue mode change.",
+            );
+        }
+        stop_sink();
+        let discarded = if let Ok(mut state) = inner.lock()
+            && state.is_playing
+            && state
+                .queued_track
+                .as_ref()
+                .is_some_and(|track| track.id == queued_track.id)
+        {
+            state.is_playing = false;
+            state.position_secs = state.duration_secs;
+            state.queued_track = None;
+            state.queued_path = None;
+            state.queued_sample_rate = None;
+            state.queued_channels = None;
+            state.queued_bits_per_sample = None;
+            true
+        } else {
+            false
+        };
+        if discarded {
+            Ok(PromotionStep::StalePreloadDiscarded)
+        } else {
+            Ok(PromotionStep::None)
+        }
+    }
+}
+
+fn promote_queued_track_transition(
+    inner: &TrackedMutex<AudioPlayerInner>,
+    queue: Option<&QueueState>,
+    can_promote: bool,
+    sink_pos: f64,
+    stop_sink: impl FnOnce(),
+    mut on_promoted: impl FnMut(&Track, Option<&QueuePositionPayload>),
+) -> Result<PromotionStep, AppError> {
+    let _transition = lock_playback_transition()?;
+    let step = promote_queued_track_locked(inner, queue, can_promote, sink_pos, stop_sink)?;
+    if let PromotionStep::Promoted {
+        track,
+        queue_position,
+    } = &step
+    {
+        on_promoted(track, queue_position.as_ref());
+    }
+    Ok(step)
+}
+
+#[cfg(test)]
+pub(crate) fn promote_queued_track_for_tests(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    can_promote: bool,
+    sink_pos: f64,
+) -> Result<bool, AppError> {
+    player.with_inner_for_tests(|inner| {
+        promote_queued_track_transition(
+            inner,
+            Some(queue),
+            can_promote,
+            sink_pos,
+            || {},
+            |_, _| assert!(crate::playback::transition::playback_transition_is_locked()),
+        )
+        .map(|step| matches!(step, PromotionStep::Promoted { .. }))
+    })
+}
 
 fn pending_state_emit_due(pending: bool, last_emit: Instant, now: Instant) -> bool {
     pending && now.duration_since(last_emit) >= PLAYBACK_STATE_MIN_INTERVAL
@@ -1045,114 +1221,42 @@ impl AudioRuntime {
     }
 
     fn promote_and_preload(&mut self, sink_pos: f64) -> bool {
+        let app_handle = self.app_handle.clone();
+        let queue_state = app_handle.try_state::<QueueState>();
         let Some(AudioSession { output, sink }) = self.session.as_mut() else {
             return false;
         };
-        let mut should_preload_after_promotion = false;
-        let mut promoted_track_id: Option<String> = None;
-        let queued_track_at_handoff = if sink.len() == 1 {
-            self.inner
-                .lock()
-                .ok()
-                .and_then(|state| state.is_playing.then(|| state.queued_track.clone()))
-                .flatten()
-        } else {
-            None
+        let can_promote = sink.len() == 1;
+
+        let step = promote_queued_track_transition(
+            &self.inner,
+            queue_state.as_deref(),
+            can_promote,
+            sink_pos,
+            || sink.stop(),
+            |track, queue_position| {
+                record_play(&app_handle, &track.id);
+                if let Some(payload) = queue_position {
+                    emit_queue_position_changed(&app_handle, payload);
+                }
+            },
+        );
+        let should_preload_after_promotion = match step {
+            Ok(PromotionStep::Promoted { .. }) => {
+                self.pending_state_emit = true;
+                true
+            }
+            Ok(PromotionStep::StalePreloadDiscarded) => return true,
+            Ok(PromotionStep::None) => false,
+            Err(error) => {
+                eprintln!("[AudioPlayer][ERROR] Failed to serialize gapless promotion: {error}");
+                false
+            }
         };
 
-        if let Some(queued_track) = queued_track_at_handoff {
-            let expected_track = next_preload_candidate(&self.app_handle);
-            let queued_still_matches = expected_track
-                .as_ref()
-                .is_some_and(|expected| expected.id == queued_track.id);
-
-            if queued_still_matches {
-                if let Ok(mut state) = self.inner.lock()
-                    && state.is_playing
-                    && state
-                        .queued_track
-                        .as_ref()
-                        .is_some_and(|track| track.id == queued_track.id)
-                    && let Some(next_track) = state.queued_track.take()
-                {
-                    advance_progress_generation(&mut state);
-                    advance_track_revision(&mut state);
-                    let next_path = state.queued_path.take();
-                    state.current_path = next_path;
-                    state.duration_secs = next_track.duration_secs;
-                    state.current_track = Some(next_track.clone());
-                    state.sample_rate = state.queued_sample_rate.take().unwrap_or(48_000);
-                    state.channels = state.queued_channels.take().unwrap_or(2);
-                    state.bits_per_sample = state.queued_bits_per_sample.take();
-
-                    // Capture exact sink position at promotion.
-                    // sink.get_pos() is cumulative; this baseline is subtracted
-                    // from future sink.get_pos() calls to get relative position.
-                    state.sink_baseline_secs = sink_pos;
-                    state.position_secs = 0.0;
-                    state.seek_position_offset = 0.0;
-                    state.seek_guard_until = None;
-
-                    if playback_debug_enabled() {
-                        debug_log_event(
-                            "audio_thread",
-                            &format!(
-                                "Gapless promotion (baseline={:.3}s, sink_len={}).",
-                                state.sink_baseline_secs,
-                                sink.len()
-                            ),
-                        );
-                    }
-
-                    promoted_track_id = Some(next_track.id);
-                    should_preload_after_promotion = true;
-
-                    self.pending_state_emit = true;
-                }
-            } else {
-                if playback_debug_enabled() {
-                    debug_log_event(
-                        "audio_thread",
-                        "Discarding stale preload after queue mode change.",
-                    );
-                }
-                sink.stop();
-                if let Ok(mut state) = self.inner.lock()
-                    && state.is_playing
-                    && state
-                        .queued_track
-                        .as_ref()
-                        .is_some_and(|track| track.id == queued_track.id)
-                {
-                    state.is_playing = false;
-                    state.position_secs = state.duration_secs;
-                    state.queued_track = None;
-                    state.queued_path = None;
-                    state.queued_sample_rate = None;
-                    state.queued_channels = None;
-                    state.queued_bits_per_sample = None;
-                    // A stale queued source was stopped. Let completion advance
-                    // the current queue even though is_playing is now false.
-                    return true;
-                }
-            }
-        }
-
-        if let Some(track_id) = promoted_track_id {
-            record_play(&self.app_handle, &track_id);
-            let queue_position = self.app_handle.try_state::<QueueState>().and_then(|queue| {
-                queue.0.lock().ok().map(|mut q| {
-                    let _ = q.next(false);
-                    queue_position_payload(&q)
-                })
-            });
-            if let Some(payload) = queue_position {
-                emit_queue_position_changed(&self.app_handle, &payload);
-            }
-        }
-
         if should_preload_after_promotion
-            && let Some(next_track) = next_preload_candidate(&self.app_handle)
+            && let Ok(_transition) = lock_playback_transition()
+            && let Some(next_track) = next_preload_candidate(&app_handle)
         {
             let next_path = next_track.file_path.clone();
             match append_decoded_track(
@@ -1426,6 +1530,8 @@ mod tests {
         pending_state_emit_due, progress_publication_due, refresh_state_progress_for_publication,
         update_position_from_sink_fields,
     };
+    use crate::audio::player::AudioPlayer;
+    use crate::playback::queue::QueueState;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1530,5 +1636,156 @@ mod tests {
             last_progress_event,
             start + Duration::from_millis(300)
         ));
+    }
+
+    fn promotion_fixture() -> (
+        AudioPlayer,
+        QueueState,
+        std::path::PathBuf,
+        crate::models::Track,
+        crate::models::Track,
+    ) {
+        use crate::models::Track;
+        use crate::playback::preferences::PlaybackPreferencesStore;
+        use crate::playback::queue::PlaybackQueue;
+        use std::sync::Mutex;
+
+        let track = |id: &str, title: &str| Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            album_artist: "Artist".to_string(),
+            genre: "Genre".to_string(),
+            year: Some(2024),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 180.0,
+            file_path: format!("/music/{id}.mp3"),
+            file_size: 1024,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".to_string(),
+        };
+        let current = track("current", "Current title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let survivor = track("survivor", "Survivor title");
+        let prefs_path =
+            std::env::temp_dir().join(format!("viby-gapless-alias-{}.json", uuid::Uuid::new_v4()));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(current.clone(), 1.0);
+        player.seed_queued_track_for_tests(duplicate.clone());
+        player.seed_playing_state_for_tests(true);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        {
+            let mut q = queue.0.lock().expect("queue lock");
+            q.add(current);
+            q.add(duplicate.clone());
+            q.jump_to(0);
+        }
+        (player, queue, prefs_path, duplicate, survivor)
+    }
+
+    fn assert_promotion_waits_for_alias_merge(commit_succeeds: bool) {
+        use crate::error::AppError;
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let (player, queue, prefs_path, duplicate, survivor) = promotion_fixture();
+        let survivor_id = survivor.id.clone();
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+        let (commit_entered_tx, commit_entered_rx) = mpsc::channel();
+        let (release_commit_tx, release_commit_rx) = mpsc::channel();
+        let (promotion_started_tx, promotion_started_rx) = mpsc::channel();
+        let (promotion_done_tx, promotion_done_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let replacements_ref = &replacements;
+            let merge = scope.spawn(move || {
+                let result = apply_playback_alias_merge_for_tests(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    || {
+                        assert!(playback_transition_is_locked());
+                        commit_entered_tx.send(()).expect("signal commit");
+                        release_commit_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for commit release");
+                        if commit_succeeds {
+                            Ok(())
+                        } else {
+                            Err(AppError::Other("injected merge failure".to_string()))
+                        }
+                    },
+                );
+                assert_eq!(result.is_ok(), commit_succeeds);
+            });
+            commit_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge reached commit");
+            let promotion = scope.spawn(move || {
+                promotion_started_tx
+                    .send(())
+                    .expect("signal promotion start");
+                let result =
+                    super::promote_queued_track_for_tests(player_ref, queue_ref, true, 2.0);
+                promotion_done_tx
+                    .send(result)
+                    .expect("signal promotion done");
+            });
+            promotion_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("promotion started");
+            assert!(
+                promotion_done_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err(),
+                "gapless promotion must wait for alias merge and rollback"
+            );
+            release_commit_tx.send(()).expect("release commit");
+            merge.join().expect("merge join");
+            let promoted = promotion_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("promotion completes after merge transition")
+                .expect("promotion succeeds");
+            assert!(promoted);
+            promotion.join().expect("promotion join");
+        });
+
+        let expected_id = if commit_succeeds {
+            survivor_id.as_str()
+        } else {
+            duplicate.id.as_str()
+        };
+        let state = player.get_state();
+        assert_eq!(state.current_track.expect("current track").id, expected_id);
+        let q = queue.0.lock().expect("queue lock");
+        assert_eq!(
+            q.current().map(|track| track.id.as_str()),
+            Some(expected_id)
+        );
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn gapless_promotion_waits_for_failed_alias_merge_rollback() {
+        assert_promotion_waits_for_alias_merge(false);
+    }
+
+    #[test]
+    fn gapless_promotion_waits_for_successful_alias_merge_reconcile() {
+        assert_promotion_waits_for_alias_merge(true);
     }
 }
