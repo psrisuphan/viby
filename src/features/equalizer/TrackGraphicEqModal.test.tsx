@@ -12,6 +12,7 @@ import type { Track, TrackEqOverride } from "../../shared/types";
 const mocks = vi.hoisted(() => ({
   clear: vi.fn(),
   delete: vi.fn(),
+  get: vi.fn(),
   preview: vi.fn(),
   save: vi.fn(),
 }));
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../infrastructure/ipc/tauri", () => ({
   clearTrackEqOverride: mocks.clear,
   deleteTrackEqOverride: mocks.delete,
+  getTrackEqOverride: mocks.get,
   previewTrackEqOverride: mocks.preview,
   saveTrackEqOverride: mocks.save,
 }));
@@ -83,6 +85,7 @@ function renderModal(
 beforeEach(() => {
   mocks.clear.mockReset().mockResolvedValue(undefined);
   mocks.delete.mockReset().mockResolvedValue(undefined);
+  mocks.get.mockReset().mockResolvedValue(null);
   mocks.preview.mockReset().mockResolvedValue(undefined);
   mocks.save.mockReset();
   useUiStore.setState({ isSettingsOpen: false, settingsInitialTab: "general" });
@@ -206,6 +209,7 @@ describe("TrackGraphicEqModal preview semantics", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(mocks.preview).not.toHaveBeenCalled();
     expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.get).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
@@ -240,6 +244,65 @@ describe("TrackGraphicEqModal preview semantics", () => {
       ),
     );
     expect(mocks.clear).not.toHaveBeenCalled();
+  });
+
+  it("restores the saved override when Cancel follows an explicit edit after a failed fetch", async () => {
+    const onClose = vi.fn();
+    const saved = savedOverride(false);
+    mocks.get.mockResolvedValueOnce(saved);
+    renderModal(null, { overrideLoadState: "failed", onClose });
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        true,
+        expect.any(Number),
+        expect.any(Array),
+      ),
+    );
+    mocks.preview.mockClear();
+
+    const cancelButtons = screen.getAllByRole("button", { name: "Cancel" });
+    const cancelButton = cancelButtons[cancelButtons.length - 1];
+    if (!cancelButton) throw new Error("expected Cancel button");
+    fireEvent.click(cancelButton);
+
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        false,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+    expect(mocks.get).toHaveBeenCalledWith(track.id);
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the previewed override when Cancel follows an explicit edit and no override is saved", async () => {
+    const onClose = vi.fn();
+    mocks.get.mockResolvedValueOnce(null);
+    renderModal(null, { overrideLoadState: "failed", onClose });
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+    mocks.preview.mockClear();
+
+    const cancelButtons = screen.getAllByRole("button", { name: "Cancel" });
+    const cancelButton = cancelButtons[cancelButtons.length - 1];
+    if (!cancelButton) throw new Error("expected Cancel button");
+    fireEvent.click(cancelButton);
+
+    await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(track.id));
+    expect(mocks.get).toHaveBeenCalledWith(track.id);
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("closes the modal and opens global EQ settings without restoring preview work", async () => {

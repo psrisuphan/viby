@@ -5,6 +5,7 @@ import { useUiStore } from "../../app/state/uiStore";
 import {
   clearTrackEqOverride,
   deleteTrackEqOverride,
+  getTrackEqOverride,
   previewTrackEqOverride,
   saveTrackEqOverride,
 } from "../../infrastructure/ipc/tauri";
@@ -181,8 +182,6 @@ export default function TrackGraphicEqModal({
   ]);
 
   const restoreAndClose = () => {
-    // If loading the persisted override failed, restoring "no override" would
-    // clear a saved runtime override we never loaded. Just close instead.
     if (persistedStateLoaded) {
       const restore = trackOverride
         ? () =>
@@ -196,6 +195,27 @@ export default function TrackGraphicEqModal({
       void runActionWithFeedback(() => enqueueTrackEqOperation(restore), {
         failureMessage: "Couldn't restore the previous EQ settings.",
       });
+    } else if (hasExplicitEdit) {
+      // An explicit edit previewed changes before the persisted override was
+      // known. Refetch it on cancel so we restore the real saved state (or
+      // clear it when no override exists) instead of leaking the preview.
+      void runActionWithFeedback(
+        () =>
+          enqueueTrackEqOperation(async () => {
+            const saved = await getTrackEqOverride(track.id);
+            if (saved) {
+              await previewTrackEqOverride(
+                track.id,
+                saved.enabled,
+                saved.preamp_db,
+                saved.gains,
+              );
+            } else {
+              await clearTrackEqOverride(track.id);
+            }
+          }),
+        { failureMessage: "Couldn't restore the previous EQ settings." },
+      );
     }
     onClose();
   };
