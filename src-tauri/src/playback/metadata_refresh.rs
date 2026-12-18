@@ -48,7 +48,6 @@ fn refresh_playback_metadata_from_database(
         .flatten()
         .collect::<Vec<_>>();
 
-    let player_changed = player.refresh_track_metadata(&tracks);
     let queue_payload = {
         let mut q = queue
             .0
@@ -57,6 +56,7 @@ fn refresh_playback_metadata_from_database(
         q.refresh_track_metadata(&tracks)
             .then(|| super::events::queue_changed_payload(&q))
     };
+    let player_changed = player.refresh_track_metadata(&tracks);
     Ok(MetadataRefresh {
         player_changed,
         queue_payload,

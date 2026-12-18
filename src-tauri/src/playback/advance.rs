@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager};
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::{database::Database, play_history::PlayHistoryWriter};
+use crate::models::Track;
 
 use super::events::{emit_queue_position_changed, queue_position_payload};
 use super::queue::{PlaybackQueue, QueueState};
@@ -69,6 +70,25 @@ impl NextTransition {
     }
 }
 
+fn commit_selected_track(
+    player: &AudioPlayer,
+    db: &Database,
+    ticket: PlaybackTransitionTicket,
+    track: &Track,
+    is_current: impl Fn() -> bool,
+) -> Result<bool, AppError> {
+    let path = track.file_path.clone();
+    let track_eq_override = track_eq_override_for_play(db, &track.id);
+    if !is_current() {
+        return Ok(false);
+    }
+    player
+        .load_track_with_eq_override(&path, track.clone(), track_eq_override, ticket)
+        .map_err(AppError::Other)?;
+    PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
+    Ok(true)
+}
+
 /// Skip to the next track in the queue.
 pub(crate) fn advance_to_next(
     app: &AppHandle,
@@ -124,20 +144,9 @@ fn advance_to_next_impl(
             let mut transaction = QueueTransaction::begin(&mut q);
             let next = transaction.queue_mut().next(user_initiated).cloned();
             if let Some(track) = &next {
-                let path = track.file_path.clone();
-                let track_eq_override = track_eq_override_for_play(db, &track.id);
-                if !current() {
+                if !commit_selected_track(player, db, next_transition.ticket(), track, current)? {
                     return Ok(());
                 }
-                if let Err(error) = player.load_track_with_eq_override(
-                    &path,
-                    track.clone(),
-                    track_eq_override,
-                    next_transition.ticket(),
-                ) {
-                    return Err(AppError::Other(error));
-                }
-                PLAYBACK_TRANSITION_TICKETS.commit_source(next_transition.ticket());
             } else if !current() {
                 return Ok(());
             }
@@ -210,20 +219,11 @@ pub(crate) fn previous_track(
             let before = transaction.queue().get_current_index();
             let previous = transaction.queue_mut().previous(is_user).cloned();
             if let Some(track) = &previous {
-                let path = track.file_path.clone();
-                let track_eq_override = track_eq_override_for_play(db, &track.id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
+                if !commit_selected_track(player, db, ticket, track, || {
+                    PLAYBACK_TRANSITION_TICKETS.is_current(ticket)
+                })? {
                     return Ok(());
                 }
-                if let Err(error) = player.load_track_with_eq_override(
-                    &path,
-                    track.clone(),
-                    track_eq_override,
-                    ticket,
-                ) {
-                    return Err(AppError::Other(error));
-                }
-                PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
             } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
                 return Ok(());
             }
@@ -301,20 +301,11 @@ pub(crate) fn skip_tracks(
             }
 
             if let Some(track) = &selected {
-                let path = track.file_path.clone();
-                let track_eq_override = track_eq_override_for_play(db, &track.id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
+                if !commit_selected_track(player, db, ticket, track, || {
+                    PLAYBACK_TRANSITION_TICKETS.is_current(ticket)
+                })? {
                     return Ok(());
                 }
-                if let Err(error) = player.load_track_with_eq_override(
-                    &path,
-                    track.clone(),
-                    track_eq_override,
-                    ticket,
-                ) {
-                    return Err(AppError::Other(error));
-                }
-                PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
             } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
                 return Ok(());
             } else if delta > 0 {
@@ -369,20 +360,11 @@ pub(crate) fn play_queue_index(
             let mut transaction = QueueTransaction::begin(&mut q);
             let selected = transaction.queue_mut().jump_to(index).cloned();
             if let Some(track) = &selected {
-                let path = track.file_path.clone();
-                let track_eq_override = track_eq_override_for_play(db, &track.id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
+                if !commit_selected_track(player, db, ticket, track, || {
+                    PLAYBACK_TRANSITION_TICKETS.is_current(ticket)
+                })? {
                     return Ok(());
                 }
-                if let Err(error) = player.load_track_with_eq_override(
-                    &path,
-                    track.clone(),
-                    track_eq_override,
-                    ticket,
-                ) {
-                    return Err(AppError::Other(error));
-                }
-                PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
             } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
                 return Ok(());
             }
