@@ -179,8 +179,8 @@ To get a local copy up and running, follow these steps.
 ### Prerequisites
 
 Ensure you have the following installed on your system:
-* **Node.js** (v22.12 or newer for the frontend and CI tooling)
-* **Rust compiler** (latest stable release)
+* **Node.js** (v22.12 or newer on the 22.x line for the frontend and CI tooling)
+* **Rust compiler** (the pinned `1.100.1` toolchain in `rust-toolchain.toml`, with `clippy` and `rustfmt`; rustup selects it automatically)
 * Platform-specific dependencies (such as C compilers and system toolchains). See the [Tauri Prerequisites Guide](https://tauri.app/start/prerequisites/) for your operating system.
 
 ### Platform-Specific Backend Dependencies
@@ -243,6 +243,8 @@ The generated installers will be located in: `src-tauri/target/release/bundle/`.
 
 See the [release guide](docs/releasing.md) for the publishing workflow and the
 [native smoke checklist](docs/native-smoke.md) for verifying release artifacts.
+For installed-app startup, resource and window-reuse measurements, use the
+[installed-app benchmark protocol](docs/native-benchmark.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -251,15 +253,22 @@ See the [release guide](docs/releasing.md) for the publishing workflow and the
 <!-- TESTING -->
 ## Testing
 
-To run the unit test suites:
+Run the unit suites and dependency-free workflow/tooling checks from the
+repository root:
 
 ```bash
-# Execute frontend unit tests via Vitest
+# Frontend unit and component tests via Vitest
 npm test
 
-# Execute Rust unit and integration tests
-cd src-tauri && cargo test
+# Rust unit tests (includes the mock-runtime offline lifecycle contract test)
+cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
+
+# Validate CI workflow wiring and run the tooling script tests
+npm run check:workflow-triggers
 ```
+
+The Rust tests use the pinned toolchain in `rust-toolchain.toml`. See
+[CONTRIBUTING.md](CONTRIBUTING.md#local-checks) for the full local check list.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -276,7 +285,7 @@ See the [desktop architecture](docs/architecture.md) for state ownership,
 command and event flows, playback ordering, and failure recovery.
 
 For diagrams, annotated screenshots, and acceptance scenarios, see the
-[System Design and Operations Specification (PDF, 56 pages)](docs/Viby-System-Design-and-Operations.pdf).
+[System Design and Operations Specification (PDF, 62 pages)](<docs/System Design and Operations Specification.pdf>).
 
 ```text
 viby/
@@ -332,6 +341,7 @@ Depending on the features used, this directory can contain:
 * `playback-preferences.json` — Volume, mute, shuffle, and repeat preferences.
 * `gpu_settings.json` — Hardware rendering configuration file.
 * `discord_artwork_cache.json` — Cached lookup file for Discord RPC rich presence artwork.
+* `mpris-artwork/` — Local cover images exposed to system media controls on macOS, Windows, or Linux when those controls are active (best-effort pruning toward 96 files and 64 MiB).
 * `viby_profiler.log` — Local diagnostics and panic reports.
 
 ### Optional network requests

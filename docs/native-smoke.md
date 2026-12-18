@@ -5,6 +5,9 @@ development build. Record the version, commit, artifact filename and SHA-256,
 OS version, architecture, and pass/fail/not-run for each check. Test every
 installer format and architecture you intend to publish.
 
+For startup, resource and window-reuse comparisons on installed artifacts,
+follow the [installed-app benchmark protocol](native-benchmark.md).
+
 | Platform | Install and launch                                                                                                                                                             | Check before publishing                                                                                                                                                                    |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | macOS    | Mount the DMG, copy Viby to Applications, eject the DMG, and open Viby from Finder.                                                                                            | Verify the app and distributed DMG are signed as intended, the notarization ticket is stapled to the distributed artifact, and Gatekeeper accepts the downloaded copy without an override. |
@@ -64,6 +67,18 @@ installed app and does not satisfy this gate.
       another file, select **Music Folders → Scan Now**, and confirm it appears without
       duplicating existing tracks. Create a playlist, add tracks, play it, then
       delete the playlist and confirm the source files remain.
+- [ ] **Aliases and failed roots:** With a disposable library, register a root
+      and a symlink alias to a file inside it; rescan and confirm one track is
+      shown and that playlist entries, history and EQ survive. If a legacy
+      duplicate exists, confirm reconciliation keeps one survivor. On a profile
+      with a nested folder temporarily unreadable, rescan and confirm tracks
+      under the failed nested folder are retained while stale tracks under a
+      completed successful nested root are removed.
+- [ ] **Playlist mutation ordering:** While a playlist list refresh is slow,
+      create, add to and delete playlists from both the sidebar and playlist
+      view. Confirm writes complete in order, a stale list response cannot
+      restore a deleted playlist, duplicate-track entries stay distinct, and
+      deleting the active playlist leaves the app on a usable view.
 
 ## Playback and safety
 
@@ -83,6 +98,31 @@ installed app and does not satisfy this gate.
       an untagged track. Check for no unexpected level spikes, clipping, or loss of
       playback. Switch or reconnect the output, then confirm playback and volume
       controls still work. Stop if there is a loud transient or stuck audio.
+- [ ] **Queue and preload boundaries:** Play track A with B queued and let A
+      finish naturally. Before the transition, edit or clear the queue and
+      confirm a stale preload cannot play; repeat with Stop during preload and
+      confirm playback ends and the next track does not promote. Attempt an
+      explicit play of an unreadable or missing track while A is playing;
+      confirm A continues and later natural EOF still advances.
+- [ ] **Per-track EQ and modal lifecycle:** Open the Track EQ modal for the
+      active track, preview changes, switch tracks or let a gapless handoff
+      occur, and close/cancel. Confirm previews do not leak into the new track,
+      cancel/save restore the expected saved override, and an inactive or
+      preloaded track's override still persists without altering the wrong
+      source's sound.
+- [ ] **Cross-window artwork:** With main, mini and theater windows open, change
+      artwork for a playing album and run **Scan Now** (and separately clear
+      **Settings → Storage → Artwork cache**). Confirm mounted covers refresh in
+      every webview, including a visible unfocused window, and that a failed
+      backend clear is reported as a failure rather than success.
+- [ ] **Discord consent and metadata worker:** With Rich Presence enabled and a
+      playback artwork lookup pending (including an album fallback), disable
+      Rich Presence. Confirm no further lookup or activity publication occurs,
+      Discord is asked to clear the activity when its RPC is available, and the
+      cache is not deleted. Rapidly switch tracks and clear playback; confirm
+      system media controls do not show stale metadata/cover and that any
+      `mpris-artwork/` files present on this platform are bounded by the
+      documented pruning limits.
 
 Before publishing, recheck signatures and checksums against the exact files
 being uploaded. Record any failure with reproduction steps and relevant logs;
