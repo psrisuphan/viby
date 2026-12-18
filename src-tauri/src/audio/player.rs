@@ -39,6 +39,7 @@ use crate::audio::eq::{BAND_COUNT, BandConfig, EqParams, PEQ_BAND_COUNT};
 use crate::audio::normalization::NormalizationParams;
 use crate::audio::output::OutputSummary;
 use crate::audio::runtime::run_audio_thread;
+use crate::integrations::media::queue_metadata;
 use crate::library::play_history::queue_play_history;
 use crate::models::{
     AudioPathStatus, PlaybackProgressPayload, PlaybackState, RepeatMode, Track, TrackEqOverride,
@@ -421,10 +422,10 @@ pub(crate) fn publish_command_state(app: &AppHandle, playback_state: &PlaybackSt
         if let Err(error) = controls.set_playback(playback) {
             eprintln!("[AudioPlayer] Failed to update media playback state: {error}");
         }
-        if playback_state.current_track.is_none()
-            && let Err(error) = controls.set_metadata(souvlaki::MediaMetadata::default())
-        {
-            eprintln!("[AudioPlayer] Failed to clear media metadata: {error}");
+        if playback_state.current_track.is_none() {
+            // Submit the clear through the metadata worker while holding the
+            // controls lock so a stale in-flight track cannot publish after it.
+            queue_metadata(app, None);
         }
     }
     Instant::now()

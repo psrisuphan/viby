@@ -8,24 +8,35 @@ use crate::library::database::Database;
 use crate::models::Track;
 
 #[derive(Default)]
-pub(crate) struct NativeMetadataWorker(Mutex<MetadataQueue<Option<Track>>>);
+pub(crate) struct NativeMetadataWorker(Mutex<MetadataQueue>);
 
-#[derive(Default)]
-struct MetadataQueue<T> {
-    generation: u64,
-    running: bool,
-    pending: Option<(u64, T)>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MetadataGeneration(u64);
+
+struct MetadataRequest {
+    generation: MetadataGeneration,
+    track: Option<Track>,
 }
 
-impl<T> MetadataQueue<T> {
+#[derive(Default)]
+struct MetadataQueue {
+    generation: u64,
+    running: bool,
+    pending: Option<MetadataRequest>,
+}
+
+impl MetadataQueue {
     // At most one job is processing and one (replaceable) request is waiting.
-    fn submit(&mut self, metadata: T) -> bool {
-        self.generation += 1;
-        self.pending = Some((self.generation, metadata));
+    fn submit(&mut self, track: Option<Track>) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = Some(MetadataRequest {
+            generation: MetadataGeneration(self.generation),
+            track,
+        });
         !std::mem::replace(&mut self.running, true)
     }
 
-    fn next(&mut self) -> Option<(u64, T)> {
+    fn next(&mut self) -> Option<MetadataRequest> {
         let request = self.pending.take();
         if request.is_none() {
             self.running = false;
@@ -33,8 +44,8 @@ impl<T> MetadataQueue<T> {
         request
     }
 
-    fn is_current(&self, generation: u64) -> bool {
-        self.generation == generation
+    fn is_current(&self, generation: MetadataGeneration) -> bool {
+        self.generation == generation.0
     }
 }
 
@@ -54,7 +65,7 @@ fn publish_metadata(app: &AppHandle) {
     let worker = app.state::<NativeMetadataWorker>();
     loop {
         let request = worker.0.lock().unwrap().next();
-        let Some((generation, track)) = request else {
+        let Some(MetadataRequest { generation, track }) = request else {
             break;
         };
         // DB, tag/artwork reads, image decoding and file writes happen off
@@ -175,36 +186,71 @@ pub(crate) fn path_to_file_uri(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::MetadataQueue;
+    use crate::models::Track;
+
+    fn test_track(title: &str) -> Track {
+        Track {
+            id: title.into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "Artist".into(),
+            genre: String::new(),
+            year: None,
+            track_number: None,
+            disc_number: None,
+            duration_secs: 0.0,
+            file_path: format!("/music/{title}.flac"),
+            file_size: 0,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            normalization_source: None,
+            file_modified_unix: None,
+            date_added: "2024-01-01T00:00:00Z".into(),
+        }
+    }
 
     #[test]
-    fn slow_artwork_completion_cannot_publish_after_new_requests_or_clear() {
+    fn slow_dequeued_track_cannot_publish_after_a_clear_is_queued() {
         let queue = std::sync::Mutex::new(MetadataQueue::default());
-        let (started, waiting) = std::sync::mpsc::channel();
-        let (resume, paused) = std::sync::mpsc::channel();
-        assert!(queue.lock().unwrap().submit(Some("old track")));
-        std::thread::scope(|scope| {
-            let queue_ref = &queue;
-            let worker = scope.spawn(move || {
-                let (generation, track) = queue_ref.lock().unwrap().next().unwrap();
-                assert_eq!(track, Some("old track"));
-                started.send(()).unwrap();
-                paused.recv().unwrap();
-                let mut queue = queue_ref.lock().unwrap();
-                assert!(!queue.is_current(generation));
-                let (newest, clear) = queue.next().unwrap();
-                assert_eq!(newest, generation + 100);
-                assert!(clear.is_none());
-                assert!(queue.is_current(newest));
-                assert!(queue.next().is_none());
-            });
-            waiting.recv().unwrap();
-            for _ in 0..99 {
-                assert!(!queue.lock().unwrap().submit(Some("intermediate track")));
-            }
-            assert!(!queue.lock().unwrap().submit(None));
-            resume.send(()).unwrap();
-            worker.join().unwrap();
-        });
-        assert!(queue.lock().unwrap().submit(None));
+        assert!(queue.lock().unwrap().submit(Some(test_track("old track"))));
+
+        let mut queue = queue.lock().unwrap();
+        let old = queue.next().unwrap();
+        assert_eq!(
+            old.track.as_ref().map(|track| track.title.as_str()),
+            Some("old track")
+        );
+        assert!(queue.is_current(old.generation));
+
+        assert!(!queue.submit(None));
+        assert!(!queue.is_current(old.generation));
+
+        let clear = queue.next().unwrap();
+        assert!(clear.track.is_none());
+        assert!(queue.is_current(clear.generation));
+        assert!(queue.next().is_none());
+        assert!(queue.submit(None));
+    }
+
+    #[test]
+    fn intermediate_requests_are_replaced_and_only_the_newest_runs() {
+        let queue = std::sync::Mutex::new(MetadataQueue::default());
+        assert!(queue.lock().unwrap().submit(Some(test_track("first"))));
+        for index in 0..99 {
+            assert!(
+                !queue
+                    .lock()
+                    .unwrap()
+                    .submit(Some(test_track(&format!("intermediate {index}"))))
+            );
+        }
+        assert!(!queue.lock().unwrap().submit(None));
+
+        let mut queue = queue.lock().unwrap();
+        let request = queue.next().unwrap();
+        assert!(request.track.is_none());
+        assert!(queue.is_current(request.generation));
+        assert!(queue.next().is_none());
     }
 }
