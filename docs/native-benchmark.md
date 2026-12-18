@@ -16,11 +16,15 @@ large library (e.g. 20,000–50,000 tracks). Do not publish private track paths.
   app-owned WebView helpers separately; macOS helpers may not be descendants.
   List excluded/shared helpers. On macOS/Linux run
   `node scripts/sample-native-resources.mjs 30 <vibyPid> [<helperPid>...]`.
-  On Windows use `Get-Process -Id <pid>,<helperPid> | Select-Object Id,CPU,WorkingSet64`
-  at both ends; divide the cumulative CPU seconds delta by actual elapsed
-  seconds, then multiply by 100 for percent of one core. These are endpoint
-  RSS/working-set samples, not peak memory or private bytes; summing them may
-  double-count shared pages. Repeat if a PID changes during the interval.
+  The script samples roughly once per second across the interval and reports
+  start, end and peak sampled RSS, plus mean and peak per-interval CPU as a
+  percentage of one core. On Windows take repeated
+  `Get-Process -Id <pid>,<helperPid> | Select-Object Id,CPU,WorkingSet64`
+  samples (for example once per second for 30 seconds); compute start/end/peak
+  working set and mean/peak interval CPU the same way. Peaks are maxima across
+  samples, not true instantaneous peaks or private bytes; summing RSS or
+  working set may double-count shared pages. Repeat if a PID changes during
+  the interval.
 - **Window reuse:** Record Main → Mini → Main and Main → Theater → Main on the
   installed build. Measure click to usable target view for the first switch
   separately from ten repeat cycles. Check that existing windows are reused,
