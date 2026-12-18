@@ -383,10 +383,10 @@ pub fn update_presence(
 
     match send_presence(&mut guard, state, artwork, show_quality, now, &authorize) {
         Ok(()) => {
-            if !authorize() {
-                guard.pending = None;
-                return None;
-            }
+            // Discord accepted this activity even if a newer revision arrived
+            // while the blocking IPC call was in flight. Record what Discord
+            // actually displays so the next current publication compares
+            // against the real remote state instead of a stale baseline.
             record_activity(&mut guard, state, artwork, show_quality, now);
             guard.pending = None;
             None
@@ -435,10 +435,8 @@ pub fn flush_pending_presence(
         &|| authorize(pending.publication),
     ) {
         Ok(()) => {
-            if !authorize(pending.publication) {
-                guard.pending = None;
-                return None;
-            }
+            // As in `update_presence`, a successful send is authoritative
+            // remote state even when a newer revision superseded this flush.
             record_activity(
                 &mut guard,
                 &pending.state,
@@ -687,11 +685,14 @@ mod tests {
     struct BlockingClient {
         started: std::sync::mpsc::Sender<()>,
         release: std::sync::mpsc::Receiver<()>,
+        sent: Arc<Mutex<Vec<serde_json::Value>>>,
         cleared: Arc<AtomicUsize>,
     }
 
     impl ActivityTransport for BlockingClient {
-        fn send(&mut self, _activity: Activity<'_>) -> bool {
+        fn send(&mut self, activity: Activity<'_>) -> bool {
+            let activity = serde_json::to_value(&activity).expect("activity json");
+            self.sent.lock().unwrap().push(activity);
             self.started.send(()).unwrap();
             self.release.recv().unwrap();
             true
@@ -703,27 +704,59 @@ mod tests {
         }
     }
 
-    fn blocking_rpc() -> (
-        DiscordRpcState,
-        std::sync::mpsc::Receiver<()>,
-        std::sync::mpsc::Sender<()>,
-        Arc<AtomicUsize>,
-    ) {
-        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let cleared = Arc::new(AtomicUsize::new(0));
-        rpc.0.lock().unwrap().client = Some(Box::new(BlockingClient {
-            started: started_tx,
-            release: release_rx,
-            cleared: Arc::clone(&cleared),
-        }));
-        (rpc, started_rx, release_tx, cleared)
+    struct BlockingRpc {
+        rpc: DiscordRpcState,
+        started: std::sync::mpsc::Receiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+        sent: Arc<Mutex<Vec<serde_json::Value>>>,
+        cleared: Arc<AtomicUsize>,
+    }
+
+    impl BlockingRpc {
+        fn new() -> Self {
+            let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let cleared = Arc::new(AtomicUsize::new(0));
+            rpc.0.lock().unwrap().client = Some(Box::new(BlockingClient {
+                started: started_tx,
+                release: release_rx,
+                sent: Arc::clone(&sent),
+                cleared: Arc::clone(&cleared),
+            }));
+            Self {
+                rpc,
+                started: started_rx,
+                release: release_tx,
+                sent,
+                cleared,
+            }
+        }
+
+        fn sent_details(&self) -> Vec<String> {
+            self.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|activity| activity["details"].as_str().unwrap_or_default().to_string())
+                .collect()
+        }
+
+        fn release_next_send(&self) {
+            self.started.recv().unwrap();
+            self.release.send(()).unwrap();
+        }
+
+        fn backdate_rate_limit(&self) {
+            self.rpc.0.lock().unwrap().last_activity_update =
+                Instant::now().checked_sub(MIN_ACTIVITY_UPDATE_INTERVAL + Duration::from_secs(1));
+        }
     }
 
     #[test]
     fn blocking_send_does_not_hold_the_lifecycle_lock() {
-        let (rpc, started_rx, release_tx, _cleared) = blocking_rpc();
+        let harness = BlockingRpc::new();
         let authorization = Mutex::new(true);
         let quality = AtomicBool::new(false);
         let state = playback_state(true);
@@ -732,7 +765,7 @@ mod tests {
         std::thread::scope(|scope| {
             let sender = scope.spawn(|| {
                 update_presence(
-                    &rpc,
+                    &harness.rpc,
                     publication,
                     || *authorization.lock().unwrap(),
                     &quality,
@@ -740,48 +773,163 @@ mod tests {
                     None,
                 )
             });
-            started_rx.recv().unwrap();
+            harness.started.recv().unwrap();
             assert!(
                 authorization.try_lock().is_ok(),
                 "lifecycle lock must not be held across Discord IPC"
             );
-            release_tx.send(()).unwrap();
+            harness.release.send(()).unwrap();
             assert_eq!(sender.join().unwrap(), None);
         });
 
-        let guard = rpc.0.lock().unwrap();
+        let guard = harness.rpc.0.lock().unwrap();
         assert_eq!(guard.last_track_id.as_deref(), Some("track-1"));
     }
 
     #[test]
-    fn publication_revoked_during_send_is_not_recorded() {
-        let (rpc, started_rx, release_tx, _cleared) = blocking_rpc();
-        let authorization = AtomicBool::new(true);
+    fn stale_successful_send_records_received_activity_and_next_revision_reconciles() {
+        let harness = BlockingRpc::new();
         let quality = AtomicBool::new(false);
-        let state = playback_state(true);
-        let publication = PublicationToken(1);
+        let state_a = playback_state(true);
+        let mut state_b = playback_state(true);
+        {
+            let track = state_b.current_track.as_mut().unwrap();
+            track.id = "track-2".to_string();
+            track.title = "Track B".to_string();
+        }
+        let current = Mutex::new(PublicationToken(1));
 
         std::thread::scope(|scope| {
             let sender = scope.spawn(|| {
                 update_presence(
-                    &rpc,
-                    publication,
-                    || authorization.load(Ordering::SeqCst),
+                    &harness.rpc,
+                    PublicationToken(1),
+                    || *current.lock().unwrap() == PublicationToken(1),
                     &quality,
-                    &state,
+                    &state_a,
                     None,
                 )
             });
-            started_rx.recv().unwrap();
-            authorization.store(false, Ordering::SeqCst);
-            release_tx.send(()).unwrap();
+            harness.release_next_send();
             assert_eq!(sender.join().unwrap(), None);
         });
 
-        let guard = rpc.0.lock().unwrap();
-        assert!(guard.last_track_id.is_none());
-        assert!(guard.last_activity_update.is_none());
-        assert!(guard.pending.is_none());
+        harness.backdate_rate_limit();
+        let publication_b = PublicationToken(2);
+        *current.lock().unwrap() = publication_b;
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                update_presence(
+                    &harness.rpc,
+                    publication_b,
+                    || *current.lock().unwrap() == publication_b,
+                    &quality,
+                    &state_b,
+                    None,
+                )
+            });
+            harness.started.recv().unwrap();
+            // A newer revision (A again) arrives while Discord IPC is blocked.
+            *current.lock().unwrap() = PublicationToken(3);
+            harness.release.send(()).unwrap();
+            assert_eq!(sender.join().unwrap(), None);
+        });
+
+        assert_eq!(harness.sent_details(), vec!["Test Title", "Track B"]);
+        {
+            let guard = harness.rpc.0.lock().unwrap();
+            assert_eq!(guard.last_track_id.as_deref(), Some("track-2"));
+            assert!(guard.last_is_playing);
+            assert!(guard.last_activity_update.is_some());
+            assert!(guard.pending.is_none());
+        }
+
+        harness.backdate_rate_limit();
+        let publication_a = PublicationToken(3);
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                update_presence(
+                    &harness.rpc,
+                    publication_a,
+                    || *current.lock().unwrap() == publication_a,
+                    &quality,
+                    &state_a,
+                    None,
+                )
+            });
+            harness.release_next_send();
+            assert_eq!(sender.join().unwrap(), None);
+        });
+
+        assert_eq!(
+            harness.sent_details(),
+            vec!["Test Title", "Track B", "Test Title"]
+        );
+        let guard = harness.rpc.0.lock().unwrap();
+        assert_eq!(guard.last_track_id.as_deref(), Some("track-1"));
+        assert!(guard.last_activity_update.is_some());
+    }
+
+    #[test]
+    fn stale_successful_flush_records_received_activity_and_next_revision_reconciles() {
+        let harness = BlockingRpc::new();
+        let quality = AtomicBool::new(false);
+        let state_a = playback_state(true);
+        let mut state_b = playback_state(true);
+        {
+            let track = state_b.current_track.as_mut().unwrap();
+            track.id = "track-2".to_string();
+            track.title = "Track B".to_string();
+        }
+        let publication_b = PublicationToken(2);
+        harness.rpc.0.lock().unwrap().pending =
+            Some(PendingPresence::new(publication_b, &state_b, None));
+        let current = Mutex::new(publication_b);
+
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                flush_pending_presence(
+                    &harness.rpc,
+                    |revision| *current.lock().unwrap() == revision,
+                    &quality,
+                )
+            });
+            harness.started.recv().unwrap();
+            // A newer revision arrives while the flush's IPC send is blocked.
+            *current.lock().unwrap() = PublicationToken(3);
+            harness.release.send(()).unwrap();
+            assert_eq!(sender.join().unwrap(), None);
+        });
+
+        assert_eq!(harness.sent_details(), vec!["Track B"]);
+        {
+            let guard = harness.rpc.0.lock().unwrap();
+            assert_eq!(guard.last_track_id.as_deref(), Some("track-2"));
+            assert!(guard.last_activity_update.is_some());
+            assert!(guard.pending.is_none());
+        }
+
+        harness.backdate_rate_limit();
+        let publication_a = PublicationToken(3);
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| {
+                update_presence(
+                    &harness.rpc,
+                    publication_a,
+                    || *current.lock().unwrap() == publication_a,
+                    &quality,
+                    &state_a,
+                    None,
+                )
+            });
+            harness.release_next_send();
+            assert_eq!(sender.join().unwrap(), None);
+        });
+
+        assert_eq!(harness.sent_details(), vec!["Track B", "Test Title"]);
+        let guard = harness.rpc.0.lock().unwrap();
+        assert_eq!(guard.last_track_id.as_deref(), Some("track-1"));
+        assert!(guard.last_activity_update.is_some());
     }
 
     #[test]
@@ -803,9 +951,9 @@ mod tests {
 
     #[test]
     fn disabled_clear_resets_recorded_presence_and_pending_flush() {
-        let (rpc, _started_rx, _release_tx, cleared) = blocking_rpc();
+        let harness = BlockingRpc::new();
         {
-            let mut guard = rpc.0.lock().unwrap();
+            let mut guard = harness.rpc.0.lock().unwrap();
             guard.last_track_id = Some("track-1".to_string());
             guard.last_is_playing = true;
             guard.pending = Some(PendingPresence::new(
@@ -815,10 +963,10 @@ mod tests {
             ));
         }
 
-        clear_disabled_presence(&rpc, || true);
+        clear_disabled_presence(&harness.rpc, || true);
 
-        let guard = rpc.0.lock().unwrap();
-        assert_eq!(cleared.load(Ordering::SeqCst), 1);
+        let guard = harness.rpc.0.lock().unwrap();
+        assert_eq!(harness.cleared.load(Ordering::SeqCst), 1);
         assert!(guard.last_track_id.is_none());
         assert!(!guard.last_is_playing);
         assert!(guard.pending.is_none());
