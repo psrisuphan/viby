@@ -135,7 +135,7 @@ fn seek_forwards_requested_position_without_updating_snapshot() {
 
     assert_current_snapshot(&player, true);
     assert!(
-        matches!(commands.try_recv(), Ok(AudioCommand::Seek { load_id: 0, position_secs }) if position_secs == target)
+        matches!(commands.try_recv(), Ok(AudioCommand::Seek { load_id, position_secs }) if load_id == LoadId::INITIAL && position_secs == target)
     );
     assert!(matches!(
         commands.try_recv(),
