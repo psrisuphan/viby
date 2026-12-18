@@ -43,18 +43,33 @@ pub(super) fn configure_process() {
     webview_gpu::configure_webview_gpu(gpu_enabled);
 }
 
+pub(super) struct AppStorage {
+    pub(super) db: Database,
+    pub(super) play_history_writer: PlayHistoryWriter,
+    pub(super) preferences: PlaybackPreferencesStore,
+}
+
+pub(super) fn open_storage(app_data_dir: &Path) -> Result<AppStorage, Box<dyn std::error::Error>> {
+    let db = Database::open(app_data_dir.join("viby.db"))?;
+    let play_history_writer = PlayHistoryWriter::new(db.clone())?;
+    let preferences =
+        PlaybackPreferencesStore::open(app_data_dir.join("playback-preferences.json"));
+    Ok(AppStorage {
+        db,
+        play_history_writer,
+        preferences,
+    })
+}
+
 pub(super) fn initialize_playback(
     app: &tauri::App,
     app_data_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize Database
-    let db_path = app_data_dir.join("viby.db");
-    let db = Database::open(&db_path)?;
-    let play_history_writer = PlayHistoryWriter::new(db.clone())?;
-
-    // Initialize Audio Engine
-    let preferences =
-        PlaybackPreferencesStore::open(app_data_dir.join("playback-preferences.json"));
+    let AppStorage {
+        db,
+        play_history_writer,
+        preferences,
+    } = open_storage(app_data_dir)?;
     let initial_preferences = preferences.snapshot();
     let player = AudioPlayer::new(app.handle().clone(), preferences.clone());
     let mut queue = PlaybackQueue::new();
@@ -71,20 +86,24 @@ pub(super) fn initialize_playback(
     Ok(())
 }
 
+pub(super) fn shutdown_persistence<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(history) = app.try_state::<PlayHistoryWriter>() {
+        history.shutdown();
+    }
+    if let Some(preferences) = app.try_state::<PlaybackPreferencesStore>()
+        && let Err(error) = preferences.flush()
+    {
+        eprintln!("[Viby] Failed to flush playback preferences on exit: {error}");
+    }
+}
+
 pub(super) fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     match event {
         tauri::RunEvent::Exit => {
             if let Some(player) = app.try_state::<AudioPlayer>() {
                 player.shutdown();
             }
-            if let Some(history) = app.try_state::<PlayHistoryWriter>() {
-                history.shutdown();
-            }
-            if let Some(preferences) = app.try_state::<PlaybackPreferencesStore>()
-                && let Err(error) = preferences.flush()
-            {
-                eprintln!("[Viby] Failed to flush playback preferences on exit: {error}");
-            }
+            shutdown_persistence(app);
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => show_main_window(app),

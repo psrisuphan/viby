@@ -1,6 +1,8 @@
 mod bootstrap;
 mod external_launch;
 mod launch_args;
+#[cfg(test)]
+mod lifecycle_tests;
 mod media_controls;
 mod native_transport;
 mod presence;

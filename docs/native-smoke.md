@@ -15,6 +15,15 @@ installer format and architecture you intend to publish.
 
 ### Required offline startup, IPC, and shutdown gate
 
+CI runs an automated contract test
+(`app::lifecycle_tests::offline_startup_ipc_shutdown_round_trip`) in the Rust
+job. It opens a fresh profile, invokes the real playlist command handlers
+through Tauri's mock runtime, flushes persistence on the simulated exit path,
+and relaunches against the same profile to verify create and delete
+persistence. It does not launch the native app, WebView, tray, audio device, or
+an OS process, so it cannot verify window rendering, installer behavior,
+process exit timing, or helper cleanup. The manual gate below remains required.
+
 Use a fresh, disposable OS user or VM and the installed artifact identified
 above. Disconnect networking before launch and keep it disconnected through
 the entire check. Do not run a dev server. Use the same profile for both
@@ -39,7 +48,8 @@ launches, and a separate profile for upgrade acceptance.
 
 Record timings, any crash or console logs, and the result per artifact. Exceeding
 a timeout requires investigation and a rerun, not a pass. CI validates bundle
-production; it does not satisfy this gate.
+production and the mock-runtime persistence contract; it does not launch the
+installed app and does not satisfy this gate.
 
 ### Upgrade and library checks
 
