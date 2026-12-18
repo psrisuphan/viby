@@ -33,7 +33,7 @@ export class QueueSnapshotOrder {
     return { requestId: this.latestRequestId };
   }
 
-  noteQueueUpdate(revision: number): QueueOrderAcceptance {
+  private acceptRevision(revision: number): QueueOrderAcceptance {
     const applyQueue =
       this.latestQueueRevision === null || revision >= this.latestQueueRevision;
     if (applyQueue) this.latestQueueRevision = revision;
@@ -42,6 +42,10 @@ export class QueueSnapshotOrder {
       revision >= this.latestCursorRevision;
     if (applyCursor) this.latestCursorRevision = revision;
     return { applyQueue, applyCursor };
+  }
+
+  noteQueueUpdate(revision: number): QueueOrderAcceptance {
+    return this.acceptRevision(revision);
   }
 
   noteCursorUpdate(revision: number): boolean {
@@ -60,14 +64,9 @@ export class QueueSnapshotOrder {
     revision: number,
   ): QueueOrderAcceptance | null {
     if (request.requestId !== this.latestRequestId) return null;
-    const applyQueue =
-      this.latestQueueRevision === null || revision >= this.latestQueueRevision;
-    if (applyQueue) this.latestQueueRevision = revision;
-    const applyCursor =
-      this.latestCursorRevision === null ||
-      revision >= this.latestCursorRevision;
-    if (applyCursor) this.latestCursorRevision = revision;
-    return { applyQueue, applyCursor };
+    const acceptance = this.acceptRevision(revision);
+    if (!acceptance.applyQueue && !acceptance.applyCursor) return null;
+    return acceptance;
   }
 }
 

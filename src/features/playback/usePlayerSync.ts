@@ -15,7 +15,7 @@ import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { PlaybackSyncOrder, QueueSnapshotOrder } from "./playbackSyncOrder";
 import { usePlayerStore } from "./playerStore";
-import { useQueueStore } from "./queueStore";
+import { mergeQueuePayload, useQueueStore } from "./queueStore";
 
 export function usePlayerSync() {
   const setPlaybackSnapshot = usePlayerStore((s) => s.setPlaybackSnapshot);
@@ -92,13 +92,7 @@ export function usePlayerSync() {
           );
           if (accepted) {
             const current = useQueueStore.getState();
-            setQueueState({
-              revision: queue.revision,
-              tracks: accepted.applyQueue ? queue.tracks : current.tracks,
-              current_index: accepted.applyCursor
-                ? queue.current_index
-                : current.currentIndex,
-            });
+            setQueueState(mergeQueuePayload(current, queue, accepted));
           }
         } catch (err) {
           console.error("Failed to restore initial player sync state:", err);
@@ -162,18 +156,8 @@ export function usePlayerSync() {
           const accepted = queueSnapshotOrder.noteQueueUpdate(payload.revision);
           if (!accepted.applyQueue && !accepted.applyCursor) return;
           const started = performance.now();
-          if (accepted.applyQueue && accepted.applyCursor) {
-            setQueueState(payload);
-          } else {
-            const current = useQueueStore.getState();
-            setQueueState({
-              revision: payload.revision,
-              tracks: accepted.applyQueue ? payload.tracks : current.tracks,
-              current_index: accepted.applyCursor
-                ? payload.current_index
-                : current.currentIndex,
-            });
-          }
+          const current = useQueueStore.getState();
+          setQueueState(mergeQueuePayload(current, payload, accepted));
           if (debugPlayback) {
             logPlaybackDebug("debug", "queue-changed", {
               tracks: payload.tracks.length,

@@ -300,7 +300,26 @@ describe("QueueSnapshotOrder", () => {
       applyQueue: true,
       applyCursor: true,
     });
+    expect(order.acceptSnapshot(request, 5)).toBeNull();
+  });
+
+  it("accepts equal revisions and rejects older queue updates", () => {
+    const order = new QueueSnapshotOrder();
+    const request = order.beginRequest();
+
+    expect(order.noteQueueUpdate(5)).toEqual({
+      applyQueue: true,
+      applyCursor: true,
+    });
     expect(order.acceptSnapshot(request, 5)).toEqual({
+      applyQueue: true,
+      applyCursor: true,
+    });
+    expect(order.noteQueueUpdate(5)).toEqual({
+      applyQueue: true,
+      applyCursor: true,
+    });
+    expect(order.noteQueueUpdate(4)).toEqual({
       applyQueue: false,
       applyCursor: false,
     });
