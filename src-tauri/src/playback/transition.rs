@@ -47,17 +47,18 @@ impl Default for PlaybackTransitionTickets {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceOwnership {
+    Owned(PlaybackTransitionTicket),
+    PendingPlay,
+    Revoked,
+}
+
 impl PlaybackTransitionTickets {
     fn state(&self) -> MutexGuard<'_, PlaybackTransitionState> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Compatibility alias for an explicit play transition request.
-    #[allow(dead_code)]
-    pub(crate) fn issue(&self) -> PlaybackTransitionTicket {
-        self.issue_play()
     }
 
     /// Admit an explicit play request. It cancels older work immediately but
@@ -106,15 +107,6 @@ impl PlaybackTransitionTickets {
         ticket.request == self.state().latest_request
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn current(&self) -> PlaybackTransitionTicket {
-        let state = self.state();
-        PlaybackTransitionTicket {
-            request: state.latest_request,
-            transport: state.live_source_transport.unwrap_or(0),
-        }
-    }
-
     /// Bind the source's ownership to an applied load or Stop transition.
     pub(crate) fn commit_source(&self, ticket: PlaybackTransitionTicket) {
         let mut state = self.state();
@@ -145,18 +137,28 @@ impl PlaybackTransitionTickets {
         state.live_source_transport = None;
     }
 
+    pub(crate) fn source_state(&self, owner: PlaybackTransitionTicket) -> SourceOwnership {
+        let state = self.state();
+        if state.live_source_transport != Some(owner.transport) || state.pending_stop.is_some() {
+            return SourceOwnership::Revoked;
+        }
+        if state.pending_play.is_some() {
+            return SourceOwnership::PendingPlay;
+        }
+        SourceOwnership::Owned(PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: owner.transport,
+        })
+    }
+
     pub(crate) fn for_source(
         &self,
         owner: PlaybackTransitionTicket,
     ) -> Option<PlaybackTransitionTicket> {
-        let state = self.state();
-        if state.pending_play.is_some() || state.pending_stop.is_some() {
-            return None;
+        match self.source_state(owner) {
+            SourceOwnership::Owned(ticket) => Some(ticket),
+            SourceOwnership::PendingPlay | SourceOwnership::Revoked => None,
         }
-        (state.live_source_transport == Some(owner.transport)).then_some(PlaybackTransitionTicket {
-            request: state.latest_request,
-            transport: owner.transport,
-        })
     }
 
     pub(crate) fn apply_if_current<T>(
