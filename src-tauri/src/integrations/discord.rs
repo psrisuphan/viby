@@ -293,7 +293,11 @@ fn send_presence(
             return Err(SendFailure::Stale);
         }
         eprintln!("[Discord RPC] Lost connection — reconnecting...");
-        connect_attempt_before = guard.last_connect_attempt;
+        // Preserve the pre-call baseline when this call's initial connect
+        // succeeded; only a failed initial connect keeps its backoff timestamp.
+        if connected_here && guard.client.is_none() {
+            connect_attempt_before = guard.last_connect_attempt;
+        }
         guard.client = None;
         guard.last_connect_attempt = Some(now);
         guard.client = connect();
@@ -1202,6 +1206,150 @@ mod tests {
         assert!(guard.client.is_none());
         assert!(guard.last_connect_attempt.is_none());
         assert!(guard.pending.is_none());
+    }
+
+    #[test]
+    fn revocation_during_reconnect_after_initial_connect_allows_immediate_retry() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let authorized = AtomicBool::new(true);
+        let connect_calls = AtomicUsize::new(0);
+        let failed_sends = Arc::new(AtomicUsize::new(0));
+        let successful_sends = Arc::new(AtomicUsize::new(0));
+        let clears = Arc::new(AtomicUsize::new(0));
+        let state = playback_state(true);
+
+        assert_eq!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(1),
+                || authorized.load(Ordering::SeqCst),
+                &quality,
+                &state,
+                None,
+                &|| {
+                    let call = connect_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        Some(Box::new(FailingTransport {
+                            sends: Arc::clone(&failed_sends),
+                        }))
+                    } else {
+                        if call == 1 {
+                            authorized.store(false, Ordering::SeqCst);
+                        }
+                        Some(Box::new(CountingTransport {
+                            sends: Arc::clone(&successful_sends),
+                            clears: Arc::clone(&clears),
+                        }))
+                    }
+                },
+            ),
+            None
+        );
+
+        assert_eq!(failed_sends.load(Ordering::SeqCst), 1);
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(successful_sends.load(Ordering::SeqCst), 0);
+        {
+            let guard = rpc.0.lock().expect("rpc lock");
+            assert!(guard.client.is_none());
+            assert!(guard.last_connect_attempt.is_none());
+            assert!(guard.pending.is_none());
+        }
+
+        authorized.store(true, Ordering::SeqCst);
+        assert_eq!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(2),
+                || authorized.load(Ordering::SeqCst),
+                &quality,
+                &state,
+                None,
+                &|| {
+                    connect_calls.fetch_add(1, Ordering::SeqCst);
+                    Some(Box::new(CountingTransport {
+                        sends: Arc::clone(&successful_sends),
+                        clears: Arc::clone(&clears),
+                    }))
+                },
+            ),
+            None
+        );
+
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(successful_sends.load(Ordering::SeqCst), 1);
+        let guard = rpc.0.lock().expect("rpc lock");
+        assert!(guard.client.is_some());
+        assert!(guard.last_connect_attempt.is_some());
+    }
+
+    #[test]
+    fn failed_initial_connect_revoked_reconnect_retains_backoff() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let authorized = AtomicBool::new(true);
+        let connect_calls = AtomicUsize::new(0);
+        let successful_sends = Arc::new(AtomicUsize::new(0));
+        let clears = Arc::new(AtomicUsize::new(0));
+        let state = playback_state(true);
+
+        assert_eq!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(1),
+                || authorized.load(Ordering::SeqCst),
+                &quality,
+                &state,
+                None,
+                &|| {
+                    let call = connect_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        None
+                    } else {
+                        if call == 1 {
+                            authorized.store(false, Ordering::SeqCst);
+                        }
+                        Some(Box::new(CountingTransport {
+                            sends: Arc::clone(&successful_sends),
+                            clears: Arc::clone(&clears),
+                        }))
+                    }
+                },
+            ),
+            None
+        );
+
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 2);
+        {
+            let guard = rpc.0.lock().expect("rpc lock");
+            assert!(guard.client.is_none());
+            assert!(guard.last_connect_attempt.is_some());
+            assert!(guard.pending.is_none());
+        }
+
+        authorized.store(true, Ordering::SeqCst);
+        assert!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(2),
+                || authorized.load(Ordering::SeqCst),
+                &quality,
+                &state,
+                None,
+                &|| {
+                    connect_calls.fetch_add(1, Ordering::SeqCst);
+                    Some(Box::new(CountingTransport {
+                        sends: Arc::clone(&successful_sends),
+                        clears: Arc::clone(&clears),
+                    }))
+                },
+            )
+            .is_some()
+        );
+
+        assert_eq!(connect_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(successful_sends.load(Ordering::SeqCst), 0);
     }
 
     #[test]
