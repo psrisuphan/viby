@@ -90,12 +90,14 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
         setTrackOverride(saved);
         setOverrideLoadState("loaded");
         setLoadedTrackId(currentTrackId ?? null);
+        setLoadRevision((revision) => revision + 1);
       }),
     onDeleted: () =>
       guard(() => {
         setTrackOverride(null);
         setOverrideLoadState("loaded");
         setLoadedTrackId(currentTrackId ?? null);
+        setLoadRevision((revision) => revision + 1);
       }),
     onClose: () => guard(() => setIsOpen(false)),
   };

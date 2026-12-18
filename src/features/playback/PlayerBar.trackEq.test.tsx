@@ -172,6 +172,64 @@ describe("PlayerBar track EQ restore after failed load", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it("Delivers restored props when Track EQ is reopened before a Cancel restore resolves", async () => {
+    const saved = savedOverride(true);
+    let resolveRestore!: (value: TrackEqOverride | null) => void;
+    const restorePromise = new Promise<TrackEqOverride | null>((resolve) => {
+      resolveRestore = resolve;
+    });
+    mocks.get
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockReturnValueOnce(restorePromise);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+
+    clickLastCancel();
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    mocks.preview.mockClear();
+
+    // Reopen while the Cancel restore is still in flight. The modal mounts from
+    // the stale failed state, then must remount with the restored override.
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    resolveRestore(saved);
+
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        true,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole("checkbox", {
+            name: "Override global EQ",
+          }) as HTMLInputElement
+        ).checked,
+      ).toBe(true),
+    );
+    expect(screen.getByText("Overriding global EQ")).toBeTruthy();
+    expect(mocks.preview).not.toHaveBeenCalledWith(
+      track.id,
+      false,
+      saved.preamp_db,
+      saved.gains,
+    );
+  });
+
   it("does not refetch or touch runtime when Cancel follows no edit after a failed load", async () => {
     mocks.get.mockRejectedValueOnce(new Error("database unavailable"));
 

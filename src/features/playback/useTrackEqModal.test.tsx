@@ -131,10 +131,12 @@ describe("useTrackEqModal", () => {
     expect(result.current.overrideLoadState).toBe("failed");
 
     const restored = override("track-a", 5);
+    const revision = result.current.loadRevision;
     act(() => result.current.onSaved(restored));
 
     expect(result.current.overrideLoadState).toBe("loaded");
     expect(result.current.trackOverride).toEqual(restored);
+    expect(result.current.loadRevision).toBe(revision + 1);
     act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
     expect(result.current.isReady).toBe(true);
   });
@@ -149,10 +151,12 @@ describe("useTrackEqModal", () => {
     });
     expect(result.current.overrideLoadState).toBe("failed");
 
+    const revision = result.current.loadRevision;
     act(() => result.current.onDeleted());
 
     expect(result.current.overrideLoadState).toBe("loaded");
     expect(result.current.trackOverride).toBeNull();
+    expect(result.current.loadRevision).toBe(revision + 1);
     act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
     expect(result.current.isReady).toBe(true);
   });
