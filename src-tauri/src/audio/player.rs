@@ -1349,6 +1349,31 @@ mod tests {
     }
 
     #[test]
+    fn cleared_or_failed_session_audio_path_matches_global_eq() {
+        use crate::audio::eq::PEQ_BAND_COUNT;
+        use crate::audio::player::playback_state_from_inner;
+
+        let global = Arc::new(EqParams::new());
+        global.set_peq(true, 2.0, [(true, 0, 1000.0, 1.0, 1.0); PEQ_BAND_COUNT]);
+        let track_eq = Arc::new(EqParams::for_track(Arc::clone(&global)));
+        track_eq.set_track_override(Some(TrackEqProfile::new(false, -3.0, [1.0; BAND_COUNT])));
+        let mut state = crate::audio::player::initial_inner_state(&PlaybackPreferences::default());
+        state.current_track = Some(make_track("active", "Active"));
+        state.active_track_eq = Some(Arc::clone(&track_eq));
+
+        let active = playback_state_from_inner(&state, state.active_eq_params(&global));
+        assert!(!active.audio_path.dsp_enabled);
+        assert_eq!(active.audio_path.eq_mode, "graphic");
+
+        let load_id = state.load_id;
+        assert!(clear_playback_if_owned(&mut state, load_id));
+        let cleared = playback_state_from_inner(&state, state.active_eq_params(&global));
+        assert_eq!(cleared.audio_path.status, "idle");
+        assert!(cleared.audio_path.dsp_enabled);
+        assert_eq!(cleared.audio_path.eq_mode, "parametric");
+    }
+
+    #[test]
     fn track_eq_edits_require_the_active_track_and_follow_an_identical_queued_track() {
         let (player, _queue) = AudioPlayer::new_for_test();
         let active_eq = Arc::new(EqParams::new());
