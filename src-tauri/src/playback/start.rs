@@ -119,15 +119,17 @@ fn replace_queue_for_play_tracks(queue: &mut PlaybackQueue, plan: PlayTracksPlan
 fn apply_play_tracks_after_handoff(
     queue: &mut PlaybackQueue,
     plan: PlayTracksPlan,
-    enqueue: impl FnOnce(&Track) -> Result<(), AppError>,
-) -> Result<QueuePayload, AppError> {
+    enqueue: impl FnOnce(&Track) -> Result<bool, AppError>,
+) -> Result<Option<QueuePayload>, AppError> {
     let selected = &plan.tracks[plan.start_index];
-    enqueue(selected)?;
+    if !enqueue(selected)? {
+        return Ok(None);
+    }
     replace_queue_for_play_tracks(queue, plan);
-    Ok(QueuePayload {
+    Ok(Some(QueuePayload {
         tracks: queue.get_play_order_tracks(),
         current_index: queue.get_current_index(),
-    })
+    }))
 }
 
 async fn run_playback_blocking<T>(task: impl FnOnce() -> T + Send + 'static) -> Result<T, AppError>
@@ -167,21 +169,22 @@ pub(crate) async fn play_track_with_ticket(
                     ));
                 }
                 let track_eq_override = track_eq_override_for_play(&db, &track_id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-                    return Ok(());
-                }
-                let queue_payload = {
-                    let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
-                    player
-                        .load_prepared_track(
+                let loaded = PLAYBACK_TRANSITION_TICKETS
+                    .commit_source_with_load(ticket, || {
+                        player.load_prepared_track(
                             &path,
                             track.clone(),
                             prepared_source,
                             track_eq_override,
                             ticket,
                         )
-                        .map_err(AppError::Other)?;
-                    PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
+                    })
+                    .map_err(AppError::Other)?;
+                if loaded.is_none() {
+                    return Ok(());
+                }
+                let queue_payload = {
+                    let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
                     q.play_now(track.clone());
                     queue_changed_payload(&q)
                 };
@@ -233,9 +236,6 @@ pub(crate) async fn play_tracks_with_ticket(
                     ));
                 }
                 let track_eq_override = track_eq_override_for_play(&db, &selected.id);
-                if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-                    return Ok(());
-                }
                 let track = plan.tracks[plan.start_index].clone();
                 let track_id = track.id.clone();
                 let path = track.file_path.clone();
@@ -244,19 +244,23 @@ pub(crate) async fn play_tracks_with_ticket(
                     .lock()
                     .map_err(|error| AppError::Other(error.to_string()))?;
                 let payload = apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
-                    player
-                        .load_prepared_track(
-                            &path,
-                            selected.clone(),
-                            prepared_source,
-                            track_eq_override,
-                            ticket,
-                        )
+                    let loaded = PLAYBACK_TRANSITION_TICKETS
+                        .commit_source_with_load(ticket, || {
+                            player.load_prepared_track(
+                                &path,
+                                selected.clone(),
+                                prepared_source,
+                                track_eq_override,
+                                ticket,
+                            )
+                        })
                         .map_err(AppError::Other)?;
-                    PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
-                    Ok(())
+                    Ok(loaded.is_some())
                 })?;
                 drop(queue);
+                let Some(payload) = payload else {
+                    return Ok(());
+                };
 
                 record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_tracks");
                 emit_queue_payload_changed(&app, &payload);
@@ -344,21 +348,25 @@ fn open_audio_files_inner(
     };
     let _ = run_latest_transition(ticket, || {
         let queue = app.state::<QueueState>();
-        let queue_payload = {
-            let mut queue = queue
-                .0
-                .lock()
-                .map_err(|error| AppError::Other(error.to_string()))?;
-            player
-                .load_prepared_track(
+        let loaded = PLAYBACK_TRANSITION_TICKETS
+            .commit_source_with_load(ticket, || {
+                player.load_prepared_track(
                     &path,
                     first.clone(),
                     prepared_source,
                     track_eq_override,
                     ticket,
                 )
-                .map_err(AppError::Other)?;
-            PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
+            })
+            .map_err(AppError::Other)?;
+        if loaded.is_none() {
+            return Ok(());
+        }
+        let queue_payload = {
+            let mut queue = queue
+                .0
+                .lock()
+                .map_err(|error| AppError::Other(error.to_string()))?;
             queue.clear();
             queue.add_many(tracks.into_iter().map(|(track, _)| track).collect());
             queue_changed_payload(&queue)
@@ -1070,7 +1078,8 @@ mod play_tracks_tests {
                     apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
                         playback_player
                             .load_track(&selected.file_path, selected.clone())
-                            .map_err(AppError::Other)
+                            .map_err(AppError::Other)?;
+                        Ok(true)
                     })?;
                     drop(queue);
                     playback_history
