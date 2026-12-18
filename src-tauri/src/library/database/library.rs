@@ -5,6 +5,27 @@ use super::{Database, TrackFingerprint};
 use crate::audio::eq::TrackEqProfile;
 use crate::models::{Album, Artist, Track, TrackEqOverride};
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_TRACK_EQ_WRITE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_after_track_eq_write_hook_for_test(hook: Box<dyn FnOnce()>) {
+    AFTER_TRACK_EQ_WRITE_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+fn run_after_track_eq_write_hook() {
+    if let Some(hook) = AFTER_TRACK_EQ_WRITE_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn run_after_track_eq_write_hook() {}
+
 pub(super) const TRACK_ID_QUERY_CHUNK_SIZE: usize = 500;
 
 const TRACK_COLUMNS: &str = "id,title,artist,album,album_artist,genre,year,track_number,
@@ -167,7 +188,7 @@ impl Database {
     }
 
     pub(super) fn reload_track_eq_overrides(&self) -> SqlResult<()> {
-        let conn = self.reader();
+        let conn = self.writer();
         let mut stmt = conn.prepare(
             "SELECT track_id, enabled, preamp_db, gains_json, updated_at
              FROM track_eq_overrides",
@@ -209,7 +230,11 @@ impl Database {
     pub fn save_track_eq_override(&self, override_: &TrackEqOverride) -> SqlResult<()> {
         let gains_json =
             serde_json::to_string(&override_.gains).unwrap_or_else(|_| "[]".to_string());
-        self.writer().execute(
+        // Keep the in-memory mirror serialized with SQLite writes: both the
+        // row write and the mirror update happen while holding one writer
+        // lock, so concurrent save/delete callers cannot reorder them.
+        let conn = self.writer();
+        conn.execute(
             "INSERT INTO track_eq_overrides
              (track_id, enabled, preamp_db, gains_json, updated_at)
              VALUES (?1,?2,?3,?4,?5)
@@ -226,6 +251,7 @@ impl Database {
                 override_.updated_at,
             ],
         )?;
+        run_after_track_eq_write_hook();
         self.track_eq_profiles
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -241,10 +267,12 @@ impl Database {
     }
 
     pub fn delete_track_eq_override(&self, track_id: &str) -> SqlResult<()> {
-        self.writer().execute(
+        let conn = self.writer();
+        conn.execute(
             "DELETE FROM track_eq_overrides WHERE track_id=?1",
             params![track_id],
         )?;
+        run_after_track_eq_write_hook();
         self.track_eq_profiles
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -376,8 +404,12 @@ impl Database {
     }
 
     pub fn delete_track(&self, id: &str) -> SqlResult<()> {
-        self.writer()
-            .execute("DELETE FROM tracks WHERE id=?1", params![id])?;
+        let conn = self.writer();
+        conn.execute("DELETE FROM tracks WHERE id=?1", params![id])?;
+        self.track_eq_profiles
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
         Ok(())
     }
 
@@ -476,6 +508,13 @@ impl Database {
             tx.execute("DELETE FROM tracks WHERE id=?1", params![id])?;
         }
         tx.commit()?;
+        let mut profiles = self
+            .track_eq_profiles
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in &stale_ids {
+            profiles.remove(id);
+        }
         Ok(stale_ids.len())
     }
 
@@ -603,12 +642,20 @@ impl Database {
             .collect::<Vec<_>>();
         {
             let mut stmt = tx.prepare("DELETE FROM tracks WHERE id=?1")?;
-            for id in tracks_to_remove {
+            for id in &tracks_to_remove {
                 stmt.execute(params![id])?;
             }
         }
         tx.execute("DELETE FROM library_folders WHERE path=?1", params![path])?;
-        tx.commit()
+        tx.commit()?;
+        let mut profiles = self
+            .track_eq_profiles
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in &tracks_to_remove {
+            profiles.remove(id);
+        }
+        Ok(())
     }
 
     pub fn get_library_folders(&self) -> SqlResult<Vec<String>> {
