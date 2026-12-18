@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "e50807b935b9d36d6de4f73484a4ca9d4ba741c9",
+  "baselineCommit": "d91e1fd3d265135f200a9f73fd5a8853573b2277",
   "clippyVersion": "0.1.100 (20ddd01716 2026-11-25)",
   "diagnosticsByLint": {
     "clippy::explicit_counter_loop": 1,
