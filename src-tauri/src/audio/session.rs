@@ -3,13 +3,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::source::SeekError;
-use rodio::{Sink, Source};
+use rodio::{Sample, Sink, Source};
 
 use crate::audio::eq::{EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
 use crate::models::Track;
-use crate::playback::queue::PreloadToken;
+use crate::playback::queue::{PreloadGateState, PreloadToken};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DecodedTrackSpec {
@@ -62,17 +62,18 @@ where
     type Item = S::Item;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if !self.token.is_allowed() {
-            return None;
+        match self.token.gate_state() {
+            PreloadGateState::Audible => self.inner.next(),
+            PreloadGateState::Held => Some(<S::Item as Sample>::zero_value()),
+            PreloadGateState::Stale => None,
         }
-        self.inner.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.token.is_allowed() {
-            self.inner.size_hint()
-        } else {
-            (0, Some(0))
+        match self.token.gate_state() {
+            PreloadGateState::Audible => self.inner.size_hint(),
+            PreloadGateState::Held => (1, None),
+            PreloadGateState::Stale => (0, Some(0)),
         }
     }
 }
@@ -83,10 +84,10 @@ where
     S::Item: rodio::Sample,
 {
     fn current_frame_len(&self) -> Option<usize> {
-        if self.token.is_allowed() {
-            self.inner.current_frame_len()
-        } else {
-            Some(0)
+        match self.token.gate_state() {
+            PreloadGateState::Audible => self.inner.current_frame_len(),
+            PreloadGateState::Held => Some(1),
+            PreloadGateState::Stale => Some(0),
         }
     }
 
@@ -103,7 +104,11 @@ where
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-        self.inner.try_seek(pos)
+        if self.token.gate_state() == PreloadGateState::Audible {
+            self.inner.try_seek(pos)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -351,6 +356,54 @@ mod preload_gate_tests {
         );
         assert_eq!(source.next(), Some(0.25));
         assert_eq!(source.next(), Some(0.25));
+    }
+
+    #[test]
+    fn stale_preload_replacement_stays_silent_until_promotion_commits() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let (mut token, _) = queue.preload_candidate().unwrap();
+        token.hold_until_promotion();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.5, 0.5].into_iter(),
+            },
+            token.clone(),
+        );
+
+        assert_eq!(token.gate_state(), PreloadGateState::Held);
+        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(source.next(), Some(0.0));
+
+        assert_eq!(
+            queue
+                .commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+        assert_eq!(source.next(), Some(0.5));
+        assert_eq!(source.next(), Some(0.5));
+    }
+
+    #[test]
+    fn invalidated_held_replacement_terminates_without_sound_before_promotion() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![
+            test_track("A", 10.0),
+            test_track("B", 20.0),
+            test_track("C", 30.0),
+        ]);
+        let (mut token, _) = queue.preload_candidate().unwrap();
+        token.hold_until_promotion();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.5, 0.5].into_iter(),
+            },
+            token,
+        );
+
+        queue.remove(1);
+        assert_eq!(source.next(), None);
     }
 
     #[test]

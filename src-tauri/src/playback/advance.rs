@@ -74,12 +74,6 @@ pub(crate) enum NextTransition {
 }
 
 impl NextTransition {
-    fn ticket(self) -> PlaybackTransitionTicket {
-        match self {
-            Self::Explicit(ticket) | Self::Source(ticket) => ticket,
-        }
-    }
-
     fn is_current(self, tickets: &PlaybackTransitionTickets) -> bool {
         match self {
             Self::Explicit(ticket) => tickets.is_current(ticket),
@@ -95,8 +89,11 @@ fn classify_unavailable(
     match transition {
         NextTransition::Explicit(_) => AdvanceOutcome::Handled,
         NextTransition::Source(owner) => match tickets.source_state(owner) {
-            crate::playback::transition::SourceOwnership::Owned(_) => AdvanceOutcome::Handled,
-            crate::playback::transition::SourceOwnership::PendingPlay => AdvanceOutcome::Deferred,
+            // A pending play that failed or was cancelled restores ownership
+            // of the still-active source. EOF must retry rather than treat
+            // that as a terminal stop and release the output session.
+            crate::playback::transition::SourceOwnership::Owned(_)
+            | crate::playback::transition::SourceOwnership::PendingPlay => AdvanceOutcome::Deferred,
             crate::playback::transition::SourceOwnership::Revoked => AdvanceOutcome::Revoked,
         },
     }
@@ -117,7 +114,14 @@ pub(crate) fn advance_with_tickets<T>(
     if !current() {
         return Ok((classify_unavailable(tickets, transition), None));
     }
-    match attempt(&current, transition.ticket())? {
+    let ticket = match transition {
+        NextTransition::Explicit(ticket) => ticket,
+        NextTransition::Source(owner) => match tickets.for_source(owner) {
+            Some(ticket) => ticket,
+            None => return Ok((classify_unavailable(tickets, transition), None)),
+        },
+    };
+    match attempt(&current, ticket)? {
         AdvanceAttempt::Completed(value) => Ok((AdvanceOutcome::Advanced, Some(value))),
         AdvanceAttempt::Terminal => Ok((AdvanceOutcome::Handled, None)),
         AdvanceAttempt::Superseded => Ok((classify_unavailable(tickets, transition), None)),
@@ -129,18 +133,15 @@ fn commit_selected_track(
     db: &Database,
     ticket: PlaybackTransitionTicket,
     track: &Track,
-    is_current: impl Fn() -> bool,
 ) -> Result<bool, AppError> {
     let path = track.file_path.clone();
     let track_eq_override = track_eq_override_for_play(db, &track.id);
-    if !is_current() {
-        return Ok(false);
-    }
-    player
-        .load_track_with_eq_override(&path, track.clone(), track_eq_override, ticket)
+    let loaded = PLAYBACK_TRANSITION_TICKETS
+        .commit_source_with_load(ticket, || {
+            player.load_track_with_eq_override(&path, track.clone(), track_eq_override, ticket)
+        })
         .map_err(AppError::Other)?;
-    PLAYBACK_TRANSITION_TICKETS.commit_source(ticket);
-    Ok(true)
+    Ok(loaded.is_some())
 }
 
 /// Skip to the next track in the queue.
@@ -195,7 +196,7 @@ fn advance_to_next_impl(
                 let mut transaction = QueueTransaction::begin(&mut q);
                 let next = transaction.queue_mut().next(user_initiated).cloned();
                 if let Some(track) = &next {
-                    if !commit_selected_track(player, db, ticket, track, current)? {
+                    if !commit_selected_track(player, db, ticket, track)? {
                         return Ok(AdvanceAttempt::Superseded);
                     }
                 } else if !current() {
@@ -272,9 +273,7 @@ pub(crate) fn previous_track(
             let before = transaction.queue().get_current_index();
             let previous = transaction.queue_mut().previous(is_user).cloned();
             if let Some(track) = &previous {
-                if !commit_selected_track(player, db, ticket, track, || {
-                    PLAYBACK_TRANSITION_TICKETS.is_current(ticket)
-                })? {
+                if !commit_selected_track(player, db, ticket, track)? {
                     return Ok(());
                 }
             } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
@@ -354,9 +353,7 @@ pub(crate) fn skip_tracks(
             }
 
             if let Some(track) = &selected {
-                if !commit_selected_track(player, db, ticket, track, || {
-                    PLAYBACK_TRANSITION_TICKETS.is_current(ticket)
-                })? {
+                if !commit_selected_track(player, db, ticket, track)? {
                     return Ok(());
                 }
             } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
@@ -413,9 +410,7 @@ pub(crate) fn play_queue_index(
             let mut transaction = QueueTransaction::begin(&mut q);
             let selected = transaction.queue_mut().jump_to(index).cloned();
             if let Some(track) = &selected {
-                if !commit_selected_track(player, db, ticket, track, || {
-                    PLAYBACK_TRANSITION_TICKETS.is_current(ticket)
-                })? {
+                if !commit_selected_track(player, db, ticket, track)? {
                     return Ok(());
                 }
             } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
@@ -520,6 +515,67 @@ mod concurrency_tests {
             eof.join().unwrap();
             play.join().unwrap();
             assert_eq!(second_rx.recv().unwrap(), AdvanceOutcome::Advanced);
+        }
+    }
+
+    #[test]
+    fn pending_play_resolution_between_eof_check_and_classify_still_defers() {
+        use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
+
+        for cancel_with_queue_edit in [false, true] {
+            let tickets = Arc::new(PlaybackTransitionTickets::default());
+            let source = tickets.issue_play();
+            tickets.commit_source(source);
+            let barrier = Arc::new(Barrier::new(2));
+            let (attempt_started_tx, attempt_started_rx) = mpsc::channel();
+            let (pending_issued_tx, pending_issued_rx) = mpsc::channel();
+            let (observed_tx, observed_rx) = mpsc::channel();
+            let (resolved_tx, resolved_rx) = mpsc::channel();
+            let (outcome_tx, outcome_rx) = mpsc::channel();
+
+            let eof_tickets = Arc::clone(&tickets);
+            let eof_barrier = Arc::clone(&barrier);
+            let eof = thread::spawn(move || {
+                eof_barrier.wait();
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &eof_tickets,
+                    NextTransition::Source(source),
+                    |current, _| {
+                        attempt_started_tx.send(()).unwrap();
+                        pending_issued_rx.recv().unwrap();
+                        assert!(!current(), "EOF must observe the pending play");
+                        observed_tx.send(()).unwrap();
+                        resolved_rx.recv().unwrap();
+                        Ok(AdvanceAttempt::Superseded)
+                    },
+                )
+                .unwrap();
+                outcome_tx.send(outcome).unwrap();
+            });
+
+            let play_tickets = Arc::clone(&tickets);
+            let play_barrier = Arc::clone(&barrier);
+            let play = thread::spawn(move || {
+                play_barrier.wait();
+                attempt_started_rx.recv().unwrap();
+                let pending = play_tickets.issue_play();
+                pending_issued_tx.send(()).unwrap();
+                observed_rx.recv().unwrap();
+                if cancel_with_queue_edit {
+                    play_tickets.issue_queue_edit();
+                } else {
+                    play_tickets.abandon_play(pending);
+                }
+                resolved_tx.send(()).unwrap();
+            });
+
+            eof.join().unwrap();
+            play.join().unwrap();
+            assert_eq!(
+                outcome_rx.recv().unwrap(),
+                AdvanceOutcome::Deferred,
+                "an owned source restored after a cancelled play must retry EOF"
+            );
         }
     }
 
