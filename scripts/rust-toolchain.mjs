@@ -95,10 +95,7 @@ export function parseRustToolchain(source, file = "rust-toolchain.toml") {
 
   let components;
   if (values.has("components")) {
-    components = parseStringArray(
-      values.get("components").value,
-      "components",
-    );
+    components = parseStringArray(values.get("components").value, "components");
     if (new Set(components).size !== components.length) {
       throw new Error(`${file}: duplicate component`);
     }
@@ -121,7 +118,9 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  const file = fileURLToPath(new URL("../rust-toolchain.toml", import.meta.url));
+  const file = fileURLToPath(
+    new URL("../rust-toolchain.toml", import.meta.url),
+  );
   const toolchain = parseRustToolchain(readFileSync(file, "utf8"));
   console.log(toolchain.channel);
 }

@@ -132,7 +132,14 @@ assert.doesNotMatch(labelJob, /actions\/checkout@/);
 
 const security = readFileSync(".github/workflows/security.yml", "utf8");
 assert.equal(
-  field(nestedBlock(security, [["on", 0], ["push", 2]]), "tags", 4),
+  field(
+    nestedBlock(security, [
+      ["on", 0],
+      ["push", 2],
+    ]),
+    "tags",
+    4,
+  ),
   '["v*"]',
   "release tags must trigger the Security workflow",
 );
@@ -158,12 +165,12 @@ assert.equal(
 );
 assert.equal(
   field(auditDecision, "REF_TYPE", 10),
-  "${{ github.ref_type }}",
+  `\${{ github.ref_type }}`,
   "rustsec decision must inspect the ref type",
 );
 assert.equal(
   field(auditDecision, "EVENT_NAME", 10),
-  "${{ github.event_name }}",
+  `\${{ github.event_name }}`,
   "rustsec decision must inspect the event name",
 );
 assert.match(
