@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getTrackEqOverride } from "../../infrastructure/ipc/tauri";
 import type { TrackEqOverride } from "../../shared/types";
 import { usePlayerStore } from "./playerStore";
+
+export type TrackEqOverrideLoadState = "idle" | "loading" | "loaded" | "failed";
 
 /** A queued async update must not leak into a different current track. */
 export function isCurrentTrack(trackId: string): boolean {
@@ -14,35 +16,47 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
   const [trackOverride, setTrackOverride] = useState<TrackEqOverride | null>(
     null,
   );
+  const [overrideLoadState, setOverrideLoadState] =
+    useState<TrackEqOverrideLoadState>("idle");
+  const [loadRevision, setLoadRevision] = useState(0);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+  const requestRef = useRef(0);
+
+  const loadOverride = useCallback((trackId: string) => {
+    const request = ++requestRef.current;
+    setOverrideLoadState("loading");
+    getTrackEqOverride(trackId)
+      .then((override) => {
+        if (request !== requestRef.current) return;
+        setTrackOverride(override);
+        setOverrideLoadState("loaded");
+        setLoadedTrackId(trackId);
+        setLoadRevision((revision) => revision + 1);
+      })
+      .catch((err) => {
+        if (request !== requestRef.current) return;
+        console.error("Failed to load track EQ override:", err);
+        // Keep the failure distinct from a confirmed "no override" result so
+        // the modal cannot clear a saved runtime override by accident.
+        setTrackOverride(null);
+        setOverrideLoadState("failed");
+        setLoadedTrackId(trackId);
+      });
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
     setIsOpen(false);
     setLoadedTrackId(null);
     setTrackOverride(null);
+    setOverrideLoadState("idle");
     setAnchorRect(null);
     if (!currentTrackId) return;
 
-    getTrackEqOverride(currentTrackId)
-      .then((override) => {
-        if (cancelled) return;
-        setTrackOverride(override);
-        setLoadedTrackId(currentTrackId);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error("Failed to load track EQ override:", err);
-        // Let the modal open with a global-EQ fallback instead of remaining
-        // permanently blocked on a failed fetch for this track.
-        setTrackOverride(null);
-        setLoadedTrackId(currentTrackId);
-      });
-
+    loadOverride(currentTrackId);
     return () => {
-      cancelled = true;
+      requestRef.current += 1;
     };
-  }, [currentTrackId]);
+  }, [currentTrackId, loadOverride]);
 
   const open = (rect: DOMRect) => {
     if (!currentTrackId) return;
@@ -54,9 +68,15 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
     if (currentTrackId && isCurrentTrack(currentTrackId)) update();
   };
 
+  const retry = useCallback(() => {
+    if (currentTrackId) loadOverride(currentTrackId);
+  }, [currentTrackId, loadOverride]);
+
   return {
     isOpen,
     trackOverride,
+    overrideLoadState,
+    loadRevision,
     anchorRect,
     isReady:
       isOpen &&
@@ -64,8 +84,17 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
       loadedTrackId === currentTrackId &&
       anchorRect !== null,
     open,
-    onSaved: (saved: TrackEqOverride) => guard(() => setTrackOverride(saved)),
-    onDeleted: () => guard(() => setTrackOverride(null)),
+    retry,
+    onSaved: (saved: TrackEqOverride) =>
+      guard(() => {
+        setTrackOverride(saved);
+        setOverrideLoadState("loaded");
+      }),
+    onDeleted: () =>
+      guard(() => {
+        setTrackOverride(null);
+        setOverrideLoadState("loaded");
+      }),
     onClose: () => guard(() => setIsOpen(false)),
   };
 }

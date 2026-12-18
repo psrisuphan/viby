@@ -58,15 +58,24 @@ function savedOverride(enabled: boolean): TrackEqOverride {
   };
 }
 
-function renderModal(trackOverride: TrackEqOverride | null) {
+function renderModal(
+  trackOverride: TrackEqOverride | null,
+  options: {
+    overrideLoadState?: "idle" | "loading" | "loaded" | "failed";
+    onRetry?: () => void;
+    onClose?: () => void;
+  } = {},
+) {
   return render(
     <TrackGraphicEqModal
       track={track}
       trackOverride={trackOverride}
+      overrideLoadState={options.overrideLoadState}
       anchorRect={anchorRect}
+      onRetry={options.onRetry}
       onSaved={vi.fn()}
       onDeleted={vi.fn()}
-      onClose={vi.fn()}
+      onClose={options.onClose ?? vi.fn()}
     />,
   );
 }
@@ -174,6 +183,63 @@ describe("TrackGraphicEqModal preview semantics", () => {
     expect(onDeleted).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it("does not preview or clear live EQ when the override fetch failed", async () => {
+    const onRetry = vi.fn();
+    const onClose = vi.fn();
+    renderModal(null, {
+      overrideLoadState: "failed",
+      onRetry,
+      onClose,
+    });
+
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await waitFor(() => expect(onRetry).not.toHaveBeenCalled());
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+
+    const cancelButtons = screen.getAllByRole("button", { name: "Cancel" });
+    const cancelButton = cancelButtons[cancelButtons.length - 1];
+    if (!cancelButton) throw new Error("expected Cancel button");
+    fireEvent.click(cancelButton);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes without clearing runtime or database on Done after a failed fetch", async () => {
+    const onClose = vi.fn();
+    renderModal(null, { overrideLoadState: "failed", onClose });
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.preview).not.toHaveBeenCalled();
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it("previews an explicit user edit after a failed fetch instead of clearing", async () => {
+    renderModal(null, { overrideLoadState: "failed" });
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        true,
+        expect.any(Number),
+        expect.any(Array),
+      ),
+    );
+    expect(mocks.clear).not.toHaveBeenCalled();
   });
 
   it("closes the modal and opens global EQ settings without restoring preview work", async () => {

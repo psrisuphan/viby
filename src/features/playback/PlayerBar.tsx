@@ -510,10 +510,12 @@ export default function PlayerBar({
       </div>
       {trackEqModal.isReady && currentTrack && trackEqModal.anchorRect && (
         <TrackGraphicEqModal
-          key={currentTrack.id}
+          key={`${currentTrack.id}:${trackEqModal.loadRevision}`}
           track={currentTrack}
           trackOverride={trackEqModal.trackOverride}
+          overrideLoadState={trackEqModal.overrideLoadState}
           anchorRect={trackEqModal.anchorRect}
+          onRetry={trackEqModal.retry}
           onSaved={trackEqModal.onSaved}
           onDeleted={trackEqModal.onDeleted}
           onClose={trackEqModal.onClose}

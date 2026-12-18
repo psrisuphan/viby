@@ -81,7 +81,7 @@ describe("useTrackEqModal", () => {
     expect(result.current.isOpen).toBe(true);
   });
 
-  it("opens with a global-EQ fallback after the override fetch fails", async () => {
+  it("keeps a failed fetch distinct from a confirmed missing override", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     getOverride.mockRejectedValueOnce(new Error("database unavailable"));
     const { result } = renderHook(() => useTrackEqModal("track-a"));
@@ -90,9 +90,33 @@ describe("useTrackEqModal", () => {
       await Promise.resolve();
     });
 
+    expect(result.current.overrideLoadState).toBe("failed");
     act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
     expect(result.current.isOpen).toBe(true);
     expect(result.current.isReady).toBe(true);
     expect(result.current.trackOverride).toBeNull();
+  });
+
+  it("retries a failed override fetch and applies the loaded profile", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    getOverride
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockResolvedValueOnce(override("track-a", 4));
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.overrideLoadState).toBe("failed");
+
+    act(() => result.current.retry());
+    expect(result.current.overrideLoadState).toBe("loading");
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.overrideLoadState).toBe("loaded");
+    expect(result.current.trackOverride?.preamp_db).toBe(4);
+    expect(getOverride).toHaveBeenCalledTimes(2);
   });
 });

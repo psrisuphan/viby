@@ -12,6 +12,7 @@ import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Track, TrackEqOverride } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import type { TrackEqOverrideLoadState } from "../playback/useTrackEqModal";
 import { EQ_BAND_COUNT, useSettingsStore } from "../settings/settingsStore";
 import EqGainSlider from "./EqGainSlider";
 import { enqueueTrackEqOperation } from "./trackEqOperations";
@@ -81,7 +82,9 @@ function GainInput({
 interface Props {
   track: Track;
   trackOverride: TrackEqOverride | null;
+  overrideLoadState?: TrackEqOverrideLoadState;
   anchorRect: DOMRect;
+  onRetry?: () => void;
   onSaved: (override: TrackEqOverride) => void;
   onDeleted: () => void;
   onClose: () => void;
@@ -90,7 +93,9 @@ interface Props {
 export default function TrackGraphicEqModal({
   track,
   trackOverride,
+  overrideLoadState = "loaded",
   anchorRect,
+  onRetry,
   onSaved,
   onDeleted,
   onClose,
@@ -119,17 +124,28 @@ export default function TrackGraphicEqModal({
   const [preamp, setPreamp] = useState(startingProfile.preamp);
   const [gains, setGains] = useState(startingProfile.gains);
   const [overrideToggled, setOverrideToggled] = useState(false);
-  const eqStatus = trackOverride
-    ? enabled
-      ? "Overriding global EQ"
-      : "Track EQ disabled"
-    : enabled
-      ? "Overriding global EQ"
-      : globalEnabled
-        ? "Using global EQ"
-        : "Global EQ disabled";
+  const [hasExplicitEdit, setHasExplicitEdit] = useState(false);
+  const persistedStateLoaded = overrideLoadState === "loaded";
+  const eqStatus =
+    overrideLoadState === "failed"
+      ? "Couldn't load track EQ"
+      : overrideLoadState === "loading"
+        ? "Loading track EQ…"
+        : trackOverride
+          ? enabled
+            ? "Overriding global EQ"
+            : "Track EQ disabled"
+          : enabled
+            ? "Overriding global EQ"
+            : globalEnabled
+              ? "Using global EQ"
+              : "Global EQ disabled";
 
   useEffect(() => {
+    // Without the persisted state, mount/Cancel/Done must not guess "no
+    // override" and clear a saved runtime or database override. Wait for an
+    // explicit user edit (or a successful retry) before previewing.
+    if (!persistedStateLoaded && !hasExplicitEdit) return;
     if (!enabled) {
       // A saved disabled override must stay an explicit track override while
       // the modal is open. Only an explicit toggle-off returns to global EQ.
@@ -153,21 +169,34 @@ export default function TrackGraphicEqModal({
     enqueueTrackEqOperation(() =>
       previewTrackEqOverride(track.id, enabled, preamp, gains),
     ).catch((err) => console.error("Failed to preview track EQ:", err));
-  }, [track.id, enabled, preamp, gains, overrideToggled, trackOverride]);
+  }, [
+    track.id,
+    enabled,
+    preamp,
+    gains,
+    overrideToggled,
+    trackOverride,
+    persistedStateLoaded,
+    hasExplicitEdit,
+  ]);
 
   const restoreAndClose = () => {
-    const restore = trackOverride
-      ? () =>
-          previewTrackEqOverride(
-            track.id,
-            trackOverride.enabled,
-            trackOverride.preamp_db,
-            trackOverride.gains,
-          )
-      : () => clearTrackEqOverride(track.id);
-    void runActionWithFeedback(() => enqueueTrackEqOperation(restore), {
-      failureMessage: "Couldn't restore the previous EQ settings.",
-    });
+    // If loading the persisted override failed, restoring "no override" would
+    // clear a saved runtime override we never loaded. Just close instead.
+    if (persistedStateLoaded) {
+      const restore = trackOverride
+        ? () =>
+            previewTrackEqOverride(
+              track.id,
+              trackOverride.enabled,
+              trackOverride.preamp_db,
+              trackOverride.gains,
+            )
+        : () => clearTrackEqOverride(track.id);
+      void runActionWithFeedback(() => enqueueTrackEqOperation(restore), {
+        failureMessage: "Couldn't restore the previous EQ settings.",
+      });
+    }
     onClose();
   };
 
@@ -176,7 +205,13 @@ export default function TrackGraphicEqModal({
       () =>
         enqueueTrackEqOperation(async () => {
           if (!enabled) {
-            if (trackOverride && overrideToggled) {
+            // Only an explicit toggle-off deletes a persisted override. When
+            // the load failed and the user never edited, keep both runtime and
+            // database untouched.
+            if (
+              overrideToggled &&
+              (trackOverride !== null || !persistedStateLoaded)
+            ) {
               await deleteTrackEqOverride(track.id);
               onDeleted();
             }
@@ -201,12 +236,19 @@ export default function TrackGraphicEqModal({
     openSettings("equalizer");
   };
 
+  const updatePreamp = (value: number) => {
+    setHasExplicitEdit(true);
+    setPreamp(value);
+  };
+
   const resetFlat = () => {
+    setHasExplicitEdit(true);
     setPreamp(0);
     setGains(Array(EQ_BAND_COUNT).fill(0));
   };
 
   const setBand = (index: number, value: number) => {
+    setHasExplicitEdit(true);
     setGains((current) => {
       const next = current.slice(0, EQ_BAND_COUNT);
       next[index] = clampGain(value);
@@ -263,6 +305,15 @@ export default function TrackGraphicEqModal({
             >
               {eqStatus}
             </span>
+            {overrideLoadState === "failed" && onRetry && (
+              <button
+                type="button"
+                className="track-eq-retry"
+                onClick={onRetry}
+              >
+                Retry
+              </button>
+            )}
           </div>
         </div>
         <button
@@ -288,6 +339,7 @@ export default function TrackGraphicEqModal({
               checked={enabled}
               onChange={(event) => {
                 setOverrideToggled(true);
+                setHasExplicitEdit(true);
                 setEnabled(event.target.checked);
               }}
             />
@@ -324,14 +376,14 @@ export default function TrackGraphicEqModal({
                   value={preamp}
                   disabled={!enabled}
                   accent
-                  onCommit={setPreamp}
+                  onCommit={updatePreamp}
                 />
                 <EqGainSlider
                   value={preamp}
                   disabled={!enabled}
                   label="Track EQ preamp gain"
                   accent
-                  onChange={setPreamp}
+                  onChange={updatePreamp}
                 />
                 <div className="eq-band-label eq-band-label--accent">Pre</div>
               </div>
