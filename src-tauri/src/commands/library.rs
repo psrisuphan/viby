@@ -489,6 +489,19 @@ type AliasRemapHook = Arc<
         + Sync,
 >;
 
+fn idempotent_rollback(action: impl FnOnce() + Send + 'static) -> Arc<dyn Fn() + Send + Sync> {
+    let action = Mutex::new(Some(action));
+    Arc::new(move || {
+        if let Some(action) = action
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            action();
+        }
+    })
+}
+
 #[derive(Clone, Debug, Default)]
 struct ScanSummary {
     total_files: usize,
@@ -868,7 +881,7 @@ async fn run_guarded_library_scan(
         let commit_replacements = replacements.clone();
         let rollback_history_app = history_app.clone();
         let rollback_alias_keys = alias_keys.clone();
-        let rollback_action: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let rollback_action = idempotent_rollback(move || {
             if history_installed
                 && let Some(writer) = rollback_history_app.try_state::<PlayHistoryWriter>()
                 && let Err(error) = writer.remove_track_aliases(&rollback_alias_keys)
@@ -970,7 +983,11 @@ async fn scan_library_inner_guarded<F>(
 where
     F: FnMut(&ScanSummary, ScanStatus) + Send,
 {
-    let folders = db.get_library_folders().map_err(AppError::from)?;
+    let reader = db.clone();
+    let folders = run_guarded_worker(guard.as_ref(), "Scan preparation", move || {
+        reader.get_library_folders().map_err(AppError::from)
+    })
+    .await??;
     scan_library_inner_with_folders_guarded(db, summary, folders, guard, alias_hook, emit_progress)
         .await
 }
@@ -3814,6 +3831,68 @@ mod tests {
                 .preamp_db,
             -2.0
         );
+    }
+
+    #[test]
+    fn shared_alias_rollback_runs_once_across_commit_failure_and_remap_cleanup() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let callback_calls = Arc::clone(&calls);
+        let rollback = super::idempotent_rollback(move || {
+            callback_calls.fetch_add(1, Ordering::SeqCst);
+        });
+        let for_commit = Arc::clone(&rollback);
+        let for_remap = Arc::clone(&rollback);
+        let remap = AliasRemap::new(
+            Box::new(move |_apply| {
+                for_commit();
+                Err(AppError::Other("injected merge failure".to_string()))
+            }),
+            Box::new(move || for_remap()),
+        );
+        let result = remap.commit(|| {
+            Ok(crate::library::database::DuplicateAliasMerge {
+                removed_tracks: 0,
+                replacements: HashMap::new(),
+            })
+        });
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn metadata_error_in_nested_successful_root_keeps_failed_ancestor_protection() {
+        let db = Database::open(":memory:").unwrap();
+        let stale_nested =
+            track_for_path("stale-failed-sub", Path::new("/music/bad/sub/removed.mp3"));
+        let stale_parent = track_for_path("stale-parent", Path::new("/music/removed.mp3"));
+        db.upsert_track(&stale_nested).unwrap();
+        db.upsert_track(&stale_parent).unwrap();
+
+        let scanned_roots = vec![
+            ("/music".to_string(), vec!["/music/present.mp3".to_string()]),
+            (
+                "/music/bad/sub".to_string(),
+                vec!["/music/bad/sub/present.mp3".to_string()],
+            ),
+        ];
+        let removed = prune_scanned_roots(
+            &db,
+            &scanned_roots,
+            &[],
+            &[ScanIssue {
+                path: "/music/bad".to_string(),
+                error: "fixture nested root failure".to_string(),
+            }],
+            &[ScanIssue {
+                path: "/music/bad/sub/corrupt.mp3".to_string(),
+                error: "fixture metadata failure".to_string(),
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(removed, 0);
+        assert!(db.get_track(&stale_nested.id).unwrap().is_some());
+        assert!(db.get_track(&stale_parent.id).unwrap().is_some());
     }
 
     #[test]
