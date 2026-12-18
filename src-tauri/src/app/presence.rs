@@ -165,6 +165,16 @@ impl PresenceState {
         self.lock().set_enabled(enabled, boundary_sequence);
     }
 
+    /// Enables presence while holding the lifecycle lock across state capture.
+    /// Concurrent playback events cannot be observed and dropped between
+    /// capturing the sequence boundary and enabling observation.
+    fn enable_with_state(&self, capture: impl FnOnce() -> PlaybackState) -> PlaybackState {
+        let mut lifecycle = self.lock();
+        let state = capture();
+        lifecycle.set_enabled(true, Some(state.progress_sequence));
+        state
+    }
+
     fn is_disabled(&self) -> bool {
         !self.lock().enabled
     }
@@ -328,8 +338,7 @@ pub(crate) fn set_discord_rpc_enabled(
     player: tauri::State<AudioPlayer>,
 ) {
     if enabled {
-        let state = player.get_state_for_event();
-        rpc_enabled.set_enabled(true, Some(state.progress_sequence));
+        let state = rpc_enabled.enable_with_state(|| player.get_state_for_event());
         if let Err(error) = app.emit("playback-state", state) {
             eprintln!("[Viby] Failed to refresh playback state after RPC change: {error}");
         }
@@ -428,6 +437,56 @@ mod tests {
             .expect("fresh enable event");
         assert!(lifecycle.is_current(publication));
         assert!(lifecycle.is_current_revision(publication.revision));
+    }
+
+    #[test]
+    fn playback_during_enable_capture_is_not_dropped() {
+        let presence = Arc::new(PresenceState::default());
+        let (capture_started_tx, capture_started_rx) = mpsc::channel();
+        let (release_capture_tx, release_capture_rx) = mpsc::channel();
+
+        let enabler = {
+            let presence = Arc::clone(&presence);
+            std::thread::spawn(move || {
+                presence.enable_with_state(|| {
+                    capture_started_tx.send(()).unwrap();
+                    release_capture_rx.recv().unwrap();
+                    playback_state(1)
+                })
+            })
+        };
+        capture_started_rx.recv().unwrap();
+
+        let (observe_started_tx, observe_started_rx) = mpsc::channel();
+        let observer = {
+            let presence = Arc::clone(&presence);
+            std::thread::spawn(move || {
+                observe_started_tx.send(()).unwrap();
+                presence.observe(Arc::new(playback_state(2)))
+            })
+        };
+        observe_started_rx.recv().unwrap();
+
+        release_capture_tx.send(()).unwrap();
+        let fresh = enabler.join().expect("enabler thread");
+        assert_eq!(fresh.progress_sequence, 1);
+        let newer_publication = observer
+            .join()
+            .expect("observer thread")
+            .expect("a playback event observed while enabling must not be dropped");
+
+        // The fresh enable snapshot is emitted after enabling, but the newer
+        // concurrent event must win as the final published state.
+        assert!(presence.observe(Arc::new(fresh)).is_none());
+        let lifecycle = presence.lock();
+        assert_eq!(
+            lifecycle
+                .latest
+                .as_ref()
+                .map(|state| state.progress_sequence),
+            Some(2)
+        );
+        assert!(lifecycle.is_current(newer_publication));
     }
 
     #[test]
