@@ -53,10 +53,8 @@ fn refresh_playback_metadata_from_database(
             .0
             .lock()
             .map_err(|error| AppError::Other(error.to_string()))?;
-        q.refresh_track_metadata(&tracks).then(|| QueuePayload {
-            tracks: q.get_play_order_tracks(),
-            current_index: q.get_current_index(),
-        })
+        q.refresh_track_metadata(&tracks)
+            .then(|| super::events::queue_changed_payload(&q))
     };
     let player_changed = player.refresh_track_metadata(&tracks);
     Ok(MetadataRefresh {
@@ -129,6 +127,7 @@ mod metadata_refresh_tests {
         player.seed_current_track_for_tests(original.clone(), 42.0);
         let queue = QueueState(Mutex::new(PlaybackQueue::new()));
         queue.0.lock().expect("queue lock").add(original);
+        let before_revision = queue.0.lock().expect("queue lock").revision();
 
         // A rescan writes the corrected row through the same batch path the scan uses.
         db.upsert_tracks_batch(&[track("t1", "New title")])
@@ -141,6 +140,10 @@ mod metadata_refresh_tests {
             .queue_payload
             .expect("queue payload after metadata change");
         assert_eq!(payload.tracks[0].title, "New title");
+        assert!(
+            payload.revision > before_revision,
+            "metadata refresh payloads must advance the queue state revision"
+        );
 
         let snapshot = player.get_state();
         let current = snapshot.current_track.expect("current track in snapshot");

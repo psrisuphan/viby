@@ -1,5 +1,6 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
+  type ArtworkCacheInvalidated,
   events,
   type PlaybackProgressPayload,
   type PlaybackState,
@@ -48,6 +49,15 @@ export function onQueuePositionChanged(
   callback: (payload: QueuePositionPayload) => void,
 ): Promise<UnlistenFn> {
   return events.queuePositionChanged.listen((event) => {
+    callback(event.payload);
+  });
+}
+
+/** Listen for explicit artwork invalidation across all webviews */
+export function onArtworkCacheInvalidated(
+  callback: (revision: ArtworkCacheInvalidated) => void,
+): Promise<UnlistenFn> {
+  return events.artworkCacheInvalidated.listen((event) => {
     callback(event.payload);
   });
 }

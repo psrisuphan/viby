@@ -22,7 +22,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import {
-  clearBackendArtworkCache,
   clearPlayHistory,
   setVolume as setRustVolume,
 } from "../../infrastructure/ipc/tauri";
@@ -167,8 +166,7 @@ export default function SettingsModal({
 
   const handleClearArtwork = async () => {
     try {
-      await clearBackendArtworkCache();
-      invalidateArtwork();
+      await invalidateArtwork();
       setArtworkCacheSize(0);
       setClearedArtwork(true);
       addToast("Artwork cache cleared", "success");
@@ -180,8 +178,7 @@ export default function SettingsModal({
   const performClearAll = async () => {
     try {
       await clearPlayHistory();
-      await clearBackendArtworkCache();
-      invalidateArtwork();
+      await invalidateArtwork();
       setArtworkCacheSize(0);
       setClearedHistory(true);
       setClearedArtwork(true);

@@ -470,3 +470,19 @@
     transform: translateX(-50%) translateY(8px) scale(0.975);
   }
 }
+
+.track-eq-retry {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.track-eq-retry:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}

@@ -362,7 +362,7 @@ mod preload_gate_tests {
     fn stale_preload_replacement_stays_silent_until_promotion_commits() {
         let mut queue = PlaybackQueue::new();
         queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
-        let (mut token, _) = queue.preload_candidate().unwrap();
+        let (token, _) = queue.preload_candidate().unwrap();
         token.hold_until_promotion();
         let mut source = PreloadGate::new(
             TestSource {

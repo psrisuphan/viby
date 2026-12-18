@@ -20,7 +20,8 @@ export function dispatchMockEvent(event: string, payload: unknown): void {
 function initialEventPayload(event: string): unknown {
   if (event === "playback-state") return mockPlaybackState;
   if (event === "queue-changed") return mockQueue;
-  if (event === "queue-position-changed") return { current_index: 0 };
+  if (event === "queue-position-changed")
+    return { current_index: 0, revision: 0 };
   return undefined;
 }
 
