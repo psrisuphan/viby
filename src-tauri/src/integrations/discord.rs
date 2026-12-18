@@ -256,7 +256,12 @@ fn send_presence(
     show_quality: bool,
     now: Instant,
     authorize: &impl Fn() -> bool,
+    connect: &dyn Fn() -> Option<Box<dyn ActivityTransport>>,
 ) -> Result<(), SendFailure> {
+    if !authorize() {
+        return Err(SendFailure::Stale);
+    }
+    let mut connected_here = false;
     if guard.client.is_none() {
         if let Some(last_attempt) = guard.last_connect_attempt
             && now.duration_since(last_attempt) < CONNECT_RETRY_INTERVAL
@@ -267,10 +272,14 @@ fn send_presence(
             )));
         }
         guard.last_connect_attempt = Some(now);
-        guard.client = connect_client();
+        guard.client = connect();
+        connected_here = true;
     }
 
     if !authorize() {
+        if connected_here {
+            guard.client = None;
+        }
         return Err(SendFailure::Stale);
     }
     let mut sent = guard
@@ -284,8 +293,9 @@ fn send_presence(
         eprintln!("[Discord RPC] Lost connection — reconnecting...");
         guard.client = None;
         guard.last_connect_attempt = Some(now);
-        guard.client = connect_client();
+        guard.client = connect();
         if !authorize() {
+            guard.client = None;
             return Err(SendFailure::Stale);
         }
         sent = guard
@@ -362,6 +372,26 @@ pub fn update_presence(
     state: &PlaybackState,
     artwork: Option<&ArtworkInfo>,
 ) -> Option<Duration> {
+    update_presence_with_connect(
+        rpc,
+        publication,
+        authorize,
+        quality,
+        state,
+        artwork,
+        &connect_client,
+    )
+}
+
+fn update_presence_with_connect(
+    rpc: &DiscordRpcState,
+    publication: PublicationToken,
+    authorize: impl Fn() -> bool,
+    quality: &AtomicBool,
+    state: &PlaybackState,
+    artwork: Option<&ArtworkInfo>,
+    connect: &dyn Fn() -> Option<Box<dyn ActivityTransport>>,
+) -> Option<Duration> {
     let Ok(mut guard) = rpc.0.lock() else {
         return None;
     };
@@ -381,7 +411,15 @@ pub fn update_presence(
         return Some(activity_update_delay(guard.last_activity_update, now));
     }
 
-    match send_presence(&mut guard, state, artwork, show_quality, now, &authorize) {
+    match send_presence(
+        &mut guard,
+        state,
+        artwork,
+        show_quality,
+        now,
+        &authorize,
+        connect,
+    ) {
         Ok(()) => {
             // Discord accepted this activity even if a newer revision arrived
             // while the blocking IPC call was in flight. Record what Discord
@@ -412,6 +450,15 @@ pub fn flush_pending_presence(
     authorize: impl Fn(PublicationToken) -> bool,
     quality: &AtomicBool,
 ) -> Option<Duration> {
+    flush_pending_presence_with_connect(rpc, authorize, quality, &connect_client)
+}
+
+fn flush_pending_presence_with_connect(
+    rpc: &DiscordRpcState,
+    authorize: impl Fn(PublicationToken) -> bool,
+    quality: &AtomicBool,
+    connect: &dyn Fn() -> Option<Box<dyn ActivityTransport>>,
+) -> Option<Duration> {
     let Ok(mut guard) = rpc.0.lock() else {
         return None;
     };
@@ -433,6 +480,7 @@ pub fn flush_pending_presence(
         show_quality,
         now,
         &|| authorize(pending.publication),
+        connect,
     ) {
         Ok(()) => {
             // As in `update_presence`, a successful send is authoritative
@@ -930,6 +978,107 @@ mod tests {
         let guard = harness.rpc.0.lock().unwrap();
         assert_eq!(guard.last_track_id.as_deref(), Some("track-1"));
         assert!(guard.last_activity_update.is_some());
+    }
+
+    struct CountingTransport {
+        sends: Arc<AtomicUsize>,
+        clears: Arc<AtomicUsize>,
+    }
+
+    impl ActivityTransport for CountingTransport {
+        fn send(&mut self, _activity: Activity<'_>) -> bool {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+
+        fn clear(&mut self) -> bool {
+            self.clears.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    struct CountingConnector {
+        calls: AtomicUsize,
+        sends: Arc<AtomicUsize>,
+        clears: Arc<AtomicUsize>,
+    }
+
+    impl CountingConnector {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                sends: Arc::new(AtomicUsize::new(0)),
+                clears: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn connect(&self) -> Option<Box<dyn ActivityTransport>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(CountingTransport {
+                sends: Arc::clone(&self.sends),
+                clears: Arc::clone(&self.clears),
+            }))
+        }
+    }
+
+    #[test]
+    fn revocation_before_connect_prevents_update_from_connecting_or_sending() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let connector = CountingConnector::new();
+        let authorize_checks = AtomicUsize::new(0);
+        let state = playback_state(true);
+
+        assert_eq!(
+            update_presence_with_connect(
+                &rpc,
+                PublicationToken(1),
+                || authorize_checks.fetch_add(1, Ordering::SeqCst) == 0,
+                &quality,
+                &state,
+                None,
+                &|| connector.connect(),
+            ),
+            None
+        );
+
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.sends.load(Ordering::SeqCst), 0);
+        let guard = rpc.0.lock().expect("rpc lock");
+        assert!(guard.client.is_none());
+        assert!(guard.last_connect_attempt.is_none());
+        assert!(guard.pending.is_none());
+    }
+
+    #[test]
+    fn revocation_before_connect_prevents_flush_from_connecting_or_sending() {
+        let rpc = DiscordRpcState(Mutex::new(DiscordRpcInner::new()));
+        let quality = AtomicBool::new(false);
+        let connector = CountingConnector::new();
+        let authorize_checks = AtomicUsize::new(0);
+        let pending_publication = PublicationToken(3);
+        rpc.0.lock().unwrap().pending = Some(PendingPresence::new(
+            pending_publication,
+            &playback_state(true),
+            None,
+        ));
+
+        assert_eq!(
+            flush_pending_presence_with_connect(
+                &rpc,
+                |_| authorize_checks.fetch_add(1, Ordering::SeqCst) == 0,
+                &quality,
+                &|| connector.connect(),
+            ),
+            None
+        );
+
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.sends.load(Ordering::SeqCst), 0);
+        let guard = rpc.0.lock().expect("rpc lock");
+        assert!(guard.client.is_none());
+        assert!(guard.last_connect_attempt.is_none());
+        assert!(guard.pending.is_none());
     }
 
     #[test]
