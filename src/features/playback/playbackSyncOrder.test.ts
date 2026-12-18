@@ -281,13 +281,44 @@ describe("usePlayerSync snapshot ordering", () => {
 });
 
 describe("QueueSnapshotOrder", () => {
-  it("rejects a pull after a queue or position event arrives", () => {
+  it("partially applies snapshot tracks without overwriting a newer cursor revision", () => {
     const order = new QueueSnapshotOrder();
     const request = order.beginRequest();
 
-    order.noteQueueUpdate();
+    expect(order.noteCursorUpdate(5)).toBe(true);
+    expect(order.acceptSnapshot(request, 4)).toEqual({
+      applyQueue: true,
+      applyCursor: false,
+    });
+  });
 
-    expect(order.canApply(request)).toBe(false);
+  it("rejects snapshots older than an observed queue change", () => {
+    const order = new QueueSnapshotOrder();
+    const request = order.beginRequest();
+
+    expect(order.noteQueueUpdate(6)).toEqual({
+      applyQueue: true,
+      applyCursor: true,
+    });
+    expect(order.acceptSnapshot(request, 5)).toEqual({
+      applyQueue: false,
+      applyCursor: false,
+    });
+  });
+
+  it("accepts an older queue event's tracks without rolling the cursor back", () => {
+    const order = new QueueSnapshotOrder();
+    expect(order.noteCursorUpdate(8)).toBe(true);
+    expect(order.noteQueueUpdate(7)).toEqual({
+      applyQueue: true,
+      applyCursor: false,
+    });
+  });
+
+  it("rejects a stale cursor event after a newer cursor revision", () => {
+    const order = new QueueSnapshotOrder();
+    expect(order.noteCursorUpdate(5)).toBe(true);
+    expect(order.noteCursorUpdate(4)).toBe(false);
   });
 
   it("accepts only the newest overlapping request", () => {
@@ -295,7 +326,10 @@ describe("QueueSnapshotOrder", () => {
     const older = order.beginRequest();
     const newer = order.beginRequest();
 
-    expect(order.canApply(older)).toBe(false);
-    expect(order.canApply(newer)).toBe(true);
+    expect(order.acceptSnapshot(older, 9)).toBeNull();
+    expect(order.acceptSnapshot(newer, 9)).toEqual({
+      applyQueue: true,
+      applyCursor: true,
+    });
   });
 });

@@ -387,6 +387,12 @@ impl PlaybackQueue {
         Some((self.order_revision, self.peek_next(false)?))
     }
 
+    /// Monotonic identity for queue payloads. Every queue mutation advances it
+    /// so frontends can discard delayed events or snapshots from an older state.
+    pub(crate) fn revision(&self) -> u64 {
+        self.order_revision
+    }
+
     /// Check and consume the exact next occurrence while holding the queue lock.
     /// Track IDs alone cannot distinguish repeated entries or repeat-one.
     pub(crate) fn commit_preloaded_next(&mut self, revision: u64) -> Option<&Track> {
@@ -754,6 +760,20 @@ mod tests {
             file_modified_unix: None,
             date_added: "2024-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    #[test]
+    fn revision_advances_for_cursor_moves_and_queue_edits() {
+        let mut q = PlaybackQueue::new();
+        let initial = q.revision();
+        q.add(make_track("a", "A"));
+        let after_add = q.revision();
+        assert!(after_add > initial);
+        q.add(make_track("b", "B"));
+        let after_second_add = q.revision();
+        assert!(after_second_add > after_add);
+        q.next(true);
+        assert!(q.revision() > after_second_add);
     }
 
     #[test]

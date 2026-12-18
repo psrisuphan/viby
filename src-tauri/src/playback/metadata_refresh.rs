@@ -57,6 +57,7 @@ fn refresh_playback_metadata_from_database(
         q.refresh_track_metadata(&tracks).then(|| QueuePayload {
             tracks: q.get_play_order_tracks(),
             current_index: q.get_current_index(),
+            revision: q.revision(),
         })
     };
     Ok(MetadataRefresh {

@@ -676,12 +676,16 @@ export type QueueChanged = QueuePayload;
 export type QueuePayload = {
   tracks: Track[];
   current_index: number | null;
+  /**  Backend queue revision for ordering events and snapshots. */
+  revision: number;
 };
 
 export type QueuePositionChanged = QueuePositionPayload;
 
 export type QueuePositionPayload = {
   current_index: number | null;
+  /**  Backend queue revision for ordering cursor events and snapshots. */
+  revision: number;
 };
 
 /**

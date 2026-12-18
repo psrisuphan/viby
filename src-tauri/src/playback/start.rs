@@ -127,6 +127,7 @@ fn apply_play_tracks_after_handoff(
     Ok(QueuePayload {
         tracks: queue.get_play_order_tracks(),
         current_index: queue.get_current_index(),
+        revision: queue.revision(),
     })
 }
 

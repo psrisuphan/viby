@@ -15,42 +15,59 @@ export interface PlaybackSnapshotOrderResult {
 
 export interface QueueSnapshotRequest {
   requestId: number;
-  queueRevision: number;
-  cursorRevision: number;
 }
 
-/** Prevents stale backend queue pulls from replacing newer events or pulls. */
+export interface QueueOrderAcceptance {
+  applyQueue: boolean;
+  applyCursor: boolean;
+}
+
+/** Orders queue events and snapshots by the backend's queue revision. */
 export class QueueSnapshotOrder {
-  private queueRevision = 0;
-  private cursorRevision = 0;
   private latestRequestId = 0;
+  private latestQueueRevision: number | null = null;
+  private latestCursorRevision: number | null = null;
 
   beginRequest(): QueueSnapshotRequest {
     this.latestRequestId += 1;
-    return {
-      requestId: this.latestRequestId,
-      queueRevision: this.queueRevision,
-      cursorRevision: this.cursorRevision,
-    };
+    return { requestId: this.latestRequestId };
   }
 
-  noteQueueUpdate(): void {
-    this.queueRevision += 1;
+  noteQueueUpdate(revision: number): QueueOrderAcceptance {
+    const applyQueue =
+      this.latestQueueRevision === null || revision >= this.latestQueueRevision;
+    if (applyQueue) this.latestQueueRevision = revision;
+    const applyCursor =
+      this.latestCursorRevision === null ||
+      revision >= this.latestCursorRevision;
+    if (applyCursor) this.latestCursorRevision = revision;
+    return { applyQueue, applyCursor };
   }
 
-  noteCursorUpdate(): void {
-    this.cursorRevision += 1;
+  noteCursorUpdate(revision: number): boolean {
+    if (
+      this.latestCursorRevision !== null &&
+      revision < this.latestCursorRevision
+    ) {
+      return false;
+    }
+    this.latestCursorRevision = revision;
+    return true;
   }
 
-  hasNewerCursor(request: QueueSnapshotRequest): boolean {
-    return request.cursorRevision !== this.cursorRevision;
-  }
-
-  canApply(request: QueueSnapshotRequest): boolean {
-    return (
-      request.requestId === this.latestRequestId &&
-      request.queueRevision === this.queueRevision
-    );
+  acceptSnapshot(
+    request: QueueSnapshotRequest,
+    revision: number,
+  ): QueueOrderAcceptance | null {
+    if (request.requestId !== this.latestRequestId) return null;
+    const applyQueue =
+      this.latestQueueRevision === null || revision >= this.latestQueueRevision;
+    if (applyQueue) this.latestQueueRevision = revision;
+    const applyCursor =
+      this.latestCursorRevision === null ||
+      revision >= this.latestCursorRevision;
+    if (applyCursor) this.latestCursorRevision = revision;
+    return { applyQueue, applyCursor };
   }
 }
 

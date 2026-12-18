@@ -154,6 +154,7 @@ pub(crate) fn cycle_repeat(
         QueuePayload {
             tracks: q.get_play_order_tracks(),
             current_index: q.get_current_index(),
+            revision: q.revision(),
         }
     };
     emit_queue_payload_changed(app, &payload);
