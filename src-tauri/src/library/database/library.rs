@@ -11,6 +11,96 @@ const TRACK_COLUMNS: &str = "id,title,artist,album,album_artist,genre,year,track
                     disc_number,duration_secs,file_path,file_size,replaygain_track_gain,
                     replaygain_track_peak,normalization_source,file_modified_unix,date_added";
 
+#[derive(Clone)]
+struct ReconcileTrackRow {
+    id: String,
+    file_path: String,
+    date_added: String,
+    replaygain_track_gain: Option<f64>,
+    replaygain_track_peak: Option<f64>,
+    normalization_source: Option<String>,
+    file_modified_unix: Option<i64>,
+}
+
+struct ReconcileGroup {
+    survivor: ReconcileTrackRow,
+    merged: ReconcileTrackRow,
+    duplicates: Vec<ReconcileTrackRow>,
+}
+
+pub(crate) struct DuplicateAliasPlan {
+    groups: Vec<ReconcileGroup>,
+    aliases: HashMap<String, String>,
+}
+
+impl DuplicateAliasPlan {
+    pub(crate) fn aliases(&self) -> &HashMap<String, String> {
+        &self.aliases
+    }
+
+    pub(crate) fn removed_count(&self) -> usize {
+        self.aliases.len()
+    }
+}
+
+struct EqOverrideRow {
+    enabled: i64,
+    preamp_db: f64,
+    gains_json: String,
+    updated_at: String,
+}
+
+fn load_eq_override(
+    conn: &rusqlite::Connection,
+    track_id: &str,
+) -> SqlResult<Option<EqOverrideRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT enabled, preamp_db, gains_json, updated_at
+         FROM track_eq_overrides WHERE track_id=?1",
+    )?;
+    let mut rows = stmt.query_map(params![track_id], |row| {
+        Ok(EqOverrideRow {
+            enabled: row.get(0)?,
+            preamp_db: row.get(1)?,
+            gains_json: row.get(2)?,
+            updated_at: row.get(3)?,
+        })
+    })?;
+    match rows.next() {
+        Some(row) => Ok(Some(row?)),
+        None => Ok(None),
+    }
+}
+
+fn merge_track_rows(
+    survivor: &ReconcileTrackRow,
+    group: &[ReconcileTrackRow],
+) -> ReconcileTrackRow {
+    let mut merged = survivor.clone();
+    for row in group {
+        if row.date_added < merged.date_added {
+            merged.date_added = row.date_added.clone();
+        }
+        if merged.replaygain_track_gain.is_none() {
+            merged.replaygain_track_gain = row.replaygain_track_gain;
+        }
+        if merged.replaygain_track_peak.is_none() {
+            merged.replaygain_track_peak = row.replaygain_track_peak;
+        }
+        if merged.normalization_source.is_none() {
+            merged.normalization_source = row.normalization_source.clone();
+        }
+        if row.file_modified_unix.is_some_and(|modified| {
+            merged
+                .file_modified_unix
+                .is_none_or(|current| modified > current)
+        }) {
+            merged.file_modified_unix = row.file_modified_unix;
+        }
+    }
+    merged
+}
+
 const UPSERT_TRACK: &str = "INSERT INTO tracks
              (id, title, artist, album, album_artist, genre, year, track_number,
               disc_number, duration_secs, file_path, file_size, replaygain_track_gain,
@@ -346,6 +436,170 @@ impl Database {
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
+    /// Plan duplicate-legacy track merges that resolve to the same physical
+    /// file without writing to the database.
+    ///
+    /// Existing lexical track paths and IDs are identity (see
+    /// [`crate::library::path_identity`]); keep the direct spelling if present
+    /// (otherwise the oldest track) and merge duplicate metadata, relations and
+    /// EQ overrides onto that survivor. The caller can install the returned
+    /// duplicate-to-survivor aliases in background writers before applying the
+    /// plan, then apply it in one transaction.
+    pub(crate) fn plan_duplicate_alias_reconciliation(
+        &self,
+        canonical_targets: &mut path_identity::CanonicalTargetCache,
+    ) -> SqlResult<DuplicateAliasPlan> {
+        use std::path::{Path, PathBuf};
+
+        let rows = {
+            let conn = self.reader();
+            let mut stmt = conn.prepare(
+                "SELECT id, file_path, date_added, replaygain_track_gain,
+                        replaygain_track_peak, normalization_source,
+                        file_modified_unix
+                 FROM tracks",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(ReconcileTrackRow {
+                    id: row.get(0)?,
+                    file_path: row.get(1)?,
+                    date_added: row.get(2)?,
+                    replaygain_track_gain: row.get(3)?,
+                    replaygain_track_peak: row.get(4)?,
+                    normalization_source: row.get(5)?,
+                    file_modified_unix: row.get(6)?,
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?
+        };
+        let mut groups: HashMap<PathBuf, Vec<ReconcileTrackRow>> = HashMap::new();
+        for row in rows {
+            if let Some(target) = canonical_targets.target(Path::new(&row.file_path)) {
+                groups.entry(target).or_default().push(row);
+            }
+        }
+
+        let mut plans = Vec::new();
+        let mut aliases = HashMap::new();
+        for (target, mut group) in groups {
+            if group.len() < 2 {
+                continue;
+            }
+            group.sort_by(|left, right| {
+                let left_direct =
+                    path_identity::is_direct_spelling(Path::new(&left.file_path), &target);
+                let right_direct =
+                    path_identity::is_direct_spelling(Path::new(&right.file_path), &target);
+                right_direct
+                    .cmp(&left_direct)
+                    .then_with(|| left.date_added.cmp(&right.date_added))
+                    .then_with(|| left.id.cmp(&right.id))
+                    .then_with(|| left.file_path.cmp(&right.file_path))
+            });
+            let survivor = group[0].clone();
+            let duplicates = group[1..].to_vec();
+            for duplicate in &duplicates {
+                aliases.insert(duplicate.id.clone(), survivor.id.clone());
+            }
+            let merged = merge_track_rows(&survivor, &group);
+            plans.push(ReconcileGroup {
+                survivor,
+                merged,
+                duplicates,
+            });
+        }
+        plans.sort_by(|left, right| left.survivor.id.cmp(&right.survivor.id));
+        Ok(DuplicateAliasPlan {
+            groups: plans,
+            aliases,
+        })
+    }
+
+    /// Apply a previously planned duplicate merge in one transaction.
+    ///
+    /// EQ overrides prefer the newer `updated_at`; equal timestamps keep the
+    /// survivor's override (or the first duplicate in stable sorted order).
+    /// The survivor keeps its lexical path and ID while inheriting the earliest
+    /// `date_added` and missing normalization metadata from duplicates.
+    pub(crate) fn apply_duplicate_alias_reconciliation(
+        &self,
+        plan: &DuplicateAliasPlan,
+    ) -> SqlResult<usize> {
+        if plan.groups.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.writer();
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        for group in &plan.groups {
+            let survivor = &group.survivor;
+            let merged = &group.merged;
+            tx.execute(
+                "UPDATE tracks
+                 SET date_added=?1,
+                     replaygain_track_gain=?2,
+                     replaygain_track_peak=?3,
+                     normalization_source=?4,
+                     file_modified_unix=?5
+                 WHERE id=?6",
+                params![
+                    &merged.date_added,
+                    merged.replaygain_track_gain,
+                    merged.replaygain_track_peak,
+                    &merged.normalization_source,
+                    merged.file_modified_unix,
+                    &survivor.id,
+                ],
+            )?;
+            let mut survivor_override = load_eq_override(&tx, &survivor.id)?;
+            for duplicate in &group.duplicates {
+                tx.execute(
+                    "UPDATE playlist_tracks SET track_id=?1 WHERE track_id=?2",
+                    params![&survivor.id, &duplicate.id],
+                )?;
+                tx.execute(
+                    "UPDATE play_history SET track_id=?1 WHERE track_id=?2",
+                    params![&survivor.id, &duplicate.id],
+                )?;
+                if let Some(duplicate_override) = load_eq_override(&tx, &duplicate.id)? {
+                    match survivor_override.as_ref() {
+                        None => {
+                            tx.execute(
+                                "UPDATE track_eq_overrides SET track_id=?1 WHERE track_id=?2",
+                                params![&survivor.id, &duplicate.id],
+                            )?;
+                            survivor_override = Some(duplicate_override);
+                        }
+                        Some(current) if duplicate_override.updated_at > current.updated_at => {
+                            tx.execute(
+                                "UPDATE track_eq_overrides
+                                 SET enabled=?1, preamp_db=?2, gains_json=?3, updated_at=?4
+                                 WHERE track_id=?5",
+                                params![
+                                    duplicate_override.enabled,
+                                    duplicate_override.preamp_db,
+                                    duplicate_override.gains_json,
+                                    duplicate_override.updated_at,
+                                    &survivor.id,
+                                ],
+                            )?;
+                            survivor_override = Some(duplicate_override);
+                        }
+                        Some(_) => {
+                            tx.execute(
+                                "DELETE FROM track_eq_overrides WHERE track_id=?1",
+                                params![&duplicate.id],
+                            )?;
+                        }
+                    }
+                }
+                tx.execute("DELETE FROM tracks WHERE id=?1", params![&duplicate.id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(plan.removed_count())
+    }
+
     /// Merge duplicate-legacy tracks that resolve to the same physical file.
     ///
     /// Existing lexical track paths and IDs are identity (see
@@ -354,86 +608,9 @@ impl Database {
     /// present (otherwise the oldest track) and move playlist entries, play
     /// history and EQ overrides onto that survivor before deleting duplicates.
     pub fn reconcile_duplicate_alias_tracks(&self) -> SqlResult<usize> {
-        use std::path::{Path, PathBuf};
-
-        let rows = {
-            let conn = self.reader();
-            let mut stmt = conn.prepare("SELECT id, file_path, date_added FROM tracks")?;
-            stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<SqlResult<Vec<_>>>()?
-        };
-        let mut groups: HashMap<PathBuf, Vec<(String, String, String)>> = HashMap::new();
-        for row in rows {
-            if let Some(target) = path_identity::canonical_target(Path::new(&row.1)) {
-                groups.entry(target).or_default().push(row);
-            }
-        }
-
-        let mut plans = Vec::new();
-        let mut merged = 0usize;
-        for (target, mut group) in groups {
-            if group.len() < 2 {
-                continue;
-            }
-            group.sort_by(|left, right| {
-                let left_direct = path_identity::is_direct_spelling(Path::new(&left.1), &target);
-                let right_direct = path_identity::is_direct_spelling(Path::new(&right.1), &target);
-                right_direct
-                    .cmp(&left_direct)
-                    .then_with(|| left.2.cmp(&right.2))
-                    .then_with(|| left.0.cmp(&right.0))
-                    .then_with(|| left.1.cmp(&right.1))
-            });
-            let survivor = group[0].0.clone();
-            let duplicates: Vec<String> = group.into_iter().skip(1).map(|row| row.0).collect();
-            merged += duplicates.len();
-            plans.push((survivor, duplicates));
-        }
-        if plans.is_empty() {
-            return Ok(0);
-        }
-        plans.sort_by(|left, right| left.0.cmp(&right.0));
-
-        let conn = self.writer();
-        let tx =
-            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
-        for (survivor, duplicates) in plans {
-            for duplicate in duplicates {
-                tx.execute(
-                    "UPDATE playlist_tracks SET track_id=?1 WHERE track_id=?2",
-                    params![&survivor, &duplicate],
-                )?;
-                tx.execute(
-                    "UPDATE play_history SET track_id=?1 WHERE track_id=?2",
-                    params![&survivor, &duplicate],
-                )?;
-                let survivor_has_override: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM track_eq_overrides WHERE track_id=?1)",
-                    params![&survivor],
-                    |row| row.get(0),
-                )?;
-                if survivor_has_override {
-                    tx.execute(
-                        "DELETE FROM track_eq_overrides WHERE track_id=?1",
-                        params![&duplicate],
-                    )?;
-                } else {
-                    tx.execute(
-                        "UPDATE track_eq_overrides SET track_id=?1 WHERE track_id=?2",
-                        params![&survivor, &duplicate],
-                    )?;
-                }
-                tx.execute("DELETE FROM tracks WHERE id=?1", params![&duplicate])?;
-            }
-        }
-        tx.commit()?;
-        Ok(merged)
+        let mut canonical_targets = path_identity::CanonicalTargetCache::default();
+        let plan = self.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
+        self.apply_duplicate_alias_reconciliation(&plan)
     }
 
     /// Remove tracks absent from successfully walked, non-empty library roots.
