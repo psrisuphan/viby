@@ -113,6 +113,79 @@ fn stale_preload_recovery(source_state: SourceOwnership) -> StalePreloadRecovery
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldPreloadStart {
+    Start,
+    DeferPendingPlay,
+    SkipRevoked,
+}
+
+fn held_preload_start(source_state: SourceOwnership) -> HeldPreloadStart {
+    match source_state {
+        SourceOwnership::Owned(_) => HeldPreloadStart::Start,
+        SourceOwnership::PendingPlay => HeldPreloadStart::DeferPendingPlay,
+        SourceOwnership::Revoked => HeldPreloadStart::SkipRevoked,
+    }
+}
+
+fn should_retry_deferred_preload(
+    deferred: bool,
+    has_token: bool,
+    source_state: SourceOwnership,
+) -> bool {
+    deferred && !has_token && matches!(source_state, SourceOwnership::Owned(_))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingPlayPreloadAction {
+    Hold,
+    CommitAudible,
+}
+
+fn pending_play_preload_action(sink_len: usize, already_held: bool) -> PendingPlayPreloadAction {
+    if sink_len == 1 && !already_held {
+        PendingPlayPreloadAction::CommitAudible
+    } else {
+        PendingPlayPreloadAction::Hold
+    }
+}
+
+fn resolve_preload_handoff_for_pending_play(
+    handoff: PreloadHandoff,
+    token_is_current: bool,
+    sink_len: usize,
+    already_held: bool,
+) -> PreloadHandoff {
+    if handoff != PreloadHandoff::PendingPlay || !token_is_current {
+        return handoff;
+    }
+    match pending_play_preload_action(sink_len, already_held) {
+        PendingPlayPreloadAction::Hold => PreloadHandoff::PendingPlay,
+        PendingPlayPreloadAction::CommitAudible => PreloadHandoff::Commit,
+    }
+}
+
+fn eof_retry_needed(resolution: NaturalEofResolution, is_playing: bool) -> bool {
+    !is_playing
+        && matches!(
+            resolution,
+            NaturalEofResolution::Deferred | NaturalEofResolution::Revoked
+        )
+}
+
+fn runtime_command_timeout(
+    is_playing: bool,
+    paused_since: Option<Instant>,
+    eof_retry_pending: bool,
+    now: Instant,
+) -> Option<Duration> {
+    if eof_retry_pending {
+        Some(Duration::from_millis(50))
+    } else {
+        audio_command_timeout(is_playing, paused_since, now)
+    }
+}
+
 fn clear_preload_state(
     preload_token: &mut Option<PreloadToken>,
     state: &mut AudioPlayerInner,
@@ -397,6 +470,8 @@ struct AudioRuntime {
     source_ticket: Option<PlaybackTransitionTicket>,
     source_load_id: Option<LoadId>,
     preload_token: Option<PreloadToken>,
+    preload_deferred: bool,
+    eof_retry_pending: bool,
     paused_since: Option<Instant>,
     last_emit_sig: Option<PlaybackSignature>,
     last_progress_emit: Instant,
@@ -432,6 +507,8 @@ pub(crate) fn run_audio_thread(
         source_ticket: None,
         source_load_id: None,
         preload_token: None,
+        preload_deferred: false,
+        eof_retry_pending: false,
         paused_since: None,
         last_emit_sig: None,
         last_progress_emit: Instant::now(),
@@ -470,7 +547,9 @@ impl AudioRuntime {
             }
             let now = Instant::now();
             self.publish_due_progress(is_playing, now);
-            let normal_timeout = audio_command_timeout(is_playing, self.paused_since, now);
+            let eof_retry = self.eof_retry_pending && self.session.is_some();
+            let normal_timeout =
+                runtime_command_timeout(is_playing, self.paused_since, eof_retry, now);
             let timeout = if self.pending_state_emit {
                 let coalesce_delay = PLAYBACK_STATE_MIN_INTERVAL
                     .saturating_sub(now.duration_since(self.last_progress_emit));
@@ -487,6 +566,7 @@ impl AudioRuntime {
             };
             if !is_playing
                 && !self.pending_state_emit
+                && !eof_retry
                 && matches!(command, Err(mpsc::RecvTimeoutError::Timeout))
             {
                 self.release_output();
@@ -515,6 +595,7 @@ impl AudioRuntime {
             state.output_fallback_reason = None;
         }
         self.paused_since = None;
+        self.eof_retry_pending = false;
     }
 
     fn flush_pending_state(&mut self) {
@@ -925,6 +1006,7 @@ impl AudioRuntime {
         self.session = Some(AudioSession { output, sink });
         self.source_ticket = Some(ticket);
         self.source_load_id = Some(load_id);
+        self.eof_retry_pending = false;
         self.preload_next(false);
         self.paused_since = (!play_after_load).then(Instant::now);
         self.pending_state_emit = true;
@@ -1029,6 +1111,8 @@ impl AudioRuntime {
         self.source_ticket = None;
         self.source_load_id = None;
         self.preload_token = None;
+        self.preload_deferred = false;
+        self.eof_retry_pending = false;
         self.release_after_track_end = false;
         self.paused_since = None;
         self.last_sink_pos = 0.0;
@@ -1091,6 +1175,7 @@ impl AudioRuntime {
             && self.owns_state(&state)
             && state.is_load(load_id)
         {
+            self.eof_retry_pending = false;
             let mut used_fallback = false;
             if let Some((session, spec, output_summary, skipped)) = reopened {
                 used_fallback = skipped;
@@ -1140,12 +1225,13 @@ impl AudioRuntime {
         }
 
         let Some(active) = self.session.as_ref() else {
+            self.eof_retry_pending = false;
             return;
         };
         let sink_pos = active.sink.get_pos().as_secs_f64();
         self.recover_stalled_output(sink_pos);
         let stale_handoff = self.promote_and_preload(sink_pos);
-        self.check_track_completion(stale_handoff);
+        self.check_track_completion(stale_handoff || self.eof_retry_pending);
         self.publish_updates();
     }
 
@@ -1251,25 +1337,30 @@ impl AudioRuntime {
     }
 
     fn preload_next(&mut self, hold_until_promotion: bool) {
-        self.clear_preload();
         if hold_until_promotion {
             let Some(owner) = self.source_ticket else {
                 return;
             };
-            if !matches!(
-                PLAYBACK_TRANSITION_TICKETS.source_state(owner),
-                SourceOwnership::Owned(_)
-            ) {
-                return;
+            match held_preload_start(PLAYBACK_TRANSITION_TICKETS.source_state(owner)) {
+                HeldPreloadStart::Start => {}
+                HeldPreloadStart::DeferPendingPlay => {
+                    if self.preload_token.is_none() {
+                        self.preload_deferred = true;
+                    }
+                    return;
+                }
+                HeldPreloadStart::SkipRevoked => return,
             }
         }
+        self.preload_deferred = false;
+        self.clear_preload();
         let Some(active) = self.session.as_ref() else {
             return;
         };
         let Some(queue_state) = self.app_handle.try_state::<QueueState>() else {
             return;
         };
-        let Some((mut token, next_track, generation)) = queue_state.0.lock().ok().and_then(|q| {
+        let Some((token, next_track, generation)) = queue_state.0.lock().ok().and_then(|q| {
             let (token, candidate) = q.preload_candidate()?;
             let state = self.inner.lock().ok()?;
             if !self.owns_state(&state) {
@@ -1330,8 +1421,22 @@ impl AudioRuntime {
 
     fn promote_and_preload(&mut self, sink_pos: f64) -> bool {
         let Some(token) = self.preload_token.clone() else {
+            if self.preload_deferred {
+                let source_state = self
+                    .source_ticket
+                    .map_or(SourceOwnership::Revoked, |owner| {
+                        PLAYBACK_TRANSITION_TICKETS.source_state(owner)
+                    });
+                if should_retry_deferred_preload(true, false, source_state)
+                    && self.session.is_some()
+                {
+                    self.preload_deferred = false;
+                    self.preload_next(true);
+                }
+            }
             return false;
         };
+        self.preload_deferred = false;
         if !token.is_current() {
             let source_state = self
                 .source_ticket
@@ -1360,6 +1465,14 @@ impl AudioRuntime {
         let (Some(active), Some(owner)) = (self.session.as_ref(), self.source_ticket) else {
             return false;
         };
+        let source_state = PLAYBACK_TRANSITION_TICKETS.source_state(owner);
+        if matches!(source_state, SourceOwnership::PendingPlay)
+            && pending_play_preload_action(active.sink.len(), token.is_held_until_promotion())
+                == PendingPlayPreloadAction::Hold
+        {
+            token.hold_until_promotion();
+            return false;
+        }
         if active.sink.len() != 1 {
             return false;
         }
@@ -1374,6 +1487,7 @@ impl AudioRuntime {
                 return false;
             };
             let owns_state = self.owns_state(&state);
+            let already_held = token.is_held_until_promotion();
             let handoff = classify_preload_handoff(
                 token.is_current(),
                 owns_state,
@@ -1381,6 +1495,15 @@ impl AudioRuntime {
                 state.queued_track.is_some(),
                 PLAYBACK_TRANSITION_TICKETS.source_state(owner),
             );
+            let handoff = resolve_preload_handoff_for_pending_play(
+                handoff,
+                token.is_current(),
+                active.sink.len(),
+                already_held,
+            );
+            if handoff == PreloadHandoff::PendingPlay && token.is_current() {
+                token.hold_until_promotion();
+            }
             let outcome = apply_preload_handoff(
                 handoff,
                 token,
@@ -1473,11 +1596,19 @@ impl AudioRuntime {
                 )
             });
         match resolution {
-            Ok(resolution) if resolution.releases_output() => {
-                self.release_after_track_end = true;
-                self.pending_state_emit = true;
+            Ok(resolution) => {
+                let is_playing = self
+                    .inner
+                    .lock()
+                    .map(|state| state.is_playing)
+                    .unwrap_or(false);
+                self.eof_retry_pending =
+                    self.session.is_some() && eof_retry_needed(resolution, is_playing);
+                if resolution.releases_output() {
+                    self.release_after_track_end = true;
+                    self.pending_state_emit = true;
+                }
             }
-            Ok(_) => {}
             Err(_) => eprintln!("[AudioPlayer][ERROR] Automatic track advance failed."),
         }
     }
@@ -2615,5 +2746,334 @@ mod tests {
         assert!(state.queued_path.is_none());
         let (_, candidate) = queue.preload_candidate().expect("edited queue candidate");
         assert_eq!(candidate.id, "C");
+    }
+
+    #[test]
+    fn held_preload_keeps_token_while_pending_play_defers_retry() {
+        use super::{HeldPreloadStart, held_preload_start, should_retry_deferred_preload};
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        let tickets = PlaybackTransitionTickets::default();
+        let source = tickets.issue_play();
+        tickets.commit_source(source);
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let (token, _) = queue.preload_candidate().unwrap();
+
+        let pending = tickets.issue_play();
+        assert_eq!(
+            held_preload_start(tickets.source_state(source)),
+            HeldPreloadStart::DeferPendingPlay
+        );
+        assert!(
+            token.is_current(),
+            "existing held preload must not be cleared"
+        );
+        assert!(!should_retry_deferred_preload(
+            true,
+            true,
+            tickets.source_state(source)
+        ));
+        assert!(!should_retry_deferred_preload(
+            true,
+            false,
+            tickets.source_state(source)
+        ));
+
+        tickets.abandon_play(pending);
+        assert_eq!(
+            held_preload_start(tickets.source_state(source)),
+            HeldPreloadStart::Start
+        );
+        assert!(should_retry_deferred_preload(
+            true,
+            false,
+            tickets.source_state(source)
+        ));
+        assert!(token.is_current());
+        assert_eq!(
+            queue
+                .commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+    }
+
+    #[test]
+    fn pending_play_holds_normal_preload_until_play_resolves() {
+        use super::{
+            PendingPlayPreloadAction, PreloadHandoff, apply_preload_handoff,
+            classify_preload_handoff, pending_play_preload_action,
+            resolve_preload_handoff_for_pending_play,
+        };
+        use crate::playback::queue::PreloadGateState;
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        for cancel_with_queue_edit in [false, true] {
+            let mut queue = PlaybackQueue::new();
+            queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+            let (token, next) = queue.preload_candidate().unwrap();
+            let current = queue.current().unwrap().clone();
+            let mut state = initial_inner_state(&PlaybackPreferences::default());
+            state.load_id = LoadId::new(10);
+            state.current_track = Some(current);
+            state.is_playing = true;
+            state.queued_track = Some(next.clone());
+            state.queued_path = Some(next.file_path.clone());
+            let mut preload_token = Some(token.clone());
+            let tickets = PlaybackTransitionTickets::default();
+            let source = tickets.issue_play();
+            tickets.commit_source(source);
+            let pending = tickets.issue_play();
+
+            assert_eq!(
+                pending_play_preload_action(2, token.is_held_until_promotion()),
+                PendingPlayPreloadAction::Hold
+            );
+            token.hold_until_promotion();
+            assert_eq!(token.gate_state(), PreloadGateState::Held);
+
+            // Track A ends while B is held silent: promotion must still defer.
+            assert_eq!(
+                pending_play_preload_action(1, token.is_held_until_promotion()),
+                PendingPlayPreloadAction::Hold
+            );
+            let handoff = classify_preload_handoff(
+                token.is_current(),
+                true,
+                state.is_playing,
+                state.queued_track.is_some(),
+                tickets.source_state(source),
+            );
+            assert_eq!(handoff, PreloadHandoff::PendingPlay);
+            let handoff = resolve_preload_handoff_for_pending_play(
+                handoff,
+                token.is_current(),
+                1,
+                token.is_held_until_promotion(),
+            );
+            assert_eq!(handoff, PreloadHandoff::PendingPlay);
+
+            if cancel_with_queue_edit {
+                tickets.issue_queue_edit();
+            } else {
+                tickets.abandon_play(pending);
+            }
+            let handoff = classify_preload_handoff(
+                token.is_current(),
+                true,
+                state.is_playing,
+                state.queued_track.is_some(),
+                tickets.source_state(source),
+            );
+            assert_eq!(handoff, PreloadHandoff::Commit);
+            let outcome = apply_preload_handoff(
+                handoff,
+                token.clone(),
+                &mut queue,
+                &mut preload_token,
+                &mut state,
+                2.0,
+                true,
+            );
+            assert_eq!(outcome.promoted.unwrap().0, "B");
+            assert_eq!(queue.get_current_index(), Some(1));
+            assert_eq!(state.current_track.as_ref().unwrap().id, "B");
+            assert!(preload_token.is_none());
+            assert_eq!(token.gate_state(), PreloadGateState::Audible);
+        }
+    }
+
+    #[test]
+    fn pending_play_commits_audible_preload_before_deferral() {
+        use super::{
+            PreloadHandoff, apply_preload_handoff, classify_preload_handoff,
+            resolve_preload_handoff_for_pending_play,
+        };
+        use crate::playback::queue::PreloadGateState;
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![
+            test_track("A", 10.0),
+            test_track("B", 20.0),
+            test_track("C", 30.0),
+        ]);
+        let (token, next) = queue.preload_candidate().unwrap();
+        let current = queue.current().unwrap().clone();
+        let mut state = initial_inner_state(&PlaybackPreferences::default());
+        state.load_id = LoadId::new(10);
+        state.current_track = Some(current);
+        state.is_playing = true;
+        state.queued_track = Some(next.clone());
+        state.queued_path = Some(next.file_path.clone());
+        let mut preload_token = Some(token.clone());
+        let tickets = PlaybackTransitionTickets::default();
+        let source = tickets.issue_play();
+        tickets.commit_source(source);
+        let _pending = tickets.issue_play();
+
+        let handoff = classify_preload_handoff(
+            token.is_current(),
+            true,
+            state.is_playing,
+            state.queued_track.is_some(),
+            tickets.source_state(source),
+        );
+        assert_eq!(handoff, PreloadHandoff::PendingPlay);
+        let handoff =
+            resolve_preload_handoff_for_pending_play(handoff, token.is_current(), 1, false);
+        assert_eq!(handoff, PreloadHandoff::Commit);
+
+        let outcome = apply_preload_handoff(
+            handoff,
+            token.clone(),
+            &mut queue,
+            &mut preload_token,
+            &mut state,
+            10.0,
+            true,
+        );
+        assert_eq!(outcome.promoted.unwrap().0, "B");
+        assert_eq!(queue.get_current_index(), Some(1));
+        assert_eq!(state.current_track.as_ref().unwrap().id, "B");
+        assert!(preload_token.is_none());
+
+        // Cancelling the pending play via a queue edit must not cut off B: its
+        // preload token was disarmed when the cursor committed.
+        queue.remove(2);
+        assert!(!token.is_current());
+        assert_eq!(token.gate_state(), PreloadGateState::Audible);
+        tickets.issue_queue_edit();
+        assert_eq!(queue.current().unwrap().id, "B");
+        assert_eq!(state.current_track.as_ref().unwrap().id, "B");
+    }
+
+    #[test]
+    fn revoked_eof_with_pending_play_retries_until_play_fails() {
+        use super::{
+            NaturalEofResolution, eof_retry_needed, resolve_natural_eof, runtime_command_timeout,
+        };
+        use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
+        use crate::playback::transition::PlaybackTransitionTickets;
+
+        // A preload handoff revoked by a pending Stop already stopped playback
+        // before the superseding Play was abandoned.
+        {
+            let load_id = LoadId::new(10);
+            let mut state = initial_inner_state(&PlaybackPreferences::default());
+            state.load_id = load_id;
+            state.current_track = Some(test_track("A", 10.0));
+            state.is_playing = true;
+            state.position_secs = 9.5;
+            state.duration_secs = 10.0;
+            let inner = super::TrackedMutex::new(state);
+            let tickets = PlaybackTransitionTickets::default();
+            let source = tickets.issue_play();
+            tickets.commit_source(source);
+            let _stop = tickets.issue_stop();
+            let pending = tickets.issue_play();
+            {
+                let mut state = inner.lock().unwrap();
+                state.is_playing = false;
+                state.position_secs = state.duration_secs;
+            }
+
+            let first = resolve_natural_eof(&inner, Some(load_id), true, || {
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &tickets,
+                    NextTransition::Source(source),
+                    |_, _| panic!("pending play must defer before selecting a track"),
+                )?;
+                Ok(outcome)
+            })
+            .unwrap();
+            assert_eq!(first, NaturalEofResolution::Deferred);
+            let is_playing = inner.lock().unwrap().is_playing;
+            assert!(eof_retry_needed(first, is_playing));
+            let now = Instant::now();
+            assert_eq!(
+                runtime_command_timeout(false, None, true, now),
+                Some(Duration::from_millis(50))
+            );
+            assert_eq!(runtime_command_timeout(false, None, false, now), None);
+
+            tickets.abandon_play(pending);
+            let second = resolve_natural_eof(&inner, Some(load_id), true, || {
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &tickets,
+                    NextTransition::Source(source),
+                    |current, _| {
+                        assert!(current());
+                        Ok(AdvanceAttempt::Completed(()))
+                    },
+                )?;
+                Ok(outcome)
+            })
+            .unwrap();
+            assert_eq!(second, NaturalEofResolution::Advanced);
+            assert!(!eof_retry_needed(second, inner.lock().unwrap().is_playing));
+        }
+
+        // EOF resolved Revoked while a Stop was pending, then a superseding
+        // Play fails and restores ownership of the ended source.
+        {
+            let load_id = LoadId::new(10);
+            let mut state = initial_inner_state(&PlaybackPreferences::default());
+            state.load_id = load_id;
+            state.current_track = Some(test_track("A", 10.0));
+            state.is_playing = true;
+            state.position_secs = 9.5;
+            state.duration_secs = 10.0;
+            let inner = super::TrackedMutex::new(state);
+            let tickets = PlaybackTransitionTickets::default();
+            let source = tickets.issue_play();
+            tickets.commit_source(source);
+            let _stop = tickets.issue_stop();
+
+            let revoked = resolve_natural_eof(&inner, Some(load_id), false, || {
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &tickets,
+                    NextTransition::Source(source),
+                    |_, _| panic!("a revoked source must not advance"),
+                )?;
+                Ok(outcome)
+            })
+            .unwrap();
+            assert_eq!(revoked, NaturalEofResolution::Revoked);
+            let state = inner.lock().unwrap();
+            assert!(!state.is_playing);
+            assert_eq!(state.position_secs, state.duration_secs);
+            drop(state);
+            assert!(eof_retry_needed(revoked, false));
+
+            let pending = tickets.issue_play();
+            let deferred = resolve_natural_eof(&inner, Some(load_id), true, || {
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &tickets,
+                    NextTransition::Source(source),
+                    |_, _| panic!("pending play must defer before selecting a track"),
+                )?;
+                Ok(outcome)
+            })
+            .unwrap();
+            assert_eq!(deferred, NaturalEofResolution::Deferred);
+            assert!(eof_retry_needed(deferred, inner.lock().unwrap().is_playing));
+
+            tickets.abandon_play(pending);
+            let advanced = resolve_natural_eof(&inner, Some(load_id), true, || {
+                let (outcome, _) = advance_with_tickets::<()>(
+                    &tickets,
+                    NextTransition::Source(source),
+                    |current, _| {
+                        assert!(current());
+                        Ok(AdvanceAttempt::Completed(()))
+                    },
+                )?;
+                Ok(outcome)
+            })
+            .unwrap();
+            assert_eq!(advanced, NaturalEofResolution::Advanced);
+        }
     }
 }

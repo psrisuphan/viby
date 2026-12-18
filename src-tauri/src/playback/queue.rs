@@ -45,7 +45,7 @@ pub(crate) struct PreloadToken {
     revision: QueueRevision,
     signal: Arc<AtomicU64>,
     armed: Arc<AtomicBool>,
-    hold_until_promoted: bool,
+    hold_until_promoted: Arc<AtomicBool>,
 }
 
 impl PreloadToken {
@@ -54,9 +54,15 @@ impl PreloadToken {
     }
 
     /// Replacement preloads appended behind a stale queued source must stay
-    /// silent until promotion commits their cursor and player state.
-    pub(crate) fn hold_until_promotion(&mut self) {
-        self.hold_until_promoted = true;
+    /// silent until promotion commits their cursor and player state. The flag
+    /// is shared with every clone so a live runtime can silence an already
+    /// appended normal preload when a pending explicit play must defer it.
+    pub(crate) fn hold_until_promotion(&self) {
+        self.hold_until_promoted.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_held_until_promotion(&self) -> bool {
+        self.hold_until_promoted.load(Ordering::Acquire)
     }
 
     pub(crate) fn gate_state(&self) -> PreloadGateState {
@@ -64,7 +70,7 @@ impl PreloadToken {
             PreloadGateState::Audible
         } else if !self.is_current() {
             PreloadGateState::Stale
-        } else if self.hold_until_promoted {
+        } else if self.is_held_until_promotion() {
             PreloadGateState::Held
         } else {
             PreloadGateState::Audible
@@ -108,7 +114,7 @@ impl QueueOrderRevision {
             revision: self.current(),
             signal: Arc::clone(&self.signal),
             armed: Arc::new(AtomicBool::new(true)),
-            hold_until_promoted: false,
+            hold_until_promoted: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -179,8 +185,11 @@ impl PlaybackQueue {
     }
 
     /// Restore a queue snapshot without losing preload invalidation state.
+    /// Keep the current revision: mutations performed inside a rolled-back
+    /// transaction may already have been observed as Stale by a preload gate,
+    /// and republishing the snapshot revision would revive a dropped source.
     pub(crate) fn restore(&mut self, snapshot: PlaybackQueue) {
-        *self = snapshot;
+        self.data = snapshot.data;
         self.order_revision.publish();
     }
 
@@ -1058,6 +1067,38 @@ mod tests {
         q.repeat_mode = RepeatMode::Off;
         let next = q.next(false);
         assert!(next.is_none());
+    }
+
+    #[test]
+    fn restore_does_not_revive_preload_tokens_invalidated_during_transaction() {
+        let mut q = PlaybackQueue::new();
+        q.replace(vec![
+            make_track("A", "A"),
+            make_track("B", "B"),
+            make_track("C", "C"),
+        ]);
+        let snapshot = q.clone();
+        let (token, _) = q.preload_candidate().unwrap();
+
+        q.remove(1);
+        assert!(!token.is_current());
+        q.restore(snapshot);
+
+        assert!(
+            !token.is_current(),
+            "rolling back the edit must not republish the old preload revision"
+        );
+        assert!(q.commit_preloaded_next(token).is_none());
+        assert_eq!(q.get_current_index(), Some(0));
+
+        let (fresh, candidate) = q.preload_candidate().unwrap();
+        assert_eq!(candidate.id, "B");
+        assert_eq!(
+            q.commit_preloaded_next(fresh)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+        assert_eq!(q.get_current_index(), Some(1));
     }
 
     #[test]

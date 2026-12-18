@@ -386,6 +386,33 @@ mod preload_gate_tests {
     }
 
     #[test]
+    fn holding_runtime_token_clone_silences_attached_preload_until_promotion() {
+        let mut queue = PlaybackQueue::new();
+        queue.replace(vec![test_track("A", 10.0), test_track("B", 20.0)]);
+        let (token, _) = queue.preload_candidate().unwrap();
+        let mut source = PreloadGate::new(
+            TestSource {
+                samples: vec![0.5, 0.5].into_iter(),
+            },
+            token.clone(),
+        );
+
+        assert_eq!(source.next(), Some(0.5));
+        token.hold_until_promotion();
+        assert_eq!(token.gate_state(), PreloadGateState::Held);
+        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(source.next(), Some(0.0));
+
+        assert_eq!(
+            queue
+                .commit_preloaded_next(token)
+                .map(|track| track.id.as_str()),
+            Some("B")
+        );
+        assert_eq!(source.next(), Some(0.5));
+    }
+
+    #[test]
     fn invalidated_held_replacement_terminates_without_sound_before_promotion() {
         let mut queue = PlaybackQueue::new();
         queue.replace(vec![
@@ -393,7 +420,7 @@ mod preload_gate_tests {
             test_track("B", 20.0),
             test_track("C", 30.0),
         ]);
-        let (mut token, _) = queue.preload_candidate().unwrap();
+        let (token, _) = queue.preload_candidate().unwrap();
         token.hold_until_promotion();
         let mut source = PreloadGate::new(
             TestSource {
