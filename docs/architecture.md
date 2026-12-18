@@ -105,21 +105,47 @@ A user can add a folder or start a rescan. On startup the main shell records a
 missing auto-scan timestamp or checks whether an existing timestamp is due.
 This is not a continuous filesystem watcher.
 
-1. [Library commands](../src-tauri/src/commands/library.rs) acquire the scan
-   guard. A competing scan returns a busy error without sending a second
-   stream of progress events. Root mutations share the guard.
-2. The scanner walks configured roots. It retains each root's traversal
-   outcome while deduplicating file work across overlapping roots.
-3. File fingerprints help identify unchanged tracks. Bounded tasks extract
-   metadata for files requiring work. Writes update the index; the entire
-   scan is not a single all-or-nothing transaction.
-4. Pruning requires sufficient evidence that a file disappeared. Failed
-   traversals and metadata errors protect affected roots. An empty root or
-   an existing subtree with no supported audio can indicate an unavailable
-   mount. Old entries can therefore remain after the last file is removed.
-   Healthy roots can still reconcile. Explicitly removing a root preserves
-   tracks covered by another configured root.
-5. The backend invalidates cached artwork before terminal notification.
+1. [Library commands](../src-tauri/src/commands/library.rs) acquire an owned
+   scan guard. A competing scan returns a busy error without sending a second
+   stream of progress events. Root mutations share the guard. The guard stays
+   held through terminal events; if the command caller is cancelled,
+   worker-held guard clones keep it until blocking SQLite work finishes.
+2. The scanner walks configured roots recursively and follows symbolic links,
+   retaining the lexical paths returned by the walk rather than canonical
+   target paths. A traversal error fails that root as a whole. Exact lexical
+   duplicates across overlapping roots are processed once, but each root keeps
+   its full list for reconciliation. Directories with no supported audio
+   beneath them are recorded as audio-empty subtrees. Root snapshots, alias
+   reconciliation, batch upserts, pruning and play-history clearing run on
+   blocking workers, not the async executor.
+3. [Path identity](../src-tauri/src/library/path_identity.rs) keeps each stored
+   lexical `file_path` as the track identity. Canonical targets are used only
+   to recognize multiple spellings of one physical file when admitting new
+   tracks and reconciling duplicate legacy rows; existing paths and IDs are
+   never re-keyed. New aliases are collapsed to one occurrence, preferring a
+   directly walked spelling over a symlink alias (otherwise lexical order).
+   Legacy duplicate rows are merged in one transaction: the survivor keeps its
+   path and ID, inherits metadata and normalization provenance, playlist
+   entries, play history and the newer EQ override, and the EQ mirror cache is
+   updated transactionally with the merge.
+4. Duplicate-alias reconciliation publishes play-history aliases and rekeys
+   live player and queue references under the transition lock through commit,
+   reconciliation and publication. A failed history-alias install or merge
+   rolls the aliases and playback references back before the lock is released.
+5. File fingerprints identify unchanged tracks. Bounded tasks extract metadata
+   for files requiring work; writes update the index, and the scan is not one
+   all-or-nothing transaction. Committed upsert counts are still reported if
+   pruning later fails.
+6. Pruning requires sufficient evidence that a file disappeared. Failed
+   traversals protect their unseen paths, but a completed successful non-empty
+   descendant root proves missing paths within its own scope so those can be
+   pruned. Audio-empty subtrees, empty roots and metadata-error roots protect
+   tracks from pruning. Healthy roots can still reconcile. Explicitly removing
+   a root preserves tracks covered by another configured root and removes only
+   the remaining tracks and their cascaded rows transactionally.
+7. The backend invalidates the artwork cache before terminal notification: it
+   advances the cache epoch, bumps the cross-webview artwork revision and emits
+   `artwork-cache-invalidated` to every window, including after partial scans.
    [Scan presentation](../src/features/library/scanOutcome.ts) translates
    progress and failures for the shell. A terminal event is not evidence that
    every folder succeeded; inspect the per-root outcomes and committed counts.
@@ -131,17 +157,32 @@ This is not a continuous filesystem watcher.
   This differs from filtering a list already loaded in a view.
 - A saved playlist stores ordered entries. An entry ID identifies one
   occurrence; a track ID identifies the recording in the library. Two entries
-  can reference the same track. [Playlist writes](../src-tauri/src/library/database/playlists.rs)
+  can reference the same track, and playlist rows are read with their stable
+  entry IDs so duplicate tracks remain distinct. [Playlist writes](../src-tauri/src/library/database/playlists.rs)
   use transactions for multi-step additions, removals and reordering.
   Playing a playlist creates a playback order. Editing the queue does not
-  rewrite that playlist.
+  rewrite that playlist. Webview writes are serialized through one promise
+  chain, and list refreshes carry a read token and mutation revision. A
+  snapshot invalidated by a local mutation is retried; a superseded read
+  cannot overwrite a newer snapshot. Created playlists are inserted in
+  SQLite `NOCASE` order. Deleting an active playlist navigates away only if
+  the active selection still refers to that playlist.
 - [Artwork requests](../src/shared/hooks/useArtwork.ts) use a track ID, size
-  (128, 384 or 768 pixels) and revision. The local Tauri protocol resolves
-  the source and returns image bytes, not a public URL. Missing artwork
-  returns 404; read failures return 500. Responses specify `no-store`.
-  The [native cache](../src-tauri/src/app/state.rs) limits both entry count
-  and bytes. Clearing it increments an epoch, so an older read cannot refill
-  the cache after invalidation. Discord lookups use a separate cache.
+  (128, 384 or 768 pixels) and a webview cache revision. On Windows the
+  webview fetches bytes through the typed IPC command; elsewhere the local
+  `viby-artwork://` protocol resolves the source and returns image bytes, not
+  a public URL. Missing artwork returns 404; read failures return 500.
+  Responses specify `no-store`. The [native cache](../src-tauri/src/app/state.rs)
+  limits both entry count and bytes and tracks two values: an epoch advanced on
+  every clear (including memory-pressure clears when the main window hides)
+  and an explicit revision advanced only by content invalidation (scan
+  completion and Settings storage clearing). An older read carries its epoch
+  and cannot refill the cache after a clear. Explicit invalidation emits
+  `artwork-cache-invalidated` to every webview and returns the new revision;
+  each webview clears its local URL/data-URL sets, refreshes mounted covers and
+  reconciles the backend revision on startup, focus and visibility change.
+  A backend clear failure is reported rather than masked by local clearing.
+  Discord lookups use a separate cache.
 
 ## 5. Playback and concurrency
 
@@ -164,9 +205,14 @@ not decide which track wins.
    order intact. The requested index is selected in input order before
    shuffling upcoming entries. Acceptance by the player is not proof that
    the operating system has delivered audio.
-5. The runtime publishes the resulting state. A view must not set the active
-   track merely because a command promise resolved: stale work can finish
-   without changing playback.
+5. An explicit play request only takes source ownership when its load commits.
+   Cancellation, superseded preparation or a failed load leaves or restores
+   the previous live source ownership. A failed load clears state only for its
+   own load ID and advances the progress generation and sequence, so a stale
+   failure cannot overwrite a newer load. Stop is a transport barrier that
+   revokes source ownership. The runtime publishes the resulting state; a view
+   must not set the active track merely because a command promise resolved:
+   stale work can finish without changing playback.
 
 [External file launches](../src-tauri/src/app/external_launch.rs) also take
 a ticket before worker dispatch. The worker resolves supported paths, reuses
@@ -193,13 +239,23 @@ File → decoder → normalization → EQ → Rodio sink (volume) → audio outp
   are applied through native parameters; an indexed track can have its own
   override. [DSP](../src-tauri/src/audio/dsp.rs) handles filtering, preamp
   gain and peak limiting. These stages are distinct from the volume control.
-- A compatible preloaded source can be appended for a natural transition.
-  The sample rate and channel count must match. Preload failure, incompatible
-  formats or silence encoded in a file can produce an audible boundary.
+- A compatible preloaded occurrence can be appended for a natural transition.
+  Its token captures the queue order revision and occurrence identity; queue
+  edits that change order or identity invalidate it, while metadata-only
+  refreshes preserve it. A pending explicit play holds or defers handoff; a
+  failed or cancelled play restores source ownership and lets EOF retry. Stop
+  revokes ownership. Gapless promotion commits the queue cursor, occurrence and
+  active per-source EQ together under the transition lock and records history
+  only for the committed occurrence. The sample rate and channel count must
+  match. Preload failure, incompatible formats or silence encoded in a file can
+  produce an audible boundary.
 - [Queue advancement](../src-tauri/src/playback/advance.rs) coordinates the
-  selected entry with playback. Natural completion observes the current
-  ticket instead of issuing a newer user request. Explicit actions can
-  supersede pending automatic work.
+  selected entry with playback. Natural completion uses its source's transport
+  ownership instead of issuing a newer user request. Queue-only edits cannot
+  revoke the live source or Stop; Stop or a newer transport request supersedes
+  automatic advancement, and failed or cancelled explicit work restores
+  ownership for an EOF retry. Explicit actions can supersede pending automatic
+  work.
 
 ### 5.3 Returning state to the UI
 
@@ -212,14 +268,22 @@ late initial read from simply overwriting newer events.
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Playback state         | Apply accepted track and control snapshots, coalescing view updates by animation frame.                                   |
 | Playback progress      | Compare generation and sequence before advancing the separate progress store. A seek may legitimately move time backward. |
-| Queue changed          | Replace ordered tracks and cursor together.                                                                               |
-| Queue position changed | Move the cursor without transferring every track again.                                                                   |
+| Queue changed          | Apply the tracks and cursor portions accepted by backend `revision`; a cursor-only acceptance keeps existing tracks.      |
+| Queue position changed | If its backend `revision` is not older than the latest cursor revision, move the cursor without replacing the tracks.     |
+
+Queue events and snapshots carry a backend `revision`. The webview keeps
+independent latest accepted queue and cursor revisions, so a cursor-only event
+can arrive before the first full queue snapshot without discarding tracks, and
+a delayed response cannot overwrite a newer queue or cursor portion.
 
 [Play history](../src-tauri/src/library/play_history.rs) follows a different
 rule. The bounded writer processes accepted plays and clear requests in FIFO
-order. A clear between two plays must not erase the later play. Recording
-does not wait for a database write; saturation or shutdown timeout can
-leave plays unrecorded. History is not a durable acknowledgment of playback.
+order. A clear between two plays must not erase the later play. During
+duplicate-alias reconciliation, alias mappings let already-queued records for a
+merged duplicate ID land under the survivor and are rolled back if the merge
+fails. Recording does not wait for a database write; saturation or shutdown
+timeout can leave plays unrecorded. History is not a durable acknowledgment of
+playback.
 
 ## 6. EQ and optional integrations
 
@@ -230,15 +294,33 @@ online database supplies measurements, not a remote optimization service.
 blocking worker and returns a proposed filter set. Calculation is separate
 from changing the live EQ or saving a preset.
 
+The global EQ profile is a live parameter block shared with the audio path;
+each active or preloaded source has its own EQ view that inherits the global
+profile, mode, topology and oversampling until a per-track override is
+attached. Persisted overrides live in `track_eq_overrides` with a pre-resolved
+in-memory mirror in [the database](../src-tauri/src/library/database.rs). The
+mirror is kept matched to SQLite saves and deletes and is evicted when a track
+is deleted, pruned, removed with a folder or merged as an alias. Save and
+delete commands hold the database lock across persistence and runtime apply so
+concurrent operations cannot commit persistence and audio updates in opposite
+orders; runtime apply changes only the matching active or preloaded source.
+Preview and clear are bound to the active track identity. The Track EQ modal is
+keyed to the loaded track, serializes operations, and ignores stale responses
+or failures that belong to a previous target. Gapless handoff promotes the
+preloaded source's EQ together with the queue occurrence.
+
 Playback state also drives tray status, system media controls and optional
-[Discord presence](../src-tauri/src/app/presence.rs). The latter can request
-public artwork and links independently of the local artwork protocol.
-A failed remote lookup is not a reason to reject a local playback request.
-Presence events are handed to a dedicated worker so slow Discord IPC cannot
-stall playback emission; publication checks lifecycle authorization without
-holding its lock across the native send, and disabling presence clears pending
-state once the RPC lock is available. For network recipients and stored
-results see the [local data guide](../README.md#local-data--logs).
+[Discord presence](../src-tauri/src/app/presence.rs). Rich Presence publication
+and artwork lookup are bound to a lifecycle state that tracks enabled state,
+generation and publication revision. Enabling captures current playback at a
+boundary so pre-enable queued events are rejected without dropping concurrent
+newer state; disabling invalidates pending work and clears pending publication
+once the RPC lock is available. Consent is rechecked before lookup attempts,
+including the album fallback, and before publishing results. Presence events
+go to a dedicated worker so slow Discord IPC cannot stall playback emission,
+and stale failed/successful sends are reconciled against the actual remote
+state. A failed remote lookup never affects local playback. For network
+recipients and stored results see the [local data guide](../README.md#local-data--logs).
 
 The [native metadata worker](../src-tauri/src/integrations/media.rs) is
 registered before system media controls become available and after the
@@ -261,14 +343,15 @@ behavior, or how quickly the system UI displays or clears a cover.
 
 ## 7. Verification boundaries
 
-| Change                 | Minimum evidence to collect                                                                                                                                           |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command or event shape | Regenerate and check bindings, build the frontend and exercise both the command result and subsequent events.                                                         |
-| Scan or migration      | Use a disposable database and fixtures for overlapping roots, unreadable paths, partial writes and failed upgrades. Check preserved records, not only success counts. |
-| Playback or queue      | Test competing requests, failed preparation, duplicate entries, stop during load and stale snapshots. Verify device behavior in a native build.                       |
-| Window or integration  | Test visibility, restoration and exit on affected platforms. Check the disabled path and review any new data disclosure.                                              |
+| Change                 | Minimum evidence to collect                                                                                                                                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command or event shape | Regenerate and check bindings, build the frontend and exercise both the command result and subsequent events.                                                                                                        |
+| Scan or migration      | Use a disposable database and fixtures for overlapping roots, symlink aliases, duplicate legacy rows, unreadable nested paths, partial writes and failed upgrades. Check preserved records, not only success counts. |
+| Playback, queue and EQ | Test competing requests, failed preparation, preload/Stop races, duplicate entries, per-track EQ previews and stale snapshots. Verify device behavior in a native build.                                             |
+| Window or integration  | Test visibility, restoration, cross-webview artwork refresh and exit on affected platforms. Check the disabled path and review any new data disclosure.                                                              |
 
 The [browser harness](../tests/browser/) substitutes IPC and cannot validate
 native permissions, audio hardware, desktop services or installation.
 See [contributor checks](../CONTRIBUTING.md), [coding standards](coding-standards.md),
-[native smoke checks](native-smoke.md) and the [release procedure](releasing.md).
+[native smoke checks](native-smoke.md), the [installed-app benchmark](native-benchmark.md)
+and the [release procedure](releasing.md).

@@ -12,8 +12,9 @@ Release Drafter prepares notes, not approval to distribute.
    `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. Regenerate lockfiles
    with their package managers and review the diff.
 3. Run `node scripts/release-version.mjs vX.Y.Z` with the proposed tag.
-   Request the full matrix with the `release-bundle` PR label. Wait for reviews,
-   security checks and CI before merging.
+   Request the full matrix with the `release-bundle` PR label. Wait for
+   applicable checks and automation; reviews are optional, but address any
+   actionable review comments before merging.
 4. From a clean checkout of the approved main commit, verify the SHA and
    version again. Only with release approval, create and push a new annotated
    `vX.Y.Z` tag at that SHA. Never move a published tag.
@@ -54,7 +55,9 @@ Checksums detect changed bytes; they do not prove publisher identity.
   `node scripts/release-bundles.mjs <runner> <bundleRoot> <emptyOutputDir>`
   using the runner names above. Signing changes hashes: verify the new
   manifests and run [native smoke checks](native-smoke.md) on the exact
-  deliverables. Stop on failures or missing checks.
+  deliverables. Use the [installed-app benchmark protocol](native-benchmark.md)
+  when startup, resource-use or window-reuse measurements are part of the
+  release comparison. Stop on failures or missing checks.
 - Review the draft against the approved tag and SHA. Attach only the verified
   installers and uniquely named manifests (e.g. `SHA256SUMS-macOS`). Confirm
   release approval before publishing. Download the published files and verify
