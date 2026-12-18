@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -868,21 +869,12 @@ async fn run_guarded_library_scan(
         let history_app = history_app.clone();
         let playback_app = playback_app.clone();
         let alias_keys: Vec<String> = aliases.keys().cloned().collect();
-        let mut history_installed = false;
-        if let Some(writer) = history_app.try_state::<PlayHistoryWriter>() {
-            writer.install_track_aliases(aliases).map_err(|error| {
-                AppError::Other(format!(
-                    "Failed to install play-history track aliases: {error}"
-                ))
-            })?;
-            history_installed = true;
-        }
-        let commit_app = playback_app.clone();
-        let commit_replacements = replacements.clone();
+        let history_installed = Arc::new(AtomicBool::new(false));
+        let rollback_history_installed = Arc::clone(&history_installed);
         let rollback_history_app = history_app.clone();
         let rollback_alias_keys = alias_keys.clone();
         let rollback_action = idempotent_rollback(move || {
-            if history_installed
+            if rollback_history_installed.load(Ordering::SeqCst)
                 && let Some(writer) = rollback_history_app.try_state::<PlayHistoryWriter>()
                 && let Err(error) = writer.remove_track_aliases(&rollback_alias_keys)
             {
@@ -891,11 +883,31 @@ async fn run_guarded_library_scan(
         });
         let rollback_for_commit = Arc::clone(&rollback_action);
         let rollback_for_remap = Arc::clone(&rollback_action);
+        let commit_app = playback_app.clone();
+        let commit_replacements = replacements.clone();
+        let install_app = history_app.clone();
+        let install_aliases = aliases.clone();
         Ok(AliasRemap::new(
             Box::new(move |apply| {
+                let install_app = install_app.clone();
+                let install_aliases = install_aliases.clone();
+                let installed = Arc::clone(&history_installed);
                 metadata_refresh::rekey_playback_track_aliases_with_commit(
                     &commit_app,
                     &commit_replacements,
+                    move || {
+                        if let Some(writer) = install_app.try_state::<PlayHistoryWriter>() {
+                            writer
+                                .install_track_aliases(&install_aliases)
+                                .map_err(|error| {
+                                    AppError::Other(format!(
+                                        "Failed to install play-history track aliases: {error}"
+                                    ))
+                                })?;
+                            installed.store(true, Ordering::SeqCst);
+                        }
+                        Ok(())
+                    },
                     move || rollback_for_commit(),
                     apply,
                 )

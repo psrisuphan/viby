@@ -270,18 +270,30 @@ pub(crate) fn reconcile_committed_playback_tracks_for_tests(
 }
 
 /// Runs the whole alias merge transition under one playback transition lock:
-/// provisional rekey, database merge commit, post-commit reconciliation and
-/// publication. Playback actions therefore either finish before the rekey or
-/// observe the committed merged state, never the half-merged window.
-fn apply_playback_alias_merge<T>(
-    player: &AudioPlayer,
-    queue: &QueueState,
+/// history alias publication, provisional rekey, database merge commit,
+/// post-commit reconciliation and publication. Playback actions therefore
+/// either finish before history aliases are published or observe the committed
+/// merged state or rolled-back aliases, never the half-merged window.
+fn apply_playback_alias_merge_with_install<T>(
+    playback: Option<(&AudioPlayer, &QueueState)>,
     replacements: &HashMap<String, Track>,
+    install_aliases: impl FnOnce() -> Result<(), AppError>,
     publish: impl Fn(MetadataRefresh),
     on_failure: impl FnOnce(),
     commit: impl FnOnce() -> Result<(T, HashMap<String, Track>), AppError>,
 ) -> Result<T, AppError> {
-    if replacements.is_empty() {
+    let _transition = match lock_playback_transition() {
+        Ok(transition) => transition,
+        Err(error) => {
+            on_failure();
+            return Err(error);
+        }
+    };
+    if let Err(error) = install_aliases() {
+        on_failure();
+        return Err(error);
+    }
+    let Some((player, queue)) = playback.filter(|_| !replacements.is_empty()) else {
         return match commit() {
             Ok((value, _)) => Ok(value),
             Err(error) => {
@@ -289,13 +301,6 @@ fn apply_playback_alias_merge<T>(
                 Err(error)
             }
         };
-    }
-    let _transition = match lock_playback_transition() {
-        Ok(transition) => transition,
-        Err(error) => {
-            on_failure();
-            return Err(error);
-        }
     };
     let (rekey_refresh, snapshot) =
         match rekey_playback_tracks_from_replacements(player, queue, replacements) {
@@ -340,6 +345,24 @@ fn apply_playback_alias_merge<T>(
     }
 }
 
+fn apply_playback_alias_merge<T>(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+    publish: impl Fn(MetadataRefresh),
+    on_failure: impl FnOnce(),
+    commit: impl FnOnce() -> Result<(T, HashMap<String, Track>), AppError>,
+) -> Result<T, AppError> {
+    apply_playback_alias_merge_with_install(
+        Some((player, queue)),
+        replacements,
+        || Ok(()),
+        publish,
+        on_failure,
+        commit,
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn apply_playback_alias_merge_for_tests<T>(
     player: &AudioPlayer,
@@ -357,47 +380,33 @@ pub(crate) fn apply_playback_alias_merge_for_tests<T>(
     )
 }
 
-/// Re-key live player and queue references to the survivor's merged records,
-/// run the database merge commit, reconcile the live references with the
-/// committed rows, and publish all changes while holding the transition lock.
+/// Publish history track aliases, re-key live player and queue references to
+/// the survivor's merged records, run the database merge commit, reconcile the
+/// live references with the committed rows, and publish all changes while
+/// holding the transition lock. Alias installation itself happens under the
+/// same lock so a failed merge can roll it back before playback observes it.
 pub(crate) fn rekey_playback_track_aliases_with_commit(
     app: &AppHandle,
     replacements: &HashMap<String, Track>,
+    install_aliases: impl FnOnce() -> Result<(), AppError>,
     on_failure: impl FnOnce(),
     commit: impl FnOnce() -> Result<DuplicateAliasMerge, AppError>,
 ) -> Result<usize, AppError> {
-    if replacements.is_empty() {
-        return match commit() {
-            Ok(merge) => Ok(merge.removed_tracks),
-            Err(error) => {
-                on_failure();
-                Err(error)
-            }
-        };
-    }
-    let Some(player) = app.try_state::<AudioPlayer>() else {
-        return match commit() {
-            Ok(merge) => Ok(merge.removed_tracks),
-            Err(error) => {
-                on_failure();
-                Err(error)
-            }
-        };
+    let player = app.try_state::<AudioPlayer>();
+    let queue = app.try_state::<QueueState>();
+    let playback = match (player.as_ref(), queue.as_ref()) {
+        (Some(player), Some(queue)) => Some((player.inner(), queue.inner())),
+        _ => None,
     };
-    let Some(queue) = app.try_state::<QueueState>() else {
-        return match commit() {
-            Ok(merge) => Ok(merge.removed_tracks),
-            Err(error) => {
-                on_failure();
-                Err(error)
-            }
-        };
-    };
-    apply_playback_alias_merge(
-        &player,
-        &queue,
+    apply_playback_alias_merge_with_install(
+        playback,
         replacements,
-        |refresh| publish_metadata_refresh(app, &player, &queue, refresh),
+        install_aliases,
+        |refresh| {
+            if let Some((player, queue)) = playback {
+                publish_metadata_refresh(app, player, queue, refresh);
+            }
+        },
         on_failure,
         || {
             let DuplicateAliasMerge {
@@ -1401,6 +1410,142 @@ mod metadata_refresh_tests {
         let queue_tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
         assert_eq!(queue_tracks.len(), 1);
         assert_eq!(queue_tracks[0].id, duplicate.id);
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn failed_alias_merge_blocks_play_until_history_aliases_roll_back() {
+        use crate::error::AppError;
+        use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
+        use crate::playback::transition::{
+            lock_playback_transition, playback_transition_is_locked,
+            serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let duplicate = track("duplicate", "Duplicate title");
+        let survivor = track("survivor", "Survivor title");
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let db = Database::open(":memory:").expect("open library database");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+        db.upsert_track(&survivor).expect("seed survivor");
+        let writer = Arc::new(PlayHistoryWriter::new(db.clone()).expect("start history writer"));
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-alias-history-barrier-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 5.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        let aliases = HashMap::from([(duplicate.id.clone(), survivor.id.clone())]);
+        let alias_keys = vec![duplicate.id.clone()];
+        let (install_done_tx, install_done_rx) = mpsc::channel();
+        let (release_install_tx, release_install_rx) = mpsc::channel();
+        let (play_started_tx, play_started_rx) = mpsc::channel();
+        let (play_done_tx, play_done_rx) = mpsc::channel();
+        let rolled_back = Arc::new(AtomicBool::new(false));
+        let played_after_rollback = Arc::new(AtomicBool::new(false));
+        let outcome = thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let replacements_ref = &replacements;
+            let install_writer = Arc::clone(&writer);
+            let rollback_writer = Arc::clone(&writer);
+            let rolled_back_merge = Arc::clone(&rolled_back);
+            let merge = scope.spawn(move || {
+                super::apply_playback_alias_merge_with_install::<()>(
+                    Some((player_ref, queue_ref)),
+                    replacements_ref,
+                    move || {
+                        assert!(playback_transition_is_locked());
+                        install_writer
+                            .install_track_aliases(&aliases)
+                            .expect("install history aliases");
+                        install_done_tx.send(()).expect("signal alias installation");
+                        release_install_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for commit failure");
+                        Ok(())
+                    },
+                    |_| {
+                        assert!(playback_transition_is_locked());
+                    },
+                    move || {
+                        assert!(playback_transition_is_locked());
+                        rollback_writer
+                            .remove_track_aliases(&alias_keys)
+                            .expect("roll back history aliases");
+                        rolled_back_merge.store(true, Ordering::SeqCst);
+                    },
+                    || {
+                        assert!(playback_transition_is_locked());
+                        Err::<((), HashMap<String, Track>), _>(AppError::Other(
+                            "injected merge failure".to_string(),
+                        ))
+                    },
+                )
+            });
+
+            install_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("aliases installed");
+            assert!(playback_transition_is_locked());
+
+            let play_writer = Arc::clone(&writer);
+            let played_after_rollback_play = Arc::clone(&played_after_rollback);
+            let rolled_back_play = Arc::clone(&rolled_back);
+            let play = scope.spawn(move || {
+                play_started_tx.send(()).expect("signal play attempt");
+                let _transition = lock_playback_transition().expect("transition lock");
+                assert!(rolled_back_play.load(Ordering::SeqCst));
+                play_writer
+                    .try_record_play("duplicate", "play_track")
+                    .expect("record play");
+                played_after_rollback_play.store(true, Ordering::SeqCst);
+                play_done_tx.send(()).expect("signal play recorded");
+            });
+            play_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("play attempted");
+            assert!(
+                play_done_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err(),
+                "playback must wait for the merge outcome before recording history"
+            );
+
+            release_install_tx
+                .send(())
+                .expect("release alias installation");
+            play_done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("play completes after rollback");
+            play.join().expect("play join");
+            merge.join().expect("merge join")
+        });
+
+        assert!(outcome.is_err());
+        assert!(rolled_back.load(Ordering::SeqCst));
+        assert!(played_after_rollback.load(Ordering::SeqCst));
+        assert_eq!(
+            writer.shutdown(),
+            PlayHistoryShutdownOutcome::Completed {
+                persisted_records: 1,
+                failed_records: 0,
+            }
+        );
+        let entries = db.play_history_entries_for_test().expect("play history");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, duplicate.id);
         let _ = std::fs::remove_file(prefs_path);
     }
 }
