@@ -30,6 +30,7 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
   useArtwork: () => ({ artworkUrl: null }),
 }));
 
+import { useToastStore } from "../../shared/state/toastStore";
 import PlayerBar from "./PlayerBar";
 import { usePlayerStore } from "./playerStore";
 
@@ -80,6 +81,7 @@ beforeEach(() => {
   mocks.preview.mockReset().mockResolvedValue(undefined);
   mocks.save.mockReset();
   vi.spyOn(console, "error").mockImplementation(() => {});
+  useToastStore.setState({ toasts: [] });
   usePlayerStore.setState({
     currentTrack: track,
     isPlaying: false,
@@ -585,6 +587,109 @@ describe("PlayerBar track EQ restore after failed load", () => {
       saved.preamp_db,
       saved.gains,
     );
+  });
+
+  it("skips a queued loaded-override Cancel restore after switching tracks", async () => {
+    const saved = savedOverride(true);
+    const trackB: Track = {
+      ...track,
+      id: "track-2",
+      title: "Track Two",
+      file_path: "/music/track-2.mp3",
+    };
+    let resolveInitialPreview!: () => void;
+    const initialPreview = new Promise<void>((resolve) => {
+      resolveInitialPreview = resolve;
+    });
+    mocks.get.mockResolvedValueOnce(saved).mockResolvedValueOnce(null);
+    mocks.preview.mockReset().mockReturnValueOnce(initialPreview);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Track EQ override active" }),
+    );
+    await screen.findByText("Overriding global EQ");
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalledTimes(1));
+
+    clickLastCancel();
+    await act(async () => {
+      usePlayerStore.setState({ currentTrack: trackB });
+    });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolveInitialPreview();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(mocks.preview).toHaveBeenCalledTimes(1);
+    expect(mocks.preview).not.toHaveBeenCalledWith(
+      trackB.id,
+      saved.enabled,
+      saved.preamp_db,
+      saved.gains,
+    );
+    expect(
+      useToastStore.getState().toasts.filter((toast) => toast.type === "error"),
+    ).toEqual([]);
+  });
+
+  it("suppresses a loaded-override Cancel restore failure after switching tracks", async () => {
+    const saved = savedOverride(true);
+    const trackB: Track = {
+      ...track,
+      id: "track-2",
+      title: "Track Two",
+      file_path: "/music/track-2.mp3",
+    };
+    let rejectRestore!: (error: Error) => void;
+    const restorePromise = new Promise<void>((_resolve, reject) => {
+      rejectRestore = reject;
+    });
+    mocks.get.mockResolvedValueOnce(saved).mockResolvedValueOnce(null);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Track EQ override active" }),
+    );
+    await screen.findByText("Overriding global EQ");
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        saved.enabled,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+
+    mocks.preview.mockReset().mockReturnValueOnce(restorePromise);
+    clickLastCancel();
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        saved.enabled,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+
+    await act(async () => {
+      usePlayerStore.setState({ currentTrack: trackB });
+    });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      rejectRestore(new Error("Track EQ target is no longer active."));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      useToastStore.getState().toasts.filter((toast) => toast.type === "error"),
+    ).toEqual([]);
   });
 
   it("does not refetch or touch runtime when Cancel follows no edit after a failed load", async () => {

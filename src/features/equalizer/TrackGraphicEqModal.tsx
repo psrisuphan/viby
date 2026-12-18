@@ -190,6 +190,7 @@ export default function TrackGraphicEqModal({
 
   const restoreAndClose = () => {
     if (persistedStateLoaded) {
+      const isRestoreCurrent = () => isCurrentTrack(track.id);
       const restore = trackOverride
         ? () =>
             previewTrackEqOverride(
@@ -199,9 +200,20 @@ export default function TrackGraphicEqModal({
               trackOverride.gains,
             )
         : () => clearTrackEqOverride(track.id);
-      void runActionWithFeedback(() => enqueueTrackEqOperation(restore), {
-        failureMessage: "Couldn't restore the previous EQ settings.",
-      });
+      void runActionWithFeedback(
+        () =>
+          enqueueTrackEqOperation(async () => {
+            if (!isRestoreCurrent()) return;
+            try {
+              await restore();
+            } catch (error) {
+              // A restore that races a track switch must not surface a stale
+              // failure toast on the newly active track.
+              if (isRestoreCurrent()) throw error;
+            }
+          }),
+        { failureMessage: "Couldn't restore the previous EQ settings." },
+      );
     } else if (hasExplicitEdit) {
       // An explicit edit previewed changes before the persisted override was
       // known. Refetch it on cancel so we restore the real saved state (or
