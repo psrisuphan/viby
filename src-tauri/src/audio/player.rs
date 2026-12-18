@@ -996,6 +996,7 @@ struct ReplacedTrackSlot {
 
 #[derive(Default)]
 pub(crate) struct PlayerTrackReferenceSnapshot {
+    progress_generation: u64,
     current: Option<ReplacedTrackSlot>,
     queued: Option<ReplacedTrackSlot>,
 }
@@ -1038,6 +1039,7 @@ fn replace_track_references_snapshot_in_state(
     replacements: &HashMap<String, Track>,
 ) -> PlayerTrackReferenceSnapshot {
     PlayerTrackReferenceSnapshot {
+        progress_generation: state.progress_generation,
         current: replace_track_reference_in_slot(
             &mut state.current_track,
             &mut state.current_path,
@@ -1071,6 +1073,12 @@ fn restore_track_references_in_state(
     state: &mut AudioPlayerInner,
     snapshot: &PlayerTrackReferenceSnapshot,
 ) -> bool {
+    // Any load, stop, or track transition after the provisional rekey means the
+    // live slot now reflects a newer user/runtime action and must not be rolled
+    // back to the pre-merge duplicate row.
+    if state.progress_generation != snapshot.progress_generation {
+        return false;
+    }
     let mut changed = false;
     if let Some(change) = snapshot.current.as_ref() {
         changed |= restore_track_reference_in_slot(

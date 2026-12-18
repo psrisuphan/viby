@@ -445,12 +445,36 @@ async fn run_bounded_scan_tasks<J, I, O, W, C>(
     }
 }
 
-type AliasRemapRollback = Box<dyn FnOnce() + Send>;
+type AliasRemapCallback = Box<dyn FnOnce() + Send>;
+
+struct AliasRemap {
+    on_commit: AliasRemapCallback,
+    on_rollback: AliasRemapCallback,
+}
+
+impl AliasRemap {
+    fn new(on_commit: AliasRemapCallback, on_rollback: AliasRemapCallback) -> Self {
+        Self {
+            on_commit,
+            on_rollback,
+        }
+    }
+
+    fn noop() -> Self {
+        Self::new(Box::new(|| {}), Box::new(|| {}))
+    }
+
+    fn commit(self) {
+        (self.on_commit)();
+    }
+
+    fn rollback(self) {
+        (self.on_rollback)();
+    }
+}
+
 type AliasRemapHook = Arc<
-    dyn Fn(
-            &HashMap<String, String>,
-            &HashMap<String, Track>,
-        ) -> Result<AliasRemapRollback, AppError>
+    dyn Fn(&HashMap<String, String>, &HashMap<String, Track>) -> Result<AliasRemap, AppError>
         + Send
         + Sync,
 >;
@@ -816,7 +840,7 @@ async fn run_guarded_library_scan(
     let playback_app = app.clone();
     let alias_hook: AliasRemapHook = Arc::new(move |aliases, replacements| {
         if aliases.is_empty() {
-            return Ok(Box::new(|| {}));
+            return Ok(AliasRemap::noop());
         }
         let history_app = history_app.clone();
         let playback_app = playback_app.clone();
@@ -847,15 +871,31 @@ async fn run_guarded_library_scan(
                 return Err(error);
             }
         };
-        Ok(Box::new(move || {
-            playback_rollback();
-            if history_installed
-                && let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
-                && let Err(error) = writer.remove_track_aliases(&alias_keys)
-            {
-                eprintln!("[LibraryScan] Failed to roll back play-history track aliases: {error}");
-            }
-        }))
+        let commit_app = playback_app.clone();
+        let commit_replacements = replacements.clone();
+        Ok(AliasRemap::new(
+            Box::new(move || {
+                if let Err(error) = metadata_refresh::reconcile_committed_playback_track_aliases(
+                    &commit_app,
+                    &commit_replacements,
+                ) {
+                    eprintln!(
+                        "[LibraryScan] Failed to reconcile playback references after alias commit: {error}"
+                    );
+                }
+            }),
+            Box::new(move || {
+                playback_rollback();
+                if history_installed
+                    && let Some(writer) = history_app.try_state::<PlayHistoryWriter>()
+                    && let Err(error) = writer.remove_track_aliases(&alias_keys)
+                {
+                    eprintln!(
+                        "[LibraryScan] Failed to roll back play-history track aliases: {error}"
+                    );
+                }
+            }),
+        ))
     });
     run_guarded_library_scan_with(
         &db,
@@ -1006,15 +1046,18 @@ where
             let mut canonical_targets = path_identity::CanonicalTargetCache::default();
             let plan = reader.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
             let replacements = plan.replacements();
-            let rollback: AliasRemapRollback = if let Some(hook) = alias_hook.as_ref() {
+            let remap = if let Some(hook) = alias_hook.as_ref() {
                 hook(plan.aliases(), &replacements)?
             } else {
-                Box::new(|| {})
+                AliasRemap::noop()
             };
             let reconciled = match reader.apply_duplicate_alias_reconciliation(&plan) {
-                Ok(reconciled) => reconciled,
+                Ok(reconciled) => {
+                    remap.commit();
+                    reconciled
+                }
                 Err(error) => {
-                    rollback();
+                    remap.rollback();
                     return Err(error.into());
                 }
             };
@@ -1701,7 +1744,7 @@ pub fn get_recently_added_tracks(db: State<'_, Database>) -> Result<Vec<Track>, 
 #[cfg(test)]
 mod tests {
     use super::{
-        AliasRemapHook, AliasRemapRollback, FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS,
+        AliasRemap, AliasRemapHook, FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS,
         OwnedScanGuard, STANDARD_ARTWORK_SIZE, ScanGuard, ScanIssue, ScanSummary,
         THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query, artwork_source_key, build_reveal_command,
         fetch_raw_artwork, fetch_sized_artwork, finish_scan, normalize_windows_explorer_path,
@@ -1858,8 +1901,7 @@ mod tests {
             let guard = OwnedScanGuard::from_release(move || release_lock.release());
             let events = Arc::new(Mutex::new(Vec::new()));
             let terminal_events = Arc::clone(&events);
-            let alias_hook: AliasRemapHook =
-                Arc::new(|_, _| Ok(Box::new(|| {}) as AliasRemapRollback));
+            let alias_hook: AliasRemapHook = Arc::new(|_, _| Ok(AliasRemap::noop()));
             let before_terminal_lock = Arc::clone(&lock);
             let terminal_lock = Arc::clone(&lock);
             let before_terminal_db = db.clone();
@@ -3108,7 +3150,7 @@ mod tests {
             move |aliases: &HashMap<String, String>, _replacements: &HashMap<String, Track>| {
                 hook_called_tx.send(()).unwrap();
                 scan_writer.install_track_aliases(aliases).unwrap();
-                Ok(Box::new(|| {}) as AliasRemapRollback)
+                Ok(AliasRemap::noop())
             },
         );
         let scan_db = db.clone();
@@ -3244,9 +3286,12 @@ mod tests {
             hook_writer.install_track_aliases(aliases).unwrap();
             let rollback_writer = Arc::clone(&hook_writer);
             let alias_keys: Vec<String> = aliases.keys().cloned().collect();
-            Ok(Box::new(move || {
-                rollback_writer.remove_track_aliases(&alias_keys).unwrap();
-            }) as AliasRemapRollback)
+            Ok(AliasRemap::new(
+                Box::new(|| {}),
+                Box::new(move || {
+                    rollback_writer.remove_track_aliases(&alias_keys).unwrap();
+                }),
+            ))
         });
         let scan_db = db.clone();
         let outcome = thread::spawn(move || {

@@ -126,7 +126,7 @@ fn rekey_playback_tracks_from_replacements(
     let (player_changed, player_snapshot) =
         player.replace_track_references_with_snapshot(replacements);
     let queue_update = {
-        let mut q = queue
+        let q = queue
             .0
             .lock()
             .map_err(|error| AppError::Other(error.to_string()));
@@ -175,6 +175,50 @@ fn restore_playback_tracks(
     })
 }
 
+fn committed_replacements(replacements: &HashMap<String, Track>) -> HashMap<String, Track> {
+    let mut committed = replacements.clone();
+    for track in replacements.values() {
+        committed.insert(track.id.clone(), track.clone());
+    }
+    committed
+}
+
+/// Re-reconcile live player and queue references under the playback transition
+/// lock after a duplicate merge commits. Any playback action that slipped into
+/// the rekey/commit window may have installed a pre-commit duplicate row or a
+/// survivor row with pre-merge metadata.
+fn reconcile_playback_tracks_after_commit(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+) -> Result<MetadataRefresh, AppError> {
+    if replacements.is_empty() {
+        return Ok(MetadataRefresh::unchanged());
+    }
+    let committed = committed_replacements(replacements);
+    let _transition = lock_playback_transition()?;
+    let (refresh, _snapshot) = rekey_playback_tracks_from_replacements(player, queue, &committed)?;
+    Ok(refresh)
+}
+
+pub(crate) fn reconcile_committed_playback_track_aliases(
+    app: &AppHandle,
+    replacements: &HashMap<String, Track>,
+) -> Result<(), AppError> {
+    if replacements.is_empty() {
+        return Ok(());
+    }
+    let Some(player) = app.try_state::<AudioPlayer>() else {
+        return Ok(());
+    };
+    let Some(queue) = app.try_state::<QueueState>() else {
+        return Ok(());
+    };
+    let refresh = reconcile_playback_tracks_after_commit(&player, &queue, replacements)?;
+    publish_metadata_refresh(app, &player, &queue, refresh);
+    Ok(())
+}
+
 /// Re-key live player and queue references to the survivor's merged records so
 /// the currently playing or queued duplicate IDs point at the row that will
 /// remain after reconciliation. Returns a rollback action for failed merges.
@@ -219,8 +263,8 @@ pub(crate) fn rekey_playback_track_aliases(
 #[cfg(test)]
 mod metadata_refresh_tests {
     use super::{
-        refresh_playback_metadata_from_database, rekey_playback_tracks_from_replacements,
-        restore_playback_tracks,
+        reconcile_playback_tracks_after_commit, refresh_playback_metadata_from_database,
+        rekey_playback_tracks_from_replacements, restore_playback_tracks,
     };
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
@@ -320,6 +364,275 @@ mod metadata_refresh_tests {
                 Some(duplicate.file_path.clone())
             )
         );
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn concurrent_play_during_rekey_merge_window_is_reconciled_after_commit() {
+        use crate::library::path_identity::CanonicalTargetCache;
+        use crate::playback::transition::lock_playback_transition;
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let directory =
+            std::env::temp_dir().join(format!("viby-concurrent-rekey-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(directory.join("nested")).expect("create temp directory");
+        let directory = directory.canonicalize().expect("canonical temp directory");
+        let target = directory.join("song.wav");
+        std::fs::write(&target, b"audio fixture").expect("write fixture");
+        let alias_path = directory.join("nested").join("..").join("song.wav");
+
+        let db = Database::open(":memory:").expect("open library database");
+        let mut survivor = track("survivor", "Survivor title");
+        survivor.file_path = target.to_string_lossy().into_owned();
+        survivor.date_added = "2024-01-01T00:00:00Z".to_string();
+        let mut duplicate = track("duplicate", "Duplicate title");
+        duplicate.file_path = alias_path.to_string_lossy().into_owned();
+        duplicate.date_added = "2024-02-01T00:00:00Z".to_string();
+        duplicate.replaygain_track_gain = Some(-5.0);
+        duplicate.replaygain_track_peak = Some(0.8);
+        duplicate.normalization_source = Some("replaygain".to_string());
+        duplicate.file_modified_unix = Some(20);
+        db.upsert_track(&survivor).expect("seed survivor");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+        let mut cache = CanonicalTargetCache::default();
+        let plan = db
+            .plan_duplicate_alias_reconciliation(&mut cache)
+            .expect("plan reconciliation");
+        let replacements = plan.replacements();
+        let merged = replacements
+            .get(&duplicate.id)
+            .expect("duplicate replacement")
+            .clone();
+        assert_eq!(merged.id, survivor.id);
+        assert_eq!(merged.normalization_source.as_deref(), Some("replaygain"));
+
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-concurrent-rekey-prefs-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        let (_refresh, _snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &queue, &replacements)
+                .expect("pre-commit rekey");
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            survivor.id
+        );
+
+        // Simulate play_track/play_tracks preparing the duplicate row from the
+        // pre-commit database, holding the transition lock while the merge
+        // commits, and installing the prepared duplicate afterward.
+        let (prepared_tx, prepared_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (installed_tx, installed_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let duplicate_id = duplicate.id.clone();
+            let db_ref = &db;
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let play = scope.spawn(move || {
+                let _transition = lock_playback_transition().expect("transition lock");
+                let duplicate_row = db_ref
+                    .get_track(&duplicate_id)
+                    .expect("read duplicate")
+                    .expect("duplicate still exists before commit");
+                prepared_tx.send(()).expect("signal prepared play");
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("wait for merge commit");
+                player_ref.seed_current_track_for_tests(duplicate_row.clone(), 0.0);
+                let mut q = queue_ref.0.lock().expect("queue lock");
+                q.play_now(duplicate_row);
+                installed_tx.send(()).expect("signal installed play");
+            });
+            prepared_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("play prepared duplicate row");
+            db.apply_duplicate_alias_reconciliation(&plan)
+                .expect("commit merge");
+            release_tx.send(()).expect("release play");
+            installed_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("play installed duplicate row");
+            play.join().expect("play thread join");
+        });
+
+        assert!(
+            db.get_track(&duplicate.id)
+                .expect("read duplicate")
+                .is_none()
+        );
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            duplicate.id
+        );
+
+        let refresh = reconcile_playback_tracks_after_commit(&player, &queue, &replacements)
+            .expect("post-commit reconcile");
+        assert!(refresh.player_changed);
+        let current = player.get_state().current_track.expect("current");
+        assert_eq!(current.id, survivor.id);
+        assert_eq!(current.normalization_source.as_deref(), Some("replaygain"));
+        assert_eq!(current.replaygain_track_gain, Some(-5.0));
+        let q = queue.0.lock().expect("queue lock");
+        assert_eq!(q.len(), 2);
+        assert!(q.get_tracks().iter().all(|track| {
+            track.id == survivor.id && track.normalization_source.as_deref() == Some("replaygain")
+        }));
+
+        drop(q);
+        drop(db);
+        let _ = std::fs::remove_file(prefs_path);
+        std::fs::remove_dir_all(directory).expect("remove temp directory");
+    }
+
+    #[test]
+    fn rollback_preserves_legitimate_survivor_playback_during_rekey_window() {
+        use std::collections::HashMap;
+
+        let survivor = track("survivor", "Survivor title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-survivor-rollback-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+        player.seed_current_track_for_tests(duplicate.clone(), 12.0);
+        let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+        queue.0.lock().expect("queue lock").add(duplicate.clone());
+
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let (_refresh, snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &queue, &replacements)
+                .expect("prekey");
+        assert_eq!(
+            player.get_state().current_track.expect("current").id,
+            survivor.id
+        );
+
+        // A legitimate user action during the window plays the survivor and
+        // replaces the queue with that play_tracks result.
+        player
+            .load_track(&survivor.file_path, survivor.clone())
+            .expect("play survivor");
+        queue
+            .0
+            .lock()
+            .expect("queue lock")
+            .replace(vec![survivor.clone()]);
+
+        let restored = restore_playback_tracks(&player, &queue, &snapshot).expect("rollback");
+        assert!(!restored.player_changed);
+        assert!(restored.queue_payload.is_none());
+        let current = player.get_state().current_track.expect("current");
+        assert_eq!(current.id, survivor.id);
+        assert_eq!(
+            queue
+                .0
+                .lock()
+                .expect("queue lock")
+                .get_tracks()
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["survivor"]
+        );
+
+        let _ = std::fs::remove_file(prefs_path);
+    }
+
+    #[test]
+    fn queue_reorder_and_removal_during_rekey_window_restore_by_entry_identity() {
+        use std::collections::HashMap;
+
+        let survivor = track("survivor", "Survivor title");
+        let duplicate = track("duplicate", "Duplicate title");
+        let other = track("other", "Other title");
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor.clone())]);
+        let prefs_path = std::env::temp_dir().join(format!(
+            "viby-queue-window-rollback-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let preferences = PlaybackPreferencesStore::open(&prefs_path);
+        let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+
+        let reordered = QueueState(Mutex::new(PlaybackQueue::new()));
+        {
+            let mut q = reordered.0.lock().expect("queue lock");
+            q.add(other.clone());
+            q.add(duplicate.clone());
+        }
+        let (_refresh, snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &reordered, &replacements)
+                .expect("prekey reordered queue");
+        reordered.0.lock().expect("queue lock").move_item(1, 0);
+        restore_playback_tracks(&player, &reordered, &snapshot).expect("rollback reorder");
+        assert_eq!(
+            reordered
+                .0
+                .lock()
+                .expect("queue lock")
+                .get_tracks()
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["duplicate", "other"]
+        );
+
+        let shifted = QueueState(Mutex::new(PlaybackQueue::new()));
+        {
+            let mut q = shifted.0.lock().expect("queue lock");
+            q.add(other.clone());
+            q.add(duplicate.clone());
+        }
+        let (_refresh, snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &shifted, &replacements)
+                .expect("prekey shifted queue");
+        shifted.0.lock().expect("queue lock").remove(0);
+        restore_playback_tracks(&player, &shifted, &snapshot).expect("rollback removal");
+        assert_eq!(
+            shifted
+                .0
+                .lock()
+                .expect("queue lock")
+                .get_tracks()
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["duplicate"]
+        );
+
+        let removed = QueueState(Mutex::new(PlaybackQueue::new()));
+        {
+            let mut q = removed.0.lock().expect("queue lock");
+            q.add(other.clone());
+            q.add(duplicate.clone());
+        }
+        let (_refresh, snapshot) =
+            rekey_playback_tracks_from_replacements(&player, &removed, &replacements)
+                .expect("prekey removed queue");
+        removed.0.lock().expect("queue lock").remove(1);
+        restore_playback_tracks(&player, &removed, &snapshot).expect("rollback removed entry");
+        assert_eq!(
+            removed
+                .0
+                .lock()
+                .expect("queue lock")
+                .get_tracks()
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["other"]
+        );
+
         let _ = std::fs::remove_file(prefs_path);
     }
 
