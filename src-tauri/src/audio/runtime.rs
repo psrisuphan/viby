@@ -344,38 +344,55 @@ pub(crate) fn promote_queued_track_for_tests(
     queue: &QueueState,
     sink_pos: f64,
 ) -> Result<bool, crate::error::AppError> {
-    let _transition = crate::playback::transition::lock_playback_transition()?;
+    promote_queued_track_for_tests_with_history(player, queue, sink_pos, |_| {})
+}
+
+#[cfg(test)]
+pub(crate) fn promote_queued_track_for_tests_with_history(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    sink_pos: f64,
+    record_history: impl FnOnce(&str),
+) -> Result<bool, crate::error::AppError> {
+    let transition = crate::playback::transition::lock_playback_transition()?;
     assert!(crate::playback::transition::playback_transition_is_locked());
-    player.with_inner_for_tests(|inner| {
-        let Ok(mut q) = queue.0.lock() else {
-            return Ok(false);
-        };
-        let Ok(mut state) = inner.lock() else {
-            return Ok(false);
-        };
-        let Some((token, candidate)) = q.preload_candidate() else {
-            return Ok(false);
-        };
-        let candidate_id = candidate.id.clone();
-        if state
-            .queued_track
-            .as_ref()
-            .is_none_or(|queued| queued.id != candidate_id)
-        {
-            return Ok(false);
-        }
-        let mut preload_token = Some(token.clone());
-        let outcome = apply_preload_handoff(
-            PreloadHandoff::Commit,
-            token,
-            &mut q,
-            &mut preload_token,
-            &mut state,
-            sink_pos,
-            true,
-        );
-        Ok(outcome.promoted.is_some())
-    })
+    let promoted =
+        player.with_inner_for_tests(|inner| -> Result<Option<String>, crate::error::AppError> {
+            let Ok(mut q) = queue.0.lock() else {
+                return Ok(None);
+            };
+            let Ok(mut state) = inner.lock() else {
+                return Ok(None);
+            };
+            let Some((token, candidate)) = q.preload_candidate() else {
+                return Ok(None);
+            };
+            let candidate_id = candidate.id.clone();
+            if state
+                .queued_track
+                .as_ref()
+                .is_none_or(|queued| queued.id != candidate_id)
+            {
+                return Ok(None);
+            }
+            let mut preload_token = Some(token.clone());
+            let outcome = apply_preload_handoff(
+                PreloadHandoff::Commit,
+                token,
+                &mut q,
+                &mut preload_token,
+                &mut state,
+                sink_pos,
+                true,
+            );
+            Ok(outcome.promoted.map(|(track_id, _)| track_id))
+        })?;
+    let Some(track_id) = promoted else {
+        drop(transition);
+        return Ok(false);
+    };
+    finish_gapless_promotion(transition, || record_history(&track_id));
+    Ok(true)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -773,6 +790,14 @@ pub(crate) fn run_audio_thread(
         last_recovery_attempt: None,
     }
     .run();
+}
+
+fn finish_gapless_promotion(
+    transition: std::sync::MutexGuard<'static, ()>,
+    publish_promotion: impl FnOnce(),
+) {
+    publish_promotion();
+    drop(transition);
 }
 
 impl AudioRuntime {
@@ -1913,9 +1938,13 @@ impl AudioRuntime {
         };
 
         if let Some((track_id, payload)) = promoted {
-            emit_queue_position_changed(&self.app_handle, &payload);
-            drop(transition);
-            record_play(&self.app_handle, &track_id);
+            finish_gapless_promotion(transition, || {
+                emit_queue_position_changed(&self.app_handle, &payload);
+                // Record history before releasing the transition lock so an
+                // alias merge cannot install aliases between promotion and the
+                // play record and then fail to roll them back in time.
+                record_play(&self.app_handle, &track_id);
+            });
             self.pending_state_emit = true;
             self.preload_next(false);
             false
@@ -3926,6 +3955,152 @@ mod tests {
     #[test]
     fn gapless_promotion_waits_for_successful_alias_merge_reconcile() {
         assert_promotion_waits_for_alias_merge(true);
+    }
+
+    #[test]
+    fn gapless_promotion_records_history_before_failed_alias_merge_rollback() {
+        use crate::error::AppError;
+        use crate::library::database::Database;
+        use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
+        use crate::models::Track;
+        use crate::playback::metadata_refresh::apply_playback_alias_merge_with_install_for_tests;
+        use crate::playback::transition::{
+            playback_transition_is_locked, serialize_playback_transition_test,
+        };
+        use std::collections::HashMap;
+        use std::sync::{Arc, mpsc};
+        use std::thread;
+        use std::time::Duration;
+
+        let _serial = serialize_playback_transition_test();
+        let (player, queue, prefs_path, duplicate, survivor) = promotion_fixture();
+        let db = Database::open(":memory:").expect("open library database");
+        db.upsert_track(&duplicate).expect("seed duplicate");
+        db.upsert_track(&survivor).expect("seed survivor");
+        let writer = Arc::new(PlayHistoryWriter::new(db.clone()).expect("start history writer"));
+        let replacements = HashMap::from([(duplicate.id.clone(), survivor)]);
+        let aliases = HashMap::from([(
+            duplicate.id.clone(),
+            replacements
+                .get(&duplicate.id)
+                .expect("replacement")
+                .id
+                .clone(),
+        )]);
+        let alias_keys = vec![duplicate.id.clone()];
+
+        let (record_entered_tx, record_entered_rx) = mpsc::channel();
+        let (release_record_tx, release_record_rx) = mpsc::channel();
+        let (merge_started_tx, merge_started_rx) = mpsc::channel();
+        let (merge_install_entered_tx, merge_install_entered_rx) = mpsc::channel();
+        let (promotion_tx, promotion_rx) = mpsc::channel();
+        let (merge_tx, merge_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            let player_ref = &player;
+            let queue_ref = &queue;
+            let record_writer = Arc::clone(&writer);
+            let promotion = scope.spawn(move || {
+                let result = super::promote_queued_track_for_tests_with_history(
+                    player_ref,
+                    queue_ref,
+                    2.0,
+                    move |track_id| {
+                        assert!(playback_transition_is_locked());
+                        record_entered_tx.send(()).expect("signal record entry");
+                        release_record_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for merge attempt");
+                        assert!(playback_transition_is_locked());
+                        record_writer
+                            .try_record_play(track_id, "gapless_promotion")
+                            .expect("record promotion");
+                    },
+                )
+                .expect("promotion succeeds");
+                promotion_tx.send(result).expect("signal promotion result");
+            });
+
+            record_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("promotion holds transition during history record");
+
+            let replacements_ref = &replacements;
+            let install_writer = Arc::clone(&writer);
+            let rollback_writer = Arc::clone(&writer);
+            let merge = scope.spawn(move || {
+                merge_started_tx.send(()).expect("signal merge start");
+                let result = apply_playback_alias_merge_with_install_for_tests::<()>(
+                    player_ref,
+                    queue_ref,
+                    replacements_ref,
+                    move || {
+                        assert!(playback_transition_is_locked());
+                        merge_install_entered_tx
+                            .send(())
+                            .expect("signal merge install");
+                        install_writer
+                            .install_track_aliases(&aliases)
+                            .expect("install aliases");
+                        Ok(())
+                    },
+                    move || {
+                        assert!(playback_transition_is_locked());
+                        rollback_writer
+                            .remove_track_aliases(&alias_keys)
+                            .expect("rollback aliases");
+                    },
+                    || {
+                        assert!(playback_transition_is_locked());
+                        Err::<((), HashMap<String, Track>), _>(AppError::Other(
+                            "injected merge failure".to_string(),
+                        ))
+                    },
+                );
+                merge_tx.send(result).expect("signal merge result");
+            });
+
+            merge_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("merge started");
+            assert!(
+                merge_install_entered_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err(),
+                "alias install must wait for promotion history record under transition lock"
+            );
+
+            release_record_tx
+                .send(())
+                .expect("release promotion record");
+            merge_install_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("alias install proceeds after promotion releases transition lock");
+            assert!(
+                promotion_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("promotion completed")
+            );
+            assert!(
+                merge_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("merge completed")
+                    .is_err()
+            );
+            promotion.join().expect("promotion join");
+            merge.join().expect("merge join");
+        });
+
+        assert_eq!(
+            writer.shutdown(),
+            PlayHistoryShutdownOutcome::Completed {
+                persisted_records: 1,
+                failed_records: 0,
+            }
+        );
+        let entries = db.play_history_entries_for_test().expect("play history");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, duplicate.id);
+        let _ = std::fs::remove_file(prefs_path);
     }
 
     #[test]

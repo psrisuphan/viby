@@ -380,6 +380,25 @@ pub(crate) fn apply_playback_alias_merge_for_tests<T>(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn apply_playback_alias_merge_with_install_for_tests<T>(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    replacements: &HashMap<String, Track>,
+    install_aliases: impl FnOnce() -> Result<(), AppError>,
+    on_failure: impl FnOnce(),
+    commit: impl FnOnce() -> Result<(T, HashMap<String, Track>), AppError>,
+) -> Result<T, AppError> {
+    apply_playback_alias_merge_with_install(
+        Some((player, queue)),
+        replacements,
+        install_aliases,
+        |_| {},
+        on_failure,
+        commit,
+    )
+}
+
 /// Publish history track aliases, re-key live player and queue references to
 /// the survivor's merged records, run the database merge commit, reconcile the
 /// live references with the committed rows, and publish all changes while
