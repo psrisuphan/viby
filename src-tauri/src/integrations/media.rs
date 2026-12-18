@@ -10,8 +10,14 @@ use crate::models::Track;
 #[derive(Default)]
 pub(crate) struct NativeMetadataWorker(Mutex<MetadataQueue>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct MetadataGeneration(u64);
+
+impl MetadataGeneration {
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
 
 struct MetadataRequest {
     generation: MetadataGeneration,
@@ -20,7 +26,7 @@ struct MetadataRequest {
 
 #[derive(Default)]
 struct MetadataQueue {
-    generation: u64,
+    generation: MetadataGeneration,
     running: bool,
     pending: Option<MetadataRequest>,
 }
@@ -28,9 +34,9 @@ struct MetadataQueue {
 impl MetadataQueue {
     // At most one job is processing and one (replaceable) request is waiting.
     fn submit(&mut self, track: Option<Track>) -> bool {
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = self.generation.next();
         self.pending = Some(MetadataRequest {
-            generation: MetadataGeneration(self.generation),
+            generation: self.generation,
             track,
         });
         !std::mem::replace(&mut self.running, true)
@@ -45,7 +51,7 @@ impl MetadataQueue {
     }
 
     fn is_current(&self, generation: MetadataGeneration) -> bool {
-        self.generation == generation.0
+        self.generation == generation
     }
 }
 
