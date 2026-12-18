@@ -35,6 +35,7 @@ pub(crate) struct PresenceLifecycle {
     generation: Generation,
     revision: PublicationToken,
     latest: Option<Arc<PlaybackState>>,
+    minimum_progress_sequence: Option<u64>,
     fetching: bool,
 }
 
@@ -45,16 +46,23 @@ impl PresenceLifecycle {
         self.fetching = false;
     }
 
-    fn set_enabled(&mut self, enabled: bool) {
+    fn set_enabled(&mut self, enabled: bool, boundary_sequence: Option<u64>) {
         if self.enabled != enabled {
             self.invalidate();
             self.latest = None;
+            self.minimum_progress_sequence = boundary_sequence;
             self.enabled = enabled;
         }
     }
 
     fn observe(&mut self, state: Arc<PlaybackState>) -> Option<Publication> {
         if !self.enabled {
+            return None;
+        }
+        if self
+            .minimum_progress_sequence
+            .is_some_and(|boundary| state.progress_sequence < boundary)
+        {
             return None;
         }
         if self
@@ -153,8 +161,8 @@ impl PresenceState {
         self.lock().is_current_revision(revision)
     }
 
-    fn set_enabled(&self, enabled: bool) {
-        self.lock().set_enabled(enabled);
+    fn set_enabled(&self, enabled: bool, boundary_sequence: Option<u64>) {
+        self.lock().set_enabled(enabled, boundary_sequence);
     }
 
     fn is_disabled(&self) -> bool {
@@ -319,12 +327,15 @@ pub(crate) fn set_discord_rpc_enabled(
     rpc: tauri::State<discord::DiscordRpcState>,
     player: tauri::State<AudioPlayer>,
 ) {
-    rpc_enabled.set_enabled(enabled);
-    if !enabled {
+    if enabled {
+        let state = player.get_state_for_event();
+        rpc_enabled.set_enabled(true, Some(state.progress_sequence));
+        if let Err(error) = app.emit("playback-state", state) {
+            eprintln!("[Viby] Failed to refresh playback state after RPC change: {error}");
+        }
+    } else {
+        rpc_enabled.set_enabled(false, None);
         discord::clear_disabled_presence(&rpc, || rpc_enabled.is_disabled());
-    }
-    if enabled && let Err(error) = app.emit("playback-state", player.get_state_for_event()) {
-        eprintln!("[Viby] Failed to refresh playback state after RPC change: {error}");
     }
 }
 
@@ -386,13 +397,13 @@ mod tests {
     #[test]
     fn disable_and_reenable_never_revives_a_request_or_publication() {
         let mut lifecycle = PresenceLifecycle::default();
-        lifecycle.set_enabled(true);
+        lifecycle.set_enabled(true, None);
         let old = lifecycle.next_publication();
         assert!(lifecycle.claim_fetch(old));
         assert!(!lifecycle.claim_fetch(old));
-        lifecycle.set_enabled(false);
+        lifecycle.set_enabled(false, None);
         assert!(!lifecycle.allows(old.generation));
-        lifecycle.set_enabled(true);
+        lifecycle.set_enabled(true, None);
         let new = lifecycle.next_publication();
         assert!(lifecycle.claim_fetch(new));
         assert!(lifecycle.finish_fetch(old.generation).is_none());
@@ -401,9 +412,28 @@ mod tests {
     }
 
     #[test]
+    fn reenabling_rejects_queued_pre_enable_playback_events() {
+        let mut lifecycle = PresenceLifecycle::default();
+        lifecycle.set_enabled(true, Some(1));
+        lifecycle.set_enabled(false, None);
+        let fresh = playback_state(5);
+        lifecycle.set_enabled(true, Some(fresh.progress_sequence));
+
+        assert!(
+            lifecycle.observe(Arc::new(playback_state(4))).is_none(),
+            "an older event queued before enabling must not publish"
+        );
+        let publication = lifecycle
+            .observe(Arc::new(fresh))
+            .expect("fresh enable event");
+        assert!(lifecycle.is_current(publication));
+        assert!(lifecycle.is_current_revision(publication.revision));
+    }
+
+    #[test]
     fn newer_playback_rejects_an_already_queued_publication() {
         let mut lifecycle = PresenceLifecycle::default();
-        lifecycle.set_enabled(true);
+        lifecycle.set_enabled(true, None);
         let older = lifecycle.next_publication();
         let newer = lifecycle.next_publication();
         assert!(!lifecycle.is_current(older));
@@ -415,7 +445,7 @@ mod tests {
     #[test]
     fn invalidation_advances_revision_for_pending_flush_guard() {
         let mut lifecycle = PresenceLifecycle::default();
-        lifecycle.set_enabled(true);
+        lifecycle.set_enabled(true, None);
         let publication = lifecycle.next_publication();
         lifecycle.invalidate();
         assert!(!lifecycle.is_current(publication));
