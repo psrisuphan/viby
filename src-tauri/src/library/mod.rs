@@ -2,6 +2,9 @@
 // library/mod.rs — Module declarations for the library subsystem
 // =============================================================================
 
+/// Path identity policy shared by scanning, database reconciliation and pruning
+pub(crate) mod path_identity;
+
 /// File system scanner — finds audio files recursively
 pub mod scanner;
 

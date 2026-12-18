@@ -66,8 +66,10 @@ pub fn scan_directory(dir_path: &str) -> Result<Vec<String>, String> {
 /// cannot mistake an incomplete walk for proof that files disappeared.
 ///
 /// Follow symlinks but return their lexical paths, not their targets' paths.
-/// The catalog keys tracks by that spelling so an alias and its target may
-/// have distinct legacy IDs and dependent records. Do not collapse them.
+///
+/// Track identity follows the lexical path returned here; see
+/// [`crate::library::path_identity`] for how canonical targets guide alias
+/// deduplication without re-keying existing library entries.
 pub(crate) fn scan_directory_with_subtrees(dir_path: &str) -> Result<ScanDirectoryResult, String> {
     let root = Path::new(dir_path);
     let mut audio_files = Vec::new();

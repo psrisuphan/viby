@@ -2,6 +2,7 @@ use rusqlite::{Result as SqlResult, params};
 use std::collections::{HashMap, HashSet};
 
 use super::{Database, TrackFingerprint};
+use crate::library::path_identity;
 use crate::models::{Album, Artist, Track, TrackEqOverride};
 
 pub(super) const TRACK_ID_QUERY_CHUNK_SIZE: usize = 500;
@@ -345,18 +346,109 @@ impl Database {
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
+    /// Merge duplicate-legacy tracks that resolve to the same physical file.
+    ///
+    /// Existing lexical track paths and IDs are identity (see
+    /// [`crate::library::path_identity`]); when a database already contains
+    /// several spellings for one physical file, keep the direct spelling if
+    /// present (otherwise the oldest track) and move playlist entries, play
+    /// history and EQ overrides onto that survivor before deleting duplicates.
+    pub fn reconcile_duplicate_alias_tracks(&self) -> SqlResult<usize> {
+        use std::path::{Path, PathBuf};
+
+        let rows = {
+            let conn = self.reader();
+            let mut stmt = conn.prepare("SELECT id, file_path, date_added FROM tracks")?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<SqlResult<Vec<_>>>()?
+        };
+        let mut groups: HashMap<PathBuf, Vec<(String, String, String)>> = HashMap::new();
+        for row in rows {
+            if let Some(target) = path_identity::canonical_target(Path::new(&row.1)) {
+                groups.entry(target).or_default().push(row);
+            }
+        }
+
+        let mut plans = Vec::new();
+        let mut merged = 0usize;
+        for (target, mut group) in groups {
+            if group.len() < 2 {
+                continue;
+            }
+            group.sort_by(|left, right| {
+                let left_direct = path_identity::is_direct_spelling(Path::new(&left.1), &target);
+                let right_direct = path_identity::is_direct_spelling(Path::new(&right.1), &target);
+                right_direct
+                    .cmp(&left_direct)
+                    .then_with(|| left.2.cmp(&right.2))
+                    .then_with(|| left.0.cmp(&right.0))
+                    .then_with(|| left.1.cmp(&right.1))
+            });
+            let survivor = group[0].0.clone();
+            let duplicates: Vec<String> = group.into_iter().skip(1).map(|row| row.0).collect();
+            merged += duplicates.len();
+            plans.push((survivor, duplicates));
+        }
+        if plans.is_empty() {
+            return Ok(0);
+        }
+        plans.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let conn = self.writer();
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        for (survivor, duplicates) in plans {
+            for duplicate in duplicates {
+                tx.execute(
+                    "UPDATE playlist_tracks SET track_id=?1 WHERE track_id=?2",
+                    params![&survivor, &duplicate],
+                )?;
+                tx.execute(
+                    "UPDATE play_history SET track_id=?1 WHERE track_id=?2",
+                    params![&survivor, &duplicate],
+                )?;
+                let survivor_has_override: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM track_eq_overrides WHERE track_id=?1)",
+                    params![&survivor],
+                    |row| row.get(0),
+                )?;
+                if survivor_has_override {
+                    tx.execute(
+                        "DELETE FROM track_eq_overrides WHERE track_id=?1",
+                        params![&duplicate],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE track_eq_overrides SET track_id=?1 WHERE track_id=?2",
+                        params![&survivor, &duplicate],
+                    )?;
+                }
+                tx.execute("DELETE FROM tracks WHERE id=?1", params![&duplicate])?;
+            }
+        }
+        tx.commit()?;
+        Ok(merged)
+    }
+
     /// Remove tracks absent from successfully walked, non-empty library roots.
     ///
     /// A root is represented by its path and the audio paths found during its
-    /// completed walk. The caller supplies failed roots and audio-empty subtrees
-    /// as exclusions, even when a completed walk covers an ancestor. Empty
-    /// roots are also protected because offline volumes can appear empty.
-    /// Deletions run in one transaction so a failure cannot leave only part
-    /// of a scan's removals applied.
+    /// completed walk. The caller supplies audio-empty subtrees and empty
+    /// roots as protections because offline volumes can appear empty. Failed
+    /// roots protect their unseen paths, except portions covered by a
+    /// completed successful descendant root. Deletions run in one transaction
+    /// so a failure cannot leave only part of a scan's removals applied.
     pub fn remove_missing_tracks_from_scanned_roots(
         &self,
         scanned_roots: &[(String, Vec<String>)],
-        excluded_subtrees: &[String],
+        audio_empty_subtrees: &[String],
+        failed_roots: &[String],
     ) -> SqlResult<usize> {
         use std::path::Path;
 
@@ -364,7 +456,7 @@ impl Database {
         // paths by walking their ancestors so the work scales with path depth
         // rather than tracks multiplied by every protected directory.
         let mut protected_candidates: Vec<&Path> =
-            excluded_subtrees.iter().map(Path::new).collect();
+            audio_empty_subtrees.iter().map(Path::new).collect();
         protected_candidates.extend(
             scanned_roots
                 .iter()
@@ -382,6 +474,11 @@ impl Database {
             .iter()
             .map(|(root, _)| Path::new(root))
             .collect();
+        let completed_root_paths: Vec<&Path> = scanned_roots
+            .iter()
+            .map(|(root, _)| Path::new(root))
+            .collect();
+        let failed_root_paths: Vec<&Path> = failed_roots.iter().map(Path::new).collect();
         let seen_paths: HashSet<&str> = non_empty_roots
             .iter()
             .flat_map(|(_, paths)| paths.iter().map(String::as_str))
@@ -413,10 +510,23 @@ impl Database {
                 let covered_by_scanned_root = file
                     .ancestors()
                     .any(|ancestor| scanned_root_paths.contains(ancestor));
-                let protected = file
+                let protected_by_subtree = file
                     .ancestors()
                     .any(|ancestor| protected_subtrees.contains(ancestor));
-                covered_by_scanned_root && !protected && !seen_paths.contains(file_path.as_str())
+                // A failed ancestor no longer hides paths that a successful
+                // descendant walk completed and proved missing.
+                let protected_by_failed_root = failed_root_paths.iter().any(|failed| {
+                    file.starts_with(failed)
+                        && !completed_root_paths.iter().any(|completed| {
+                            completed != failed
+                                && completed.starts_with(failed)
+                                && file.starts_with(completed)
+                        })
+                });
+                covered_by_scanned_root
+                    && !protected_by_subtree
+                    && !protected_by_failed_root
+                    && !seen_paths.contains(file_path.as_str())
             })
             .map(|(id, _)| id)
             .collect();

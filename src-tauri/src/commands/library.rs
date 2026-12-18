@@ -27,6 +27,7 @@ use crate::ScanLock;
 use crate::error::AppError;
 use crate::library::database::{Database, TrackFingerprint};
 use crate::library::metadata;
+use crate::library::path_identity;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::library::scanner;
 use crate::models::{
@@ -40,34 +41,83 @@ use tauri_specta::Event as _;
 const MAX_SCAN_ERROR_DETAILS: usize = 100;
 
 // Keep the scan's root snapshot valid until its track writes and pruning finish.
-struct ScanGuard(ScanLock);
+struct ScanGuard<'a>(&'a ScanLock);
 
-impl ScanGuard {
-    fn acquire(lock: &ScanLock) -> Result<Self, AppError> {
+impl<'a> ScanGuard<'a> {
+    fn acquire(lock: &'a ScanLock) -> Result<Self, AppError> {
         if lock.try_acquire() {
-            Ok(Self(lock.clone()))
+            Ok(Self(lock))
         } else {
             Err(AppError::ScanBusy)
         }
     }
 }
 
-impl Drop for ScanGuard {
+impl Drop for ScanGuard<'_> {
     fn drop(&mut self) {
         self.0.release();
     }
 }
 
-fn spawn_guarded_scan<T: Send + 'static>(
-    guard: ScanGuard,
-    scan: impl std::future::Future<Output = T> + Send + 'static,
-) -> tauri::async_runtime::JoinHandle<T> {
-    // Dropping the command's join handle detaches this task. Keep the guard
-    // here so root mutations cannot race a blocking SQLite write in flight.
-    tauri::async_runtime::spawn(async move {
+struct ScanLease(Option<Box<dyn FnOnce() + Send + Sync>>);
+
+impl Drop for ScanLease {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            release();
+        }
+    }
+}
+
+/// Owned scan guard that can move into blocking workers. The last clone to
+/// finish releases the lock, so cancelling the command future never unlocks
+/// SQLite work that is still running.
+struct OwnedScanGuard(Arc<ScanLease>);
+
+impl Clone for OwnedScanGuard {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl OwnedScanGuard {
+    fn acquire(app: &AppHandle, lock: &ScanLock) -> Result<Self, AppError> {
+        if !lock.try_acquire() {
+            return Err(AppError::ScanBusy);
+        }
+        let app = app.clone();
+        Ok(Self::from_release(move || {
+            if let Some(lock) = app.try_state::<ScanLock>() {
+                lock.release();
+            }
+        }))
+    }
+
+    fn from_release(release: impl FnOnce() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(ScanLease(Some(Box::new(release)))))
+    }
+}
+
+async fn run_blocking_worker<T: Send + 'static>(
+    label: &'static str,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| AppError::Other(format!("{label} worker failed: {error}")))
+}
+
+async fn run_guarded_worker<T: Send + 'static>(
+    guard: Option<&OwnedScanGuard>,
+    label: &'static str,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppError> {
+    let guard = guard.cloned();
+    run_blocking_worker(label, move || {
         let _guard = guard;
-        scan.await
+        task()
     })
+    .await
 }
 
 // =============================================================================
@@ -489,9 +539,10 @@ fn scan_folders(folders: &[String]) -> ScanDiscovery {
             Ok(scan) => {
                 let discovered_files = scan.audio_files.len();
                 let pruning_skipped = scan.audio_files.is_empty();
-                // Deduplicate exact paths across overlapping walks only.
-                // A symlink spelling is a separate library identity: existing
-                // IDs, metadata updates and pruning all use the walked path.
+                // Deduplicate exact lexical paths across overlapping walks.
+                // Lexical paths are track identity; canonical targets only
+                // guide alias admission in collect_scan_candidates and
+                // duplicate reconciliation (see library::path_identity).
                 for file_path in &scan.audio_files {
                     if seen_files.insert(file_path.clone()) {
                         discovery.files.push(file_path.clone());
@@ -541,20 +592,56 @@ fn collect_scan_candidates(
     existing_by_path: &HashMap<String, TrackFingerprint>,
 ) -> Vec<ScanCandidate> {
     let date_added = crate::utils::current_timestamp();
-    let mut candidates = Vec::new();
-    let walked_paths: HashSet<&Path> = files.iter().map(Path::new).collect();
+    let canonical_targets: HashMap<&str, Option<PathBuf>> = files
+        .iter()
+        .map(|path| {
+            (
+                path.as_str(),
+                path_identity::canonical_target(Path::new(path)),
+            )
+        })
+        .collect();
+    // Any existing track claims its physical file regardless of which lexical
+    // spelling is walked now, so a new alias never duplicates an existing ID.
+    let existing_targets: HashSet<PathBuf> = existing_by_path
+        .values()
+        .filter_map(|track| path_identity::canonical_target(Path::new(&track.file_path)))
+        .collect();
+    let mut new_groups: HashMap<PathBuf, Vec<&str>> = HashMap::new();
     for file_path in &files {
-        let existing = existing_by_path.get(file_path);
-        let path = Path::new(file_path);
-        // Canonical paths only guide admission of new aliases. Do not use
-        // them for track identity, fingerprint lookup or root membership.
-        if existing.is_none()
-            && let Ok(target) = path.canonicalize()
-            && target != path
-            && walked_paths.contains(target.as_path())
-        {
+        if existing_by_path.contains_key(file_path) {
             continue;
         }
+        let identity = canonical_targets
+            .get(file_path.as_str())
+            .and_then(|target| target.clone())
+            .unwrap_or_else(|| PathBuf::from(file_path));
+        if existing_targets.contains(&identity) {
+            continue;
+        }
+        new_groups
+            .entry(identity)
+            .or_default()
+            .push(file_path.as_str());
+    }
+    let mut admitted_new = HashSet::new();
+    for (identity, paths) in &new_groups {
+        if paths.len() == 1 {
+            admitted_new.insert(paths[0]);
+        } else if let Some(chosen) =
+            path_identity::preferred_spelling(paths.iter().copied(), identity)
+        {
+            admitted_new.insert(chosen);
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for file_path in &files {
+        let existing = existing_by_path.get(file_path);
+        if existing.is_none() && !admitted_new.contains(file_path.as_str()) {
+            continue;
+        }
+        let path = Path::new(file_path);
         let file_meta = std::fs::metadata(path).ok();
         let file_size = file_meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
         let file_modified_unix = file_meta
@@ -642,7 +729,7 @@ where
 fn prune_scanned_roots(
     db: &Database,
     scanned_roots: &[(String, Vec<String>)],
-    mut protected_subtrees: Vec<String>,
+    audio_empty_subtrees: &[String],
     folder_errors: &[ScanIssue],
     file_errors: &[ScanIssue],
 ) -> Result<usize, AppError> {
@@ -655,10 +742,16 @@ fn prune_scanned_roots(
         })
         .cloned()
         .collect();
-    // A successful ancestor does not override a nested root's failed walk.
-    protected_subtrees.extend(folder_errors.iter().map(|issue| issue.path.clone()));
-    db.remove_missing_tracks_from_scanned_roots(&roots_without_file_errors, &protected_subtrees)
-        .map_err(AppError::from)
+    let failed_roots: Vec<String> = folder_errors
+        .iter()
+        .map(|issue| issue.path.clone())
+        .collect();
+    db.remove_missing_tracks_from_scanned_roots(
+        &roots_without_file_errors,
+        audio_empty_subtrees,
+        &failed_roots,
+    )
+    .map_err(AppError::from)
 }
 
 /// Scan all registered library folders for audio files.
@@ -680,11 +773,13 @@ fn prune_scanned_roots(
 ///   3. Extracts metadata from each file
 ///   4. Stores/updates tracks in the database
 ///   5. Removes missing tracks only under fully traversed roots without metadata
-///      failures, excluding failed roots even beneath a successful ancestor.
-///      Existing subtrees with no supported audio remain protected,
-///      since an empty directory can also be an offline mount. Removing the
-///      last audio file from an existing directory therefore retains its prior
-///      tracks until audio returns or the library folder is explicitly removed.
+///      failures. Failed roots protect their unseen paths even beneath a
+///      successful ancestor, while completed successful descendant roots still
+///      prune their own scope. Existing subtrees with no supported audio remain
+///      protected, since an empty directory can also be an offline mount.
+///      Removing the last audio file from an existing directory therefore
+///      retains its prior tracks until audio returns or the library folder is
+///      explicitly removed.
 #[tauri::command]
 #[specta::specta]
 pub async fn scan_library(
@@ -692,18 +787,22 @@ pub async fn scan_library(
     db: State<'_, Database>,
     scan_lock: State<'_, ScanLock>,
 ) -> Result<ScanPayload, AppError> {
-    // A busy call must not emit events for a scan it did not start.
-    let guard = ScanGuard::acquire(scan_lock.inner())?;
+    // A busy call must not emit events for a scan it did not start. The scan
+    // runs inside the command future, so caller cancellation stops events;
+    // blocking workers keep guard clones until their SQLite work finishes.
+    let guard = OwnedScanGuard::acquire(&app, scan_lock.inner())?;
     let db = db.inner().clone();
-    spawn_guarded_scan(guard, run_guarded_library_scan(app, db))
-        .await
-        .map_err(|error| AppError::Other(format!("Library scan task failed: {error}")))?
+    run_guarded_library_scan(app, db, guard).await
 }
 
-async fn run_guarded_library_scan(app: AppHandle, db: Database) -> Result<ScanPayload, AppError> {
+async fn run_guarded_library_scan(
+    app: AppHandle,
+    db: Database,
+    guard: OwnedScanGuard,
+) -> Result<ScanPayload, AppError> {
     let mut summary = ScanSummary::default();
     emit_scan_progress(&app, &summary, ScanStatus::Scanning);
-    let outcome = scan_library_inner(&db, &mut summary, |summary, status| {
+    let outcome = scan_library_inner_guarded(&db, &mut summary, Some(guard), |summary, status| {
         emit_scan_progress(&app, summary, status);
     })
     .await;
@@ -723,6 +822,7 @@ async fn run_guarded_library_scan(app: AppHandle, db: Database) -> Result<ScanPa
     })
 }
 
+#[cfg(test)]
 async fn scan_library_inner<F>(
     db: &Database,
     summary: &mut ScanSummary,
@@ -731,14 +831,40 @@ async fn scan_library_inner<F>(
 where
     F: FnMut(&ScanSummary, ScanStatus) + Send,
 {
-    let folders = db.get_library_folders().map_err(AppError::from)?;
-    scan_library_inner_with_folders(db, summary, folders, emit_progress).await
+    scan_library_inner_guarded(db, summary, None, emit_progress).await
 }
 
+async fn scan_library_inner_guarded<F>(
+    db: &Database,
+    summary: &mut ScanSummary,
+    guard: Option<OwnedScanGuard>,
+    emit_progress: F,
+) -> Result<(), AppError>
+where
+    F: FnMut(&ScanSummary, ScanStatus) + Send,
+{
+    let folders = db.get_library_folders().map_err(AppError::from)?;
+    scan_library_inner_with_folders_guarded(db, summary, folders, guard, emit_progress).await
+}
+
+#[cfg(test)]
 async fn scan_library_inner_with_folders<F>(
     db: &Database,
     summary: &mut ScanSummary,
     folders: Vec<String>,
+    emit_progress: F,
+) -> Result<(), AppError>
+where
+    F: FnMut(&ScanSummary, ScanStatus) + Send,
+{
+    scan_library_inner_with_folders_guarded(db, summary, folders, None, emit_progress).await
+}
+
+async fn scan_library_inner_with_folders_guarded<F>(
+    db: &Database,
+    summary: &mut ScanSummary,
+    folders: Vec<String>,
+    guard: Option<OwnedScanGuard>,
     mut emit_progress: F,
 ) -> Result<(), AppError>
 where
@@ -749,14 +875,14 @@ where
         return Ok(());
     }
 
-    // The scan guard bounds both blocking stages to one active job at a time.
-    let worker_error = |error| AppError::Other(format!("Scan preparation worker failed: {error}"));
-    let discovery = tauri::async_runtime::spawn_blocking(move || scan_folders(&folders))
-        .await
-        .map_err(worker_error)?;
+    // The scan guard bounds blocking stages to one active job at a time.
+    let discovery = run_guarded_worker(guard.as_ref(), "Scan preparation", move || {
+        scan_folders(&folders)
+    })
+    .await?;
 
     // Successful folders remain usable, but failed roots are protected from
-    // pruning even when another walk covered their ancestor.
+    // pruning except where a completed descendant root proved paths missing.
     let scanned_roots = discovery.scanned_roots;
     let audio_empty_subtrees = discovery.audio_empty_subtrees;
     summary.folder_errors = discovery.folder_errors;
@@ -779,16 +905,21 @@ where
     }
 
     let reader = db.clone();
-    let candidates = tauri::async_runtime::spawn_blocking(move || {
-        let existing_by_path = reader
-            .get_track_fingerprints()?
-            .into_iter()
-            .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
-            .collect();
-        Ok::<_, AppError>(collect_scan_candidates(discovery.files, &existing_by_path))
-    })
-    .await
-    .map_err(worker_error)??;
+    let (candidates, reconciled_aliases) =
+        run_guarded_worker(guard.as_ref(), "Scan preparation", move || {
+            let reconciled = reader.reconcile_duplicate_alias_tracks()?;
+            let existing_by_path = reader
+                .get_track_fingerprints()?
+                .into_iter()
+                .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
+                .collect();
+            Ok::<_, AppError>((
+                collect_scan_candidates(discovery.files, &existing_by_path),
+                reconciled,
+            ))
+        })
+        .await??;
+    summary.removed_tracks = reconciled_aliases;
     let candidate_count = candidates.len();
 
     // Account for unchanged tracks and redundant new aliases; `skipped_files`
@@ -815,10 +946,12 @@ where
     let jobs = candidates
         .into_iter()
         .map(|candidate| (candidate.path.clone(), candidate));
+    let worker_guard = guard.clone();
     run_bounded_scan_tasks(
         jobs,
         worker_count,
-        |candidate| {
+        move |candidate| {
+            let _guard = worker_guard.clone();
             metadata::extract_metadata_no_artwork(&candidate.path).map(|meta| (candidate, meta))
         },
         |path, result| {
@@ -875,9 +1008,10 @@ where
     // Phase 3: Batch-insert all new/changed tracks in a single transaction
     if !upsert_tracks.is_empty() {
         let writer = db.clone();
-        tauri::async_runtime::spawn_blocking(move || writer.upsert_tracks_batch(&upsert_tracks))
-            .await
-            .map_err(|error| AppError::Other(format!("Scan upsert worker failed: {error}")))??;
+        run_guarded_worker(guard.as_ref(), "Scan upsert", move || {
+            writer.upsert_tracks_batch(&upsert_tracks)
+        })
+        .await??;
         // Counts represent persisted changes. If the batch transaction fails,
         // finish_scan reports zero new/changed tracks in its terminal error.
         summary.new_tracks = extracted_new_tracks;
@@ -889,17 +1023,16 @@ where
     let writer = db.clone();
     let folder_errors = summary.folder_errors.clone();
     let file_errors = summary.file_errors.clone();
-    summary.removed_tracks = tauri::async_runtime::spawn_blocking(move || {
+    summary.removed_tracks += run_guarded_worker(guard.as_ref(), "Scan prune", move || {
         prune_scanned_roots(
             &writer,
             &scanned_roots,
-            audio_empty_subtrees,
+            &audio_empty_subtrees,
             &folder_errors,
             &file_errors,
         )
     })
-    .await
-    .map_err(|error| AppError::Other(format!("Scan prune worker failed: {error}")))??;
+    .await??;
 
     Ok(())
 }
@@ -1434,9 +1567,7 @@ async fn run_clear_play_history_blocking<T>(
 where
     T: Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|error| AppError::Other(format!("Play history clear worker failed: {error}")))?
+    run_blocking_worker("Play history clear", task).await?
 }
 
 #[tauri::command]
@@ -1460,14 +1591,14 @@ pub fn get_recently_added_tracks(db: State<'_, Database>) -> Result<Vec<Track>, 
 #[cfg(test)]
 mod tests {
     use super::{
-        FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, STANDARD_ARTWORK_SIZE, ScanGuard,
-        ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query,
+        FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, OwnedScanGuard, STANDARD_ARTWORK_SIZE,
+        ScanGuard, ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE, artwork_size_from_query,
         artwork_source_key, build_reveal_command, fetch_raw_artwork, fetch_sized_artwork,
         finish_scan, normalize_windows_explorer_path, prune_scanned_roots, read_bounded_artwork,
         register_library_folders, resize_artwork, resolve_track_path_to_reveal,
-        run_bounded_scan_tasks, run_clear_play_history_blocking, scan_folders, scan_library_inner,
-        scan_library_inner_with_folders, scan_worker_count, unregister_library_folder,
-        windows_explorer_raw_arg,
+        run_bounded_scan_tasks, run_clear_play_history_blocking, run_guarded_worker, scan_folders,
+        scan_library_inner, scan_library_inner_with_folders, scan_worker_count,
+        unregister_library_folder, windows_explorer_raw_arg,
     };
     use crate::error::AppError;
     use crate::library::database::Database;
@@ -1503,31 +1634,79 @@ mod tests {
         std::fs::write(path, wav).unwrap();
     }
 
+    struct TestTempDir {
+        path: std::path::PathBuf,
+    }
+
+    impl TestTempDir {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self {
+                path: path.canonicalize().unwrap(),
+            }
+        }
+
+        fn join(&self, relative: &str) -> std::path::PathBuf {
+            self.path.join(relative)
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
     fn add_library_root(db: &Database, root: &Path) {
         db.add_library_folder(root.to_string_lossy().as_ref())
             .unwrap();
     }
 
+    fn scan_roots(db: &Database, roots: &[&Path]) -> ScanPayload {
+        let mut summary = ScanSummary::default();
+        let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders(
+            db,
+            &mut summary,
+            roots
+                .iter()
+                .map(|root| root.to_string_lossy().into_owned())
+                .collect(),
+            |_, _| {},
+        ));
+        finish_scan(&summary, outcome, |_, _| {}).unwrap()
+    }
+
+    fn scan_registered_roots(db: &Database) -> ScanPayload {
+        let mut summary = ScanSummary::default();
+        let outcome =
+            tauri::async_runtime::block_on(scan_library_inner(db, &mut summary, |_, _| {}));
+        finish_scan(&summary, outcome, |_, _| {}).unwrap()
+    }
+
     #[test]
-    fn aborting_scan_caller_does_not_unlock_root_mutation_during_blocking_write() {
+    fn cancelling_scan_caller_stops_events_and_holds_guard_until_worker_finishes() {
         tauri::async_runtime::block_on(async {
             let db = Database::open(":memory:").unwrap();
-            let lock = ScanLock::default();
-            let guard = ScanGuard::acquire(&lock).unwrap();
+            let lock = Arc::new(ScanLock(AtomicBool::new(false)));
+            assert!(lock.try_acquire());
+            let release_lock = Arc::clone(&lock);
+            let guard = OwnedScanGuard::from_release(move || release_lock.release());
+            let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+            let caller_events = Arc::clone(&events);
             let (started_tx, started_rx) = tokio::sync::oneshot::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
             let caller = tauri::async_runtime::spawn(async move {
-                super::spawn_guarded_scan(guard, async move {
-                    tauri::async_runtime::spawn_blocking(move || {
-                        started_tx.send(()).unwrap();
-                        release_rx.recv().unwrap();
-                    })
-                    .await
-                    .unwrap();
+                let guard = Some(guard);
+                let worker = run_guarded_worker(guard.as_ref(), "Scan regression", move || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
                     finished_tx.send(()).unwrap();
-                })
-                .await
+                });
+                let _ = worker.await;
+                let _guard = guard;
+                caller_events.lock().unwrap().push("terminal");
             });
 
             started_rx.await.unwrap();
@@ -1539,6 +1718,20 @@ mod tests {
             ));
             release_tx.send(()).unwrap();
             finished_rx.await.unwrap();
+            // The worker drops its guard clone as it unwinds after signalling
+            // completion. Wait until that release lands, then verify the
+            // cancelled caller never emitted a terminal event.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match register_library_folders(&db, &lock, &["/unblocked".into()]) {
+                    Ok(()) => break,
+                    Err(AppError::ScanBusy) if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("unexpected guarded registration error: {error}"),
+                }
+            }
+            assert!(events.lock().unwrap().is_empty());
         });
     }
 
@@ -1554,7 +1747,7 @@ mod tests {
         write_valid_wav(&wav);
 
         let db = Database::open(":memory:").unwrap();
-        let scan_lock = ScanLock::default();
+        let scan_lock = ScanLock(AtomicBool::new(false));
         let root = root.to_string_lossy().into_owned();
         let added_paths = [added_root.to_string_lossy().into_owned()];
         let wav = wav.to_string_lossy();
@@ -2016,7 +2209,7 @@ mod tests {
             prune_scanned_roots(
                 &db,
                 &scanned_roots,
-                Vec::new(),
+                &[],
                 &[],
                 &[ScanIssue {
                     path: "/music/unreadable.mp3".to_string(),
@@ -2397,105 +2590,274 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn new_alias_is_admitted_only_when_its_direct_target_was_not_walked() {
+    fn new_symlink_aliases_are_deduplicated_by_physical_file() {
         use std::os::unix::fs::symlink;
 
-        let base =
-            std::env::temp_dir().join(format!("viby-scan-new-alias-{}", uuid::Uuid::new_v4()));
-        let alias_root = base.join("alias-root");
-        let target_root = base.join("target-root");
-        std::fs::create_dir_all(&alias_root).unwrap();
+        let temp = TestTempDir::new("viby-scan-alias-dedup");
+        let external_song = temp.join("external/song.wav");
+        std::fs::create_dir_all(external_song.parent().unwrap()).unwrap();
+        write_valid_wav(&external_song);
+
+        // A new direct spelling wins over a new symlink spelling regardless
+        // of which registered root is scanned first.
+        let target_root = temp.join("direct/target-root");
+        let alias_root = temp.join("direct/alias-root");
         std::fs::create_dir_all(&target_root).unwrap();
-        let alias_root = alias_root.canonicalize().unwrap();
-        let target_root = target_root.canonicalize().unwrap();
-        let alias = alias_root.join("song.wav");
+        std::fs::create_dir_all(&alias_root).unwrap();
         let target = target_root.join("song.wav");
+        let alias = alias_root.join("song.wav");
         write_valid_wav(&target);
         symlink(&target, &alias).unwrap();
+        for roots in [
+            [alias_root.as_path(), target_root.as_path()],
+            [target_root.as_path(), alias_root.as_path()],
+        ] {
+            let db = Database::open(":memory:").unwrap();
+            let terminal = scan_roots(&db, &roots);
+            assert_eq!(
+                (
+                    terminal.total_files,
+                    terminal.processed_files,
+                    terminal.new_tracks,
+                    terminal.removed_tracks,
+                ),
+                (2, 2, 1, 0)
+            );
+            assert_eq!(
+                db.get_all_file_paths().unwrap(),
+                vec![target.to_string_lossy().into_owned()]
+            );
+            let rescanned = scan_roots(&db, &roots);
+            assert_eq!((rescanned.new_tracks, rescanned.changed_tracks), (0, 0));
+        }
 
-        let scan = |db: &Database, roots: &[&Path]| {
-            let mut summary = ScanSummary::default();
-            let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders(
-                db,
-                &mut summary,
-                roots
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect(),
-                |_, _| {},
-            ));
-            finish_scan(&summary, outcome, |_, _| {}).unwrap()
-        };
+        // Two new symlinks to an unwalked external file still describe one
+        // physical track.
+        let alias_a_root = temp.join("two/a-root");
+        let alias_b_root = temp.join("two/b-root");
+        std::fs::create_dir_all(&alias_a_root).unwrap();
+        std::fs::create_dir_all(&alias_b_root).unwrap();
+        let link_a = alias_a_root.join("song.wav");
+        let link_b = alias_b_root.join("song.wav");
+        symlink(&external_song, &link_a).unwrap();
+        symlink(&external_song, &link_b).unwrap();
+        for roots in [
+            [alias_a_root.as_path(), alias_b_root.as_path()],
+            [alias_b_root.as_path(), alias_a_root.as_path()],
+        ] {
+            let db = Database::open(":memory:").unwrap();
+            let terminal = scan_roots(&db, &roots);
+            assert_eq!(
+                (
+                    terminal.total_files,
+                    terminal.processed_files,
+                    terminal.new_tracks,
+                ),
+                (2, 2, 1)
+            );
+            assert_eq!(
+                db.get_all_file_paths().unwrap(),
+                vec![link_a.to_string_lossy().into_owned()]
+            );
+            assert_eq!(scan_roots(&db, &roots).new_tracks, 0);
+        }
+
+        // A symlinked directory spelling plus a direct symlink file spelling
+        // in one root must not admit two tracks for the same external file.
+        let dir_alias_library = temp.join("dir-alias/library");
+        std::fs::create_dir_all(&dir_alias_library).unwrap();
+        let directory_link = dir_alias_library.join("linked-dir");
+        let direct_alias = dir_alias_library.join("direct-alias.wav");
+        symlink(external_song.parent().unwrap(), &directory_link).unwrap();
+        symlink(&external_song, &direct_alias).unwrap();
+        let db = Database::open(":memory:").unwrap();
+        let terminal = scan_roots(&db, &[&dir_alias_library]);
+        assert_eq!(
+            (
+                terminal.total_files,
+                terminal.processed_files,
+                terminal.new_tracks,
+            ),
+            (2, 2, 1)
+        );
+        assert_eq!(
+            db.get_all_file_paths().unwrap(),
+            vec![direct_alias.to_string_lossy().into_owned()]
+        );
+        assert_eq!(scan_roots(&db, &[&dir_alias_library]).new_tracks, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_alias_identity_and_relations_survive_when_direct_target_is_walked() {
+        use crate::models::TrackEqOverride;
+        use std::os::unix::fs::symlink;
+
+        let temp = TestTempDir::new("viby-scan-legacy-alias");
+        let target_root = temp.join("target-root");
+        let alias_root = temp.join("alias-root");
+        std::fs::create_dir_all(&target_root).unwrap();
+        std::fs::create_dir_all(&alias_root).unwrap();
+        let target = target_root.join("song.wav");
+        let alias = alias_root.join("song.wav");
+        write_valid_wav(&target);
+        symlink(&target, &alias).unwrap();
 
         for roots in [
             [alias_root.as_path(), target_root.as_path()],
             [target_root.as_path(), alias_root.as_path()],
         ] {
             let db = Database::open(":memory:").unwrap();
-            let terminal = scan(&db, &roots);
-            assert_eq!((terminal.total_files, terminal.processed_files), (2, 2));
-            assert_eq!(terminal.new_tracks, 1);
+            let legacy = track_for_path("legacy-alias", &alias);
+            db.upsert_track(&legacy).unwrap();
+            db.create_playlist(&crate::models::Playlist {
+                id: "legacy-list".into(),
+                name: "Legacy list".into(),
+                track_count: 0,
+                created_at: legacy.date_added.clone(),
+                updated_at: legacy.date_added.clone(),
+            })
+            .unwrap();
+            db.add_tracks_to_playlist("legacy-list", std::slice::from_ref(&legacy.id))
+                .unwrap();
+            db.record_play(&legacy.id).unwrap();
+            db.save_track_eq_override(&TrackEqOverride {
+                track_id: legacy.id.clone(),
+                enabled: true,
+                preamp_db: -2.0,
+                gains: vec![0.0; 10],
+                updated_at: legacy.date_added.clone(),
+            })
+            .unwrap();
+
+            let terminal = scan_roots(&db, &roots);
+            assert_eq!(
+                (
+                    terminal.total_files,
+                    terminal.processed_files,
+                    terminal.new_tracks,
+                    terminal.changed_tracks,
+                    terminal.removed_tracks,
+                ),
+                (2, 2, 0, 0, 0)
+            );
             assert_eq!(
                 db.get_all_file_paths().unwrap(),
-                vec![target.to_string_lossy()]
+                vec![alias.to_string_lossy().into_owned()]
+            );
+            let stored = db.get_track(&legacy.id).unwrap().unwrap();
+            assert_eq!(stored.file_path, alias.to_string_lossy());
+            assert_eq!(stored.date_added, legacy.date_added);
+            assert!(
+                db.get_track_by_path(&target.to_string_lossy())
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                db.get_playlist_tracks("legacy-list").unwrap()[0].id,
+                legacy.id
+            );
+            assert_eq!(db.get_recently_played(10).unwrap()[0].id, legacy.id);
+            assert_eq!(
+                db.get_track_eq_override(&legacy.id)
+                    .unwrap()
+                    .unwrap()
+                    .preamp_db,
+                -2.0
             );
         }
-
-        // A suppressed alias must become eligible when the direct path is no
-        // longer under a registered root. Removal follows lexical coverage,
-        // so the old direct track is removed rather than silently renamed.
-        let db = Database::open(":memory:").unwrap();
-        add_library_root(&db, &target_root);
-        add_library_root(&db, &alias_root);
-        let scan_registered = || {
-            let mut summary = ScanSummary::default();
-            let outcome =
-                tauri::async_runtime::block_on(scan_library_inner(&db, &mut summary, |_, _| {}));
-            finish_scan(&summary, outcome, |_, _| {}).unwrap()
-        };
-        assert_eq!(scan_registered().new_tracks, 1);
-        let target_id = db
-            .get_track_by_path(&target.to_string_lossy())
-            .unwrap()
-            .unwrap()
-            .id;
-        db.remove_library_folder(&target_root.to_string_lossy())
-            .unwrap();
-        assert!(db.get_track(&target_id).unwrap().is_none());
-        assert_eq!(scan_registered().new_tracks, 1);
-        let admitted_alias = db
-            .get_track_by_path(&alias.to_string_lossy())
-            .unwrap()
-            .unwrap();
-        assert_ne!(admitted_alias.id, target_id);
-        assert_eq!(scan_registered().new_tracks, 0);
-        assert_eq!(
-            db.get_track_by_path(&alias.to_string_lossy())
-                .unwrap()
-                .unwrap()
-                .id,
-            admitted_alias.id
-        );
-
-        let db = Database::open(":memory:").unwrap();
-        assert_eq!(scan(&db, &[&alias_root]).new_tracks, 1);
-        let alias_id = db
-            .get_track_by_path(&alias.to_string_lossy())
-            .unwrap()
-            .unwrap()
-            .id;
-        let terminal = scan(&db, &[&target_root, &alias_root]);
-        assert_eq!((terminal.new_tracks, terminal.removed_tracks), (1, 0));
-        assert!(db.get_track(&alias_id).unwrap().is_some());
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn symlink_spellings_keep_legacy_ids_across_scan_and_root_removal_orders() {
+    fn duplicate_legacy_alias_rows_are_merged_without_losing_relations() {
+        use crate::models::TrackEqOverride;
         use std::os::unix::fs::symlink;
 
-        let parent = std::env::temp_dir().join(format!("viby-scan-alias-{}", uuid::Uuid::new_v4()));
+        let temp = TestTempDir::new("viby-scan-duplicate-alias");
+        let library = temp.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let target = library.join("song.wav");
+        let alias = library.join("alias.wav");
+        write_valid_wav(&target);
+        symlink(&target, &alias).unwrap();
+
+        let db = Database::open(":memory:").unwrap();
+        let target_track = track_for_path("legacy-target", &target);
+        let alias_track = track_for_path("legacy-alias", &alias);
+        db.upsert_track(&target_track).unwrap();
+        db.upsert_track(&alias_track).unwrap();
+        db.create_playlist(&crate::models::Playlist {
+            id: "shared-list".into(),
+            name: "Shared list".into(),
+            track_count: 0,
+            created_at: target_track.date_added.clone(),
+            updated_at: target_track.date_added.clone(),
+        })
+        .unwrap();
+        db.add_tracks_to_playlist(
+            "shared-list",
+            &[target_track.id.clone(), alias_track.id.clone()],
+        )
+        .unwrap();
+        let entries_before: Vec<(String, u32)> = db
+            .get_playlist_entries("shared-list")
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.id, entry.position))
+            .collect();
+        db.record_play(&alias_track.id).unwrap();
+        db.save_track_eq_override(&TrackEqOverride {
+            track_id: alias_track.id.clone(),
+            enabled: true,
+            preamp_db: -2.0,
+            gains: vec![0.0; 10],
+            updated_at: alias_track.date_added.clone(),
+        })
+        .unwrap();
+
+        let terminal = scan_roots(&db, &[&library]);
+        assert_eq!(
+            (
+                terminal.total_files,
+                terminal.processed_files,
+                terminal.new_tracks,
+                terminal.changed_tracks,
+                terminal.removed_tracks,
+            ),
+            (2, 2, 0, 0, 1)
+        );
+        assert_eq!(
+            db.get_all_file_paths().unwrap(),
+            vec![target.to_string_lossy().into_owned()]
+        );
+        assert!(db.get_track(&alias_track.id).unwrap().is_none());
+        let survivor = db.get_track(&target_track.id).unwrap().unwrap();
+        assert_eq!(survivor.file_path, target.to_string_lossy());
+        let entries_after = db.get_playlist_entries("shared-list").unwrap();
+        assert_eq!(entries_after.len(), entries_before.len());
+        for (after, (entry_id, position)) in entries_after.iter().zip(entries_before) {
+            assert_eq!(after.id, entry_id);
+            assert_eq!(after.position, position);
+            assert_eq!(after.track.id, target_track.id);
+        }
+        assert_eq!(db.get_recently_played(10).unwrap()[0].id, target_track.id);
+        assert_eq!(
+            db.get_track_eq_override(&target_track.id)
+                .unwrap()
+                .unwrap()
+                .preamp_db,
+            -2.0
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_symlink_spelling_keeps_id_across_scan_and_root_removal_orders() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestTempDir::new("viby-scan-alias-roots");
+        let parent = temp.join("parent");
         let child = parent.join("child");
         let alias = parent.join("alias");
         std::fs::create_dir_all(&child).unwrap();
@@ -2516,68 +2878,95 @@ mod tests {
             for root in [&parent, &child, &alias] {
                 add_library_root(&db, root);
             }
-            let mut target = track_for_path("legacy-target", &target_file);
             let mut linked = track_for_path("legacy-alias", &alias_file);
-            // Force metadata refresh on both legacy entries on the first scan.
-            target.file_size = 0;
+            // Force metadata refresh on the legacy entry on the first scan.
             linked.file_size = 0;
-            db.upsert_track(&target).unwrap();
             db.upsert_track(&linked).unwrap();
-            let assert_track = |track: &Track| {
-                let stored = db.get_track_by_path(&track.file_path).unwrap().unwrap();
-                assert_eq!(stored.id, track.id);
-                assert_eq!(stored.date_added, track.date_added);
-            };
 
-            for (first, second, first_path, changed) in [
-                (&alias_root, &child_root, &linked.file_path, 2),
-                (&child_root, &alias_root, &target.file_path, 0),
-            ] {
-                let roots = vec![first.clone(), second.clone(), parent_root.clone()];
-                assert_eq!(scan_folders(&roots).files.first(), Some(first_path));
-                let mut summary = ScanSummary::default();
-                let outcome = tauri::async_runtime::block_on(scan_library_inner_with_folders(
-                    &db,
-                    &mut summary,
-                    roots,
-                    |_, _| {},
-                ));
-                let terminal = finish_scan(&summary, outcome, |_, _| {}).unwrap();
-                assert_eq!(terminal.total_files, 2);
-                assert_eq!(terminal.new_tracks, 0);
-                assert_eq!(terminal.changed_tracks, changed);
-                assert_eq!(terminal.removed_tracks, 0);
-                assert_track(&target);
-                assert_track(&linked);
-            }
+            let terminal = scan_registered_roots(&db);
+            assert_eq!(
+                (
+                    terminal.total_files,
+                    terminal.processed_files,
+                    terminal.new_tracks,
+                    terminal.changed_tracks,
+                    terminal.removed_tracks,
+                ),
+                (2, 2, 0, 1, 0)
+            );
+            let stored = db.get_track(&linked.id).unwrap().unwrap();
+            assert_eq!(stored.file_path, alias_file.to_string_lossy());
+            assert_eq!(stored.date_added, linked.date_added);
+            assert_eq!(
+                db.get_all_file_paths().unwrap(),
+                vec![alias_file.to_string_lossy().into_owned()]
+            );
 
             // Removing the legacy alias registration does not delete the alias
             // entry while the parent still covers its spelling.
             db.remove_library_folder(&alias_root).unwrap();
-            assert_track(&linked);
-            let (first, last) = if parent_removed_first {
-                (&parent_root, &child_root)
-            } else {
-                (&child_root, &parent_root)
-            };
-            db.remove_library_folder(first).unwrap();
-            let mut summary = ScanSummary::default();
-            let outcome =
-                tauri::async_runtime::block_on(scan_library_inner(&db, &mut summary, |_, _| {}));
-            let terminal = finish_scan(&summary, outcome, |_, _| {}).unwrap();
-            assert_eq!((terminal.new_tracks, terminal.removed_tracks), (0, 0));
-            assert_track(&target);
+            assert!(db.get_track(&linked.id).unwrap().is_some());
             if parent_removed_first {
-                // No remaining root covers the alias spelling, despite the
-                // target file still being reachable by another spelling.
+                // No remaining root covers the alias spelling. Once the root
+                // removal drops the alias entry, the remaining direct root
+                // admits a fresh track for the target spelling.
+                db.remove_library_folder(&parent_root).unwrap();
                 assert!(db.get_track(&linked.id).unwrap().is_none());
+                let terminal = scan_registered_roots(&db);
+                assert_eq!((terminal.new_tracks, terminal.removed_tracks), (1, 0));
+                let admitted = db
+                    .get_track_by_path(&target_file.to_string_lossy())
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(admitted.id, linked.id);
+                db.remove_library_folder(&child_root).unwrap();
             } else {
-                assert_track(&linked);
+                db.remove_library_folder(&child_root).unwrap();
+                let terminal = scan_registered_roots(&db);
+                assert_eq!(
+                    (
+                        terminal.new_tracks,
+                        terminal.changed_tracks,
+                        terminal.removed_tracks,
+                    ),
+                    (0, 0, 0)
+                );
+                assert_eq!(
+                    db.get_all_file_paths().unwrap(),
+                    vec![alias_file.to_string_lossy().into_owned()]
+                );
+                db.remove_library_folder(&parent_root).unwrap();
             }
-            db.remove_library_folder(last).unwrap();
             assert!(db.get_all_file_paths().unwrap().is_empty());
         }
-        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn failed_outer_root_does_not_protect_completed_nested_root() {
+        let db = Database::open(":memory:").unwrap();
+        let stale_nested = track_for_path("stale-nested", Path::new("/outer/child/removed.mp3"));
+        let unseen_outer = track_for_path("unseen-outer", Path::new("/outer/other/removed.mp3"));
+        db.upsert_track(&stale_nested).unwrap();
+        db.upsert_track(&unseen_outer).unwrap();
+
+        let removed = prune_scanned_roots(
+            &db,
+            &[(
+                "/outer/child".to_string(),
+                vec!["/outer/child/present.mp3".to_string()],
+            )],
+            &[],
+            &[ScanIssue {
+                path: "/outer".to_string(),
+                error: "fixture outer root failure".to_string(),
+            }],
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(removed, 1);
+        assert!(db.get_track(&stale_nested.id).unwrap().is_none());
+        assert!(db.get_track(&unseen_outer.id).unwrap().is_some());
     }
 
     #[test]
@@ -3005,7 +3394,7 @@ mod tests {
         let removed = prune_scanned_roots(
             &db,
             &roots,
-            Vec::new(),
+            &[],
             &[],
             &[ScanIssue {
                 path: "/failed/unreadable.mp3".to_string(),

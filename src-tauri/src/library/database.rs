@@ -1,5 +1,7 @@
 use rusqlite::{Connection, Result as SqlResult};
 use std::path::Path;
+// Track paths are lexical identities; canonical paths only guide alias
+// reconciliation (see crate::library::path_identity).
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -1266,7 +1268,7 @@ mod tests {
         let scan = crate::library::scanner::scan_directory_with_subtrees(&root_string).unwrap();
         assert_eq!(scan.audio_files, vec![keep_string.clone()]);
         let removed = db
-            .remove_missing_tracks_from_scanned_roots(&[(root_string, scan.audio_files)], &[])
+            .remove_missing_tracks_from_scanned_roots(&[(root_string, scan.audio_files)], &[], &[])
             .unwrap();
 
         assert_eq!(removed, 1);
@@ -1348,6 +1350,7 @@ mod tests {
             db.remove_missing_tracks_from_scanned_roots(
                 &[(root_string.clone(), parent_scan.audio_files.clone())],
                 &parent_scan.audio_empty_subtrees,
+                &[],
             )
             .unwrap(),
             0
@@ -1362,6 +1365,7 @@ mod tests {
                     (registered_string, Vec::new()),
                 ],
                 &parent_scan.audio_empty_subtrees,
+                &[],
             )
             .unwrap(),
             0
@@ -1412,13 +1416,14 @@ mod tests {
             std::env::temp_dir().join(format!("viby-offline-{}", uuid::Uuid::new_v4()));
         assert!(crate::library::scanner::scan_directory(unavailable.to_str().unwrap()).is_err());
         assert_eq!(
-            db.remove_missing_tracks_from_scanned_roots(&[], &[])
+            db.remove_missing_tracks_from_scanned_roots(&[], &[], &[])
                 .unwrap(),
             0
         );
         assert_eq!(
             db.remove_missing_tracks_from_scanned_roots(
                 &[("/offline/music".to_string(), Vec::new())],
+                &[],
                 &[],
             )
             .unwrap(),
@@ -1449,6 +1454,7 @@ mod tests {
         assert!(
             db.remove_missing_tracks_from_scanned_roots(
                 &[("/music".to_string(), vec!["/music/present.mp3".to_string()])],
+                &[],
                 &[],
             )
             .is_err()
