@@ -102,6 +102,7 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
     captureExplicitEditToken,
     onSaved: (saved: TrackEqOverride, restoreToken?: number) =>
       guard(() => {
+        if (saved.track_id !== currentTrackId) return;
         requestRef.current += 1;
         setTrackOverride(saved);
         setOverrideLoadState("loaded");

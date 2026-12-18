@@ -81,6 +81,21 @@ describe("useTrackEqModal", () => {
     expect(result.current.isOpen).toBe(true);
   });
 
+  it("ignores a saved override belonging to a different track", async () => {
+    getOverride.mockResolvedValue(override("track-a", 1));
+    const { result } = renderHook(() => useTrackEqModal("track-a"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const revision = result.current.loadRevision;
+    act(() => result.current.onSaved(override("track-b", 9)));
+
+    expect(result.current.trackOverride?.preamp_db).toBe(1);
+    expect(result.current.trackOverride?.track_id).toBe("track-a");
+    expect(result.current.loadRevision).toBe(revision);
+  });
+
   it("keeps a failed fetch distinct from a confirmed missing override", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     getOverride.mockRejectedValueOnce(new Error("database unavailable"));

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -312,6 +313,210 @@ describe("PlayerBar track EQ restore after failed load", () => {
       saved.preamp_db,
       saved.gains,
     );
+  });
+
+  it("preserves edits made while a Cancel restore preview is pending", async () => {
+    const saved = savedOverride(true);
+    let resolveRestore!: (value: TrackEqOverride | null) => void;
+    const restorePromise = new Promise<TrackEqOverride | null>((resolve) => {
+      resolveRestore = resolve;
+    });
+    let resolvePreview!: () => void;
+    const previewGate = new Promise<void>((resolve) => {
+      resolvePreview = resolve;
+    });
+    let holdSavedPreview = false;
+    mocks.preview.mockImplementation((_id, _enabled, preamp, gains) => {
+      if (
+        holdSavedPreview &&
+        preamp === saved.preamp_db &&
+        gains === saved.gains
+      ) {
+        return previewGate;
+      }
+      return Promise.resolve();
+    });
+    mocks.get
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockReturnValueOnce(restorePromise);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+
+    clickLastCancel();
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+
+    // Reopen while the restore is pending, then let it start previewing the
+    // saved profile before editing the reopened modal.
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+
+    holdSavedPreview = true;
+    mocks.preview.mockClear();
+    await act(async () => {
+      resolveRestore(saved);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        saved.enabled,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+    mocks.preview.mockClear();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    setEqInput(".eq-num--accent", "7");
+    setEqInput(".eq-num:not(.eq-num--accent)", "5");
+    const editedGains = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    await waitFor(() => {
+      expect(
+        document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
+      ).toBe("7");
+      expect(
+        document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
+          ?.value,
+      ).toBe("5");
+    });
+
+    await act(async () => {
+      resolvePreview();
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        true,
+        7,
+        editedGains,
+      ),
+    );
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "Override global EQ",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
+    ).toBe("7");
+    expect(
+      document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
+        ?.value,
+    ).toBe("5");
+    expect(mocks.preview).not.toHaveBeenCalledWith(
+      track.id,
+      saved.enabled,
+      saved.preamp_db,
+      saved.gains,
+    );
+  });
+
+  it("ignores a pending Cancel restore for a previous track after switching tracks", async () => {
+    const savedA = savedOverride(true);
+    let resolveRestoreA!: (value: TrackEqOverride | null) => void;
+    const restorePromiseA = new Promise<TrackEqOverride | null>((resolve) => {
+      resolveRestoreA = resolve;
+    });
+    const trackB: Track = {
+      ...track,
+      id: "track-2",
+      title: "Track Two",
+      file_path: "/music/track-2.mp3",
+    };
+    mocks.get
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockReturnValueOnce(restorePromiseA)
+      .mockResolvedValueOnce(null);
+
+    render(<PlayerBar />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Couldn't load track EQ");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+
+    clickLastCancel();
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      usePlayerStore.setState({ currentTrack: trackB });
+    });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3));
+
+    // Open and edit track B while track A's restore is still pending.
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    await screen.findByText("Global EQ disabled");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    setEqInput(".eq-num--accent", "6");
+    setEqInput(".eq-num:not(.eq-num--accent)", "3");
+    const editedGains = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    await act(async () => {
+      resolveRestoreA(savedA);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        trackB.id,
+        true,
+        6,
+        editedGains,
+      ),
+    );
+    mocks.preview.mockClear();
+    mocks.clear.mockClear();
+
+    // B's hook and modal state must not have been replaced by A's override.
+    expect(
+      screen.queryByRole("button", { name: "Track EQ override active" }),
+    ).toBeNull();
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "Override global EQ",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
+    ).toBe("6");
+    expect(
+      document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
+        ?.value,
+    ).toBe("3");
+
+    clickLastCancel();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(mocks.clear).toHaveBeenCalledWith(trackB.id);
+    expect(mocks.preview).not.toHaveBeenCalledWith(
+      trackB.id,
+      savedA.enabled,
+      savedA.preamp_db,
+      savedA.gains,
+    );
+    expect(mocks.preview).not.toHaveBeenCalled();
   });
 
   it("preserves edits made after reopening while a Retry fetch is pending", async () => {

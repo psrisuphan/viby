@@ -30,6 +30,7 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
 }));
 
 import { useUiStore } from "../../app/state/uiStore";
+import { usePlayerStore } from "../playback/playerStore";
 import TrackGraphicEqModal from "./TrackGraphicEqModal";
 
 const track: Track = {
@@ -91,6 +92,7 @@ beforeEach(() => {
   mocks.preview.mockReset().mockResolvedValue(undefined);
   mocks.save.mockReset();
   useUiStore.setState({ isSettingsOpen: false, settingsInitialTab: "general" });
+  usePlayerStore.setState({ currentTrack: track });
 });
 
 afterEach(() => {

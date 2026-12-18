@@ -13,7 +13,10 @@ import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Track, TrackEqOverride } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
-import type { TrackEqOverrideLoadState } from "../playback/useTrackEqModal";
+import {
+  isCurrentTrack,
+  type TrackEqOverrideLoadState,
+} from "../playback/useTrackEqModal";
 import { EQ_BAND_COUNT, useSettingsStore } from "../settings/settingsStore";
 import EqGainSlider from "./EqGainSlider";
 import { enqueueTrackEqOperation } from "./trackEqOperations";
@@ -204,35 +207,50 @@ export default function TrackGraphicEqModal({
       // known. Refetch it on cancel so we restore the real saved state (or
       // clear it when no override exists) instead of leaking the preview.
       const restoreToken = captureExplicitEditToken?.();
+      const isRestoreCurrent = () => isCurrentTrack(track.id);
+      const tokenAdvanced = () =>
+        restoreToken !== undefined &&
+        captureExplicitEditToken?.() !== restoreToken;
+      const notifySaved = (saved: TrackEqOverride) => {
+        if (restoreToken === undefined) onSaved(saved);
+        else onSaved(saved, restoreToken);
+      };
+      const notifyDeleted = () => {
+        if (restoreToken === undefined) onDeleted();
+        else onDeleted(restoreToken);
+      };
       void runActionWithFeedback(
         () =>
           enqueueTrackEqOperation(async () => {
-            const saved = await getTrackEqOverride(track.id);
-            const hasNewerEdit =
-              restoreToken !== undefined &&
-              captureExplicitEditToken?.() !== restoreToken;
-            if (saved) {
-              if (!hasNewerEdit) {
-                await previewTrackEqOverride(
-                  track.id,
-                  saved.enabled,
-                  saved.preamp_db,
-                  saved.gains,
-                );
-                onSaved(saved);
+            try {
+              if (!isRestoreCurrent()) return;
+              const saved = await getTrackEqOverride(track.id);
+              if (!isRestoreCurrent()) return;
+              if (saved) {
+                if (!tokenAdvanced()) {
+                  await previewTrackEqOverride(
+                    track.id,
+                    saved.enabled,
+                    saved.preamp_db,
+                    saved.gains,
+                  );
+                  if (!isRestoreCurrent()) return;
+                }
+                // Always carry the restore token: the user may have edited
+                // while the fetch or preview was in flight, in which case hook
+                // reconciliation must not remount and overwrite newer edits.
+                notifySaved(saved);
               } else {
-                // A reopened modal was edited while the restore was in flight.
-                // Reconcile hook state without remounting or overwriting the
-                // user's newer preview.
-                onSaved(saved, restoreToken);
+                if (!tokenAdvanced()) {
+                  await clearTrackEqOverride(track.id);
+                  if (!isRestoreCurrent()) return;
+                }
+                notifyDeleted();
               }
-            } else {
-              if (!hasNewerEdit) {
-                await clearTrackEqOverride(track.id);
-                onDeleted();
-              } else {
-                onDeleted(restoreToken);
-              }
+            } catch (error) {
+              // A stale restore for a track that is no longer current must not
+              // surface an error toast on the new track.
+              if (isRestoreCurrent()) throw error;
             }
           }),
         { failureMessage: "Couldn't restore the previous EQ settings." },
