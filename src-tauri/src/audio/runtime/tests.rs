@@ -38,7 +38,7 @@ pub(crate) fn promote_queued_track_for_tests_with_history(
     record_history: impl FnOnce(&str),
 ) -> Result<bool, crate::error::AppError> {
     let transition = crate::playback::transition::lock_playback_transition()?;
-    assert!(crate::playback::transition::playback_transition_is_locked());
+    assert!(crate::playback::transition::test_support::playback_transition_is_locked());
     let promoted =
         player.with_inner_for_tests(|inner| -> Result<Option<String>, crate::error::AppError> {
             let Ok(mut q) = queue.0.lock() else {
@@ -468,7 +468,7 @@ fn eof_defers_for_pending_play_and_retries_after_failed_or_cancelled_play() {
 
 #[test]
 fn concurrent_queue_edit_after_preload_precheck_keeps_current_source_playing() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     use super::{PreloadHandoff, classify_preload_handoff};
     use crate::playback::transition::{
         PlaybackTransitionTickets, SourceOwnership, lock_playback_transition,
@@ -895,7 +895,7 @@ fn stalled_output_recovery_clears_stale_preload_and_restores_playing_state() {
 
 #[test]
 fn play_issued_between_eof_check_and_advance_defers_without_clearing_session_state() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     use super::{NaturalEofResolution, resolve_natural_eof};
     use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
     use crate::playback::transition::PlaybackTransitionTickets;
@@ -985,7 +985,7 @@ fn play_issued_between_eof_check_and_advance_defers_without_clearing_session_sta
 
 #[test]
 fn eof_seeing_owned_source_after_play_resolution_keeps_state_and_retries() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     use super::{NaturalEofResolution, resolve_natural_eof};
     use crate::playback::advance::{AdvanceAttempt, NextTransition, advance_with_tickets};
     use crate::playback::transition::PlaybackTransitionTickets;
@@ -1314,7 +1314,7 @@ fn pending_play_commits_audible_preload_before_deferral() {
 
 #[test]
 fn revoked_eof_with_pending_play_retries_until_play_fails() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     use super::{
         NaturalEofResolution, eof_retry_needed, resolve_natural_eof, runtime_command_timeout,
     };
@@ -1733,8 +1733,8 @@ fn promotion_fixture() -> (
 
 fn assert_promotion_waits_for_alias_merge(commit_succeeds: bool) {
     use crate::error::AppError;
-    use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
-    use crate::playback::transition::{
+    use crate::playback::metadata_refresh::test_support::apply_playback_alias_merge_for_tests;
+    use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
@@ -1831,8 +1831,8 @@ fn gapless_promotion_records_history_before_failed_alias_merge_rollback() {
     use crate::library::database::Database;
     use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
     use crate::models::Track;
-    use crate::playback::metadata_refresh::apply_playback_alias_merge_with_install_for_tests;
-    use crate::playback::transition::{
+    use crate::playback::metadata_refresh::test_support::apply_playback_alias_merge_with_install_for_tests;
+    use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
@@ -2035,10 +2035,9 @@ fn stale_queued_load_cannot_resurrect_alias_after_transition_rekey() {
     use crate::audio::output::OutputSummary;
     use crate::audio::player::AudioCommand;
     use crate::audio::session::DecodedTrackSpec;
-    use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
-    use crate::playback::transition::{
-        PlaybackTransitionTicket, serialize_playback_transition_test,
-    };
+    use crate::playback::metadata_refresh::test_support::apply_playback_alias_merge_for_tests;
+    use crate::playback::transition::PlaybackTransitionTicket;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::collections::HashMap;
 
     let _serial = serialize_playback_transition_test();
@@ -2112,9 +2111,8 @@ fn periodic_progress_publication_defers_while_transition_lock_is_held() {
     use super::{PeriodicPublish, publish_progress_with_transition_lock};
     use crate::audio::player::{TrackedMutex, initial_inner_state};
     use crate::playback::preferences::PlaybackPreferences;
-    use crate::playback::transition::{
-        lock_playback_transition, serialize_playback_transition_test,
-    };
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
 
     let _serial = serialize_playback_transition_test();
     let load_id = LoadId::new(9);
@@ -2169,9 +2167,9 @@ fn periodic_progress_publication_defers_while_transition_lock_is_held() {
 #[test]
 fn periodic_publish_is_deferred_while_alias_merge_holds_transition_lock() {
     use super::{PeriodicPublish, playback_state_from_inner, publish_with_transition_try_lock};
-    use crate::playback::metadata_refresh::apply_playback_alias_merge_for_tests;
+    use crate::playback::metadata_refresh::test_support::apply_playback_alias_merge_for_tests;
     use crate::playback::preferences::PlaybackPreferencesStore;
-    use crate::playback::transition::{
+    use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;

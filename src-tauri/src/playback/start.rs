@@ -63,21 +63,6 @@ fn validate_play_tracks(
     })
 }
 
-#[cfg(test)]
-fn validate_prepare_and_apply_play_tracks<T, Prepared>(
-    db: &Database,
-    track_ids: &[String],
-    start_index: usize,
-    shuffle: bool,
-    prepare: impl FnOnce(&str) -> Result<Prepared, String>,
-    apply: impl FnOnce(PlayTracksPlan, Prepared) -> Result<T, AppError>,
-) -> Result<T, AppError> {
-    let plan = validate_play_tracks(db, track_ids, start_index, shuffle)?;
-    let track_path = &plan.tracks[plan.start_index].file_path;
-    let prepared = prepare(track_path).map_err(AppError::Other)?;
-    apply(plan, prepared)
-}
-
 fn validate_and_prepare_play_tracks<Prepared>(
     db: &Database,
     track_ids: &[String],
@@ -89,20 +74,6 @@ fn validate_and_prepare_play_tracks<Prepared>(
     let track_path = plan.tracks[plan.start_index].file_path.clone();
     let prepared = prepare(&track_path).map_err(AppError::Other)?;
     Ok((track_path, prepared))
-}
-
-#[cfg(test)]
-fn prepare_then_apply_play_tracks<T, Prepared>(
-    db: &Database,
-    track_ids: &[String],
-    start_index: usize,
-    shuffle: bool,
-    prepare: impl FnOnce(&str) -> Result<Prepared, String>,
-    apply: impl FnOnce(String, Prepared) -> Result<T, AppError>,
-) -> Result<T, AppError> {
-    let (path, prepared) =
-        validate_and_prepare_play_tracks(db, track_ids, start_index, shuffle, prepare)?;
-    apply(path, prepared)
 }
 
 fn replace_queue_for_play_tracks(queue: &mut PlaybackQueue, plan: PlayTracksPlan) {

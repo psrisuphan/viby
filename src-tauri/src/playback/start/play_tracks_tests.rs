@@ -1,22 +1,48 @@
 use super::{
-    AppError, PlaybackQueue, apply_play_tracks_after_handoff, handoff_loaded_track,
-    handoff_opened_tracks, load_prepared_open_audio_locked, prepare_then_apply_play_tracks,
-    replace_queue_for_play_tracks, run_latest_prepare_and_apply_with_tickets,
-    run_playback_blocking, validate_and_prepare_play_tracks, validate_play_tracks,
-    validate_prepare_and_apply_play_tracks,
+    AppError, PlayTracksPlan, PlaybackQueue, apply_play_tracks_after_handoff, handoff_loaded_track,
+    handoff_opened_tracks, load_prepared_open_audio_locked, replace_queue_for_play_tracks,
+    run_latest_prepare_and_apply_with_tickets, run_playback_blocking,
+    validate_and_prepare_play_tracks, validate_play_tracks,
 };
 use crate::audio::player::{AudioCommand, AudioPlayer, AudioPlayerInner, LoadId};
 use crate::library::database::Database;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::models::{Track, TrackEqOverride};
 use crate::playback::queue::QueueState;
+use crate::playback::transition::test_support::serialize_playback_transition_test;
 use crate::playback::transition::{
     PlaybackTransitionTickets, playback_ipc_ingress_ticket, run_latest_transition_with_tickets,
-    serialize_playback_transition_test,
 };
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+fn validate_prepare_and_apply_play_tracks<T, Prepared>(
+    db: &Database,
+    track_ids: &[String],
+    start_index: usize,
+    shuffle: bool,
+    prepare: impl FnOnce(&str) -> Result<Prepared, String>,
+    apply: impl FnOnce(PlayTracksPlan, Prepared) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let plan = validate_play_tracks(db, track_ids, start_index, shuffle)?;
+    let track_path = &plan.tracks[plan.start_index].file_path;
+    let prepared = prepare(track_path).map_err(AppError::Other)?;
+    apply(plan, prepared)
+}
+
+fn prepare_then_apply_play_tracks<T, Prepared>(
+    db: &Database,
+    track_ids: &[String],
+    start_index: usize,
+    shuffle: bool,
+    prepare: impl FnOnce(&str) -> Result<Prepared, String>,
+    apply: impl FnOnce(String, Prepared) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let (path, prepared) =
+        validate_and_prepare_play_tracks(db, track_ids, start_index, shuffle, prepare)?;
+    apply(path, prepared)
+}
 
 fn sample_track(id: &str) -> Track {
     Track {
@@ -364,7 +390,7 @@ fn superseded_batch_request_does_not_commit_after_preparation() {
 
 #[test]
 fn eof_retains_source_ownership_across_queue_edits_but_not_stop() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     let tickets = PlaybackTransitionTickets::default();
     let play = tickets.issue_play();
     tickets.commit_source(play);
@@ -402,7 +428,7 @@ fn eof_retains_source_ownership_across_queue_edits_but_not_stop() {
 
 #[test]
 fn failed_explicit_request_preserves_live_source_ownership() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     let tickets = PlaybackTransitionTickets::default();
     let playing = tickets.issue_play();
     tickets.commit_source(playing);
@@ -424,7 +450,7 @@ fn failed_explicit_request_preserves_live_source_ownership() {
 
 #[test]
 fn cancelled_play_tracks_preserves_live_source_ownership() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     let tickets = PlaybackTransitionTickets::default();
     let playing = tickets.issue_play();
     tickets.commit_source(playing);
@@ -1328,11 +1354,10 @@ fn open_audio_files_rejects_stale_merged_duplicate_without_overwriting_reconcile
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
     use crate::library::path_identity::CanonicalTargetCache;
-    use crate::playback::metadata_refresh::reconcile_playback_tracks_after_commit_for_tests;
+    use crate::playback::metadata_refresh::test_support::reconcile_playback_tracks_after_commit_for_tests;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::{
-        lock_playback_transition, serialize_playback_transition_test,
-    };
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::sync::Mutex;
 
     let _serial = serialize_playback_transition_test();
@@ -1418,9 +1443,8 @@ fn open_audio_files_revalidates_selected_tracks_under_transition_lock() {
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::{
-        lock_playback_transition, serialize_playback_transition_test,
-    };
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::sync::Mutex;
 
     let _serial = serialize_playback_transition_test();

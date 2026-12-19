@@ -8,7 +8,7 @@ use std::thread;
 
 #[test]
 fn play_issued_between_source_check_and_commit_defers_then_retries() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
 
     for cancel_with_queue_edit in [false, true] {
@@ -78,7 +78,7 @@ fn play_issued_between_source_check_and_commit_defers_then_retries() {
 
 #[test]
 fn pending_play_resolution_between_eof_check_and_classify_still_defers() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     use super::{AdvanceAttempt, AdvanceOutcome, NextTransition, advance_with_tickets};
 
     for cancel_with_queue_edit in [false, true] {
@@ -140,7 +140,7 @@ fn pending_play_resolution_between_eof_check_and_classify_still_defers() {
 
 #[test]
 fn concurrent_eof_and_stop_never_resurrects_the_source() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     let tickets = Arc::new(PlaybackTransitionTickets::default());
     let source = tickets.issue_play();
     tickets.commit_source(source);
@@ -182,7 +182,7 @@ fn concurrent_eof_and_stop_never_resurrects_the_source() {
 
 #[test]
 fn stop_issued_while_eof_commits_still_revokes_the_source() {
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     let tickets = Arc::new(PlaybackTransitionTickets::default());
     let source = tickets.issue_play();
     tickets.commit_source(source);
@@ -235,7 +235,7 @@ fn stop_issued_while_eof_commits_still_revokes_the_source() {
 fn stop_ticket_prevents_natural_completion_from_advancing_or_enqueueing_next() {
     use super::{AdvanceAttempt, AdvanceOutcome, advance_with_tickets};
 
-    let _serial = crate::playback::transition::serialize_playback_transition_test();
+    let _serial = crate::playback::transition::test_support::serialize_playback_transition_test();
     let tickets = PlaybackTransitionTickets::default();
     let source = tickets.issue_play();
     tickets.commit_source(source);

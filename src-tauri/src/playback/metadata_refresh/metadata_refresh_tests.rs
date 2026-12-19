@@ -1,5 +1,7 @@
-use super::{
+use super::test_support::{
     reconcile_committed_playback_tracks_with_publish, reconcile_playback_tracks_after_commit,
+};
+use super::{
     refresh_playback_metadata_from_database, refresh_playback_metadata_with_publish,
     rekey_playback_tracks_from_replacements, restore_playback_tracks,
 };
@@ -107,9 +109,8 @@ fn rekey_rollback_restores_player_and_queue_references() {
 #[test]
 fn concurrent_play_during_rekey_merge_window_is_reconciled_after_commit() {
     use crate::library::path_identity::CanonicalTargetCache;
-    use crate::playback::transition::{
-        lock_playback_transition, serialize_playback_transition_test,
-    };
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
@@ -522,8 +523,9 @@ fn rescan_rows_reach_the_playback_snapshot_without_resetting_progress() {
 }
 #[test]
 fn post_commit_reconcile_publishes_while_holding_transition_lock() {
-    use crate::playback::transition::{
-        lock_playback_transition, playback_transition_is_locked, serialize_playback_transition_test,
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
     use std::sync::mpsc;
@@ -598,8 +600,9 @@ fn post_commit_reconcile_publishes_while_holding_transition_lock() {
 #[test]
 fn metadata_refresh_reads_and_applies_under_transition_lock() {
     use crate::library::path_identity::CanonicalTargetCache;
-    use crate::playback::transition::{
-        lock_playback_transition, playback_transition_is_locked, serialize_playback_transition_test,
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::sync::mpsc;
     use std::thread;
@@ -716,8 +719,9 @@ fn metadata_refresh_reads_and_applies_under_transition_lock() {
 }
 #[test]
 fn alias_merge_holds_transition_lock_through_commit_and_reconcile() {
-    use crate::playback::transition::{
-        lock_playback_transition, playback_transition_is_locked, serialize_playback_transition_test,
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -755,7 +759,7 @@ fn alias_merge_holds_transition_lock_through_commit_and_reconcile() {
         };
         let merge = scope.spawn(move || {
             let fresh_replacements = HashMap::from([(duplicate_id, fresh_survivor)]);
-            let result = super::apply_playback_alias_merge(
+            let result = super::test_support::apply_playback_alias_merge(
                 player_ref,
                 queue_ref,
                 replacements_ref,
@@ -827,7 +831,7 @@ fn alias_merge_holds_transition_lock_through_commit_and_reconcile() {
 #[test]
 fn poisoned_transition_lock_failure_runs_rollback_without_rekeying() {
     use crate::error::AppError;
-    use crate::playback::transition::{
+    use crate::playback::transition::test_support::{
         serialize_playback_transition_test, with_poisoned_playback_transition_lock_for_test,
     };
     use std::collections::HashMap;
@@ -850,7 +854,7 @@ fn poisoned_transition_lock_failure_runs_rollback_without_rekeying() {
     let rolled_back = AtomicBool::new(false);
     let committed = AtomicBool::new(false);
     let failed = with_poisoned_playback_transition_lock_for_test(|| {
-        super::apply_playback_alias_merge::<()>(
+        super::test_support::apply_playback_alias_merge::<()>(
             &player,
             &queue,
             &replacements,
@@ -923,7 +927,7 @@ fn rollback_after_seek_restores_duplicate_track_references() {
 #[test]
 fn failed_alias_merge_runs_rollback_under_lock_and_publishes_only_final_state() {
     use crate::error::AppError;
-    use crate::playback::transition::{
+    use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
@@ -945,7 +949,7 @@ fn failed_alias_merge_runs_rollback_under_lock_and_publishes_only_final_state() 
 
     let published = AtomicUsize::new(0);
     let rolled_back = AtomicBool::new(false);
-    let result = super::apply_playback_alias_merge(
+    let result = super::test_support::apply_playback_alias_merge(
         &player,
         &queue,
         &replacements,
@@ -991,8 +995,9 @@ fn failed_alias_merge_runs_rollback_under_lock_and_publishes_only_final_state() 
 fn failed_alias_merge_blocks_play_until_history_aliases_roll_back() {
     use crate::error::AppError;
     use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
-    use crate::playback::transition::{
-        lock_playback_transition, playback_transition_is_locked, serialize_playback_transition_test,
+    use crate::playback::transition::lock_playback_transition;
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
     use std::sync::Arc;

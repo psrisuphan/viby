@@ -63,10 +63,10 @@ fn unknown_track_id_returns_a_clear_not_found_error() {
 fn queue_add_resolves_under_transition_lock_before_commit_reconcile() {
     use crate::audio::player::AudioPlayer;
     use crate::library::path_identity::CanonicalTargetCache;
-    use crate::playback::metadata_refresh::reconcile_playback_tracks_after_commit_for_tests;
+    use crate::playback::metadata_refresh::test_support::reconcile_playback_tracks_after_commit_for_tests;
     use crate::playback::preferences::PlaybackPreferencesStore;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::serialize_playback_transition_test;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::sync::{Mutex, mpsc};
     use std::thread;
     use std::time::Duration;
@@ -179,10 +179,10 @@ fn queue_add_resolves_under_transition_lock_before_commit_reconcile() {
 #[test]
 fn queue_add_publication_serializes_with_post_commit_reconcile() {
     use crate::audio::player::AudioPlayer;
-    use crate::playback::metadata_refresh::reconcile_committed_playback_tracks_for_tests;
+    use crate::playback::metadata_refresh::test_support::reconcile_committed_playback_tracks_for_tests;
     use crate::playback::preferences::PlaybackPreferencesStore;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::{
+    use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::collections::HashMap;
