@@ -1,6 +1,6 @@
 use super::*;
 
-use super::tests::test_track as track;
+use super::test_track as track;
 
 fn player_with_current_track() -> (AudioPlayer, mpsc::Receiver<AudioCommand>) {
     let (player, commands) = AudioPlayer::new_for_test();

@@ -1,3 +1,5 @@
+mod baseline;
+
 use super::*;
 
 #[test]

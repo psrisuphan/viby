@@ -1,3 +1,6 @@
+mod shutdown;
+mod transport;
+
 use crate::audio::eq::{BAND_COUNT, EqParams, TrackEqProfile};
 use crate::audio::session::normalized_seek_position;
 use crate::integrations::media::prune_artwork_files;

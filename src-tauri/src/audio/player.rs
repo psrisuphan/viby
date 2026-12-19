@@ -1304,9 +1304,4 @@ impl Drop for AudioPlayer {
 }
 
 #[cfg(test)]
-mod shutdown_tests;
-#[cfg(test)]
-mod transport_tests;
-
-#[cfg(test)]
 pub(crate) mod tests;

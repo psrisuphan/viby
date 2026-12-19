@@ -379,6 +379,3 @@ fn run_autoeq_inner(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod baseline_tests;

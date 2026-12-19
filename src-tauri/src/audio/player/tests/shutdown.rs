@@ -1,4 +1,4 @@
-use super::{AudioCommand, AudioPlayer};
+use super::super::{AudioCommand, AudioPlayer};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;

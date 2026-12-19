@@ -1,8 +1,8 @@
-use super::{AutoEqBand, AutoEqOptions, AutoEqTargetCurve, run_autoeq_inner};
+use super::super::{AutoEqBand, AutoEqOptions, AutoEqTargetCurve, run_autoeq_inner};
 use crate::audio::eq::{BandConfig, response_db_at};
 use serde::Deserialize;
 
-const FIXTURE: &str = include_str!("../../../tests/fixtures/autoeq_baseline.json");
+const FIXTURE: &str = include_str!("../../../../tests/fixtures/autoeq_baseline.json");
 // The four fitted filters each round gain to 0.1 dB. Bound their combined
 // response difference to two gain steps across platform math implementations;
 // the capture platform still checks the original coefficients exactly.
