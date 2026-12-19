@@ -2,6 +2,8 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type DraggableAttributes,
+  type DraggableSyntheticListeners,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -311,6 +313,16 @@ function FullscreenProgressRow({
 
 // ─── Queue item ───────────────────────────────────────────────────────────────
 
+// DraggableSyntheticListeners is Record<string, Function>, whose index
+// signature cannot be intersected with DraggableAttributes' named string
+// props (role, tabIndex, ...). Keep them as separate fields and spread
+// them, in the same order as before, onto the handle element.
+type DragHandleProps = {
+  attributes: DraggableAttributes;
+  listeners: DraggableSyntheticListeners;
+  ref: (element: HTMLElement | null) => void;
+};
+
 function FullscreenQueueItem({
   track,
   isActive,
@@ -324,7 +336,7 @@ function FullscreenQueueItem({
   isPlaying?: boolean;
   onPlay: () => void;
   onRemove?: () => void;
-  dragHandleProps?: Record<string, any>;
+  dragHandleProps?: DragHandleProps;
 }) {
   const { artworkUrl } = useArtwork(track.id, { size: 128 });
 
@@ -363,7 +375,12 @@ function FullscreenQueueItem({
       {!isActive && (
         <div className="fs-queue-item-actions">
           {dragHandleProps && (
-            <div className="fs-drag-handle" {...dragHandleProps}>
+            <div
+              className="fs-drag-handle"
+              ref={dragHandleProps.ref}
+              {...dragHandleProps.attributes}
+              {...dragHandleProps.listeners}
+            >
               <GripVertical size={14} />
             </div>
           )}
@@ -427,8 +444,8 @@ function VirtualSortableFsQueueItem(props: {
         onRemove={props.onRemove}
         dragHandleProps={{
           ref: setActivatorNodeRef,
-          ...attributes,
-          ...listeners,
+          attributes,
+          listeners,
         }}
       />
     </div>

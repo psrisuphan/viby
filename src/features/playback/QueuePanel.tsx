@@ -31,6 +31,8 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type DraggableAttributes,
+  type DraggableSyntheticListeners,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -58,6 +60,16 @@ function EqVisualizer({ isPlaying }: { isPlaying: boolean }) {
   );
 }
 
+// DraggableSyntheticListeners is Record<string, Function>, whose index
+// signature cannot be intersected with DraggableAttributes' named string
+// props (role, tabIndex, ...). Keep them as separate fields and spread
+// them, in the same order as before, onto the handle element.
+type DragHandleProps = {
+  attributes: DraggableAttributes;
+  listeners: DraggableSyntheticListeners;
+  ref: (element: HTMLElement | null) => void;
+};
+
 interface QueueItemRowProps {
   track: Track;
   isDragged?: boolean;
@@ -67,7 +79,7 @@ interface QueueItemRowProps {
   onDoubleClick: () => void;
   onRemove?: (e: React.MouseEvent) => void;
   showDragHandle?: boolean;
-  dragHandleProps?: Record<string, any>;
+  dragHandleProps?: DragHandleProps;
   loadArtworkPaused?: boolean;
 }
 
@@ -124,7 +136,9 @@ function QueueItemRow({
             className="drag-handle"
             title="Drag to reorder"
             style={{ cursor: "grab" }}
-            {...dragHandleProps}
+            ref={dragHandleProps?.ref}
+            {...dragHandleProps?.attributes}
+            {...dragHandleProps?.listeners}
           >
             <GripVertical size={16} />
           </div>
@@ -183,8 +197,8 @@ function VirtualSortableQueueItemRow(
         {...props}
         dragHandleProps={{
           ref: setActivatorNodeRef,
-          ...attributes,
-          ...listeners,
+          attributes,
+          listeners,
         }}
       />
     </div>

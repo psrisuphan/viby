@@ -1,4 +1,4 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import {
   ArrowUpToLine,
   Disc,
@@ -88,7 +88,7 @@ interface SongRowProps {
   track: Track;
   isCurrent: boolean;
   isPlaying: boolean;
-  virtualRow: any;
+  virtualRow: VirtualItem;
   totalTracks: number;
   scrollMargin: number;
   hideAlbumColumn?: boolean;
