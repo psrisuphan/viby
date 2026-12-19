@@ -40,8 +40,7 @@ import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import "./SearchModal.css";
 
 type SearchMenuTarget =
-  | { type: "track"; item: Track }
-  | { type: "album"; item: Album };
+  { type: "track"; item: Track } | { type: "album"; item: Album };
 
 function SearchTrackItem({
   track,
