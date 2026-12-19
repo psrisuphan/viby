@@ -357,3 +357,23 @@ it("pass2 rejected imports preserve confirmed settings", async () => {
   expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
   expect(useSettingsStore.getState().eqPreamp).toBe(0);
 });
+
+it("pass2 old load does not erase newly imported measurement", async () => {
+  const pending = deferred<ReturnType<typeof curve>[]>();
+  mocks.getHeadphoneMeasurements.mockReturnValueOnce(pending.promise);
+  mocks.importHeadphoneMeasurement.mockResolvedValue(curve("B"));
+  const { result } = renderHook(() => useEqualizerEngine());
+  await act(async () => result.current.handleImportMeasurement());
+  await act(async () => pending.resolve([curve("Measurement A")]));
+  expect(result.current.measurements.map((c) => c.name)).toContain("B");
+});
+
+it("old load does not erase newly imported target", async () => {
+  const pending = deferred<ReturnType<typeof curve>[]>();
+  mocks.getTargetCurves.mockReturnValueOnce(pending.promise);
+  mocks.importTargetCurve.mockResolvedValue(curve("B"));
+  const { result } = renderHook(() => useEqualizerEngine());
+  await act(async () => result.current.handleImportTarget());
+  await act(async () => pending.resolve([curve("IE Target A")]));
+  expect(result.current.targets.map((c) => c.name)).toContain("B");
+});

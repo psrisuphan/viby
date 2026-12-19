@@ -74,9 +74,18 @@ export function useEqualizerEngine() {
   >(null);
   const curveLoadError = targetCurveLoadError ?? measurementCurveLoadError;
 
+  // A9: per-list revisions. A load captures the revision at start (bumping
+  // it, so a newer load supersedes this one); import/delete bump it too.
+  // A result arriving with an outdated revision is discarded instead of
+  // overwriting the newer list.
+  const targetListRevisionRef = useRef(0);
+  const measurementListRevisionRef = useRef(0);
+
   const loadTargetCurves = useCallback(async () => {
+    const revision = ++targetListRevisionRef.current;
     try {
       const res = await getTargetCurves();
+      if (revision !== targetListRevisionRef.current) return;
       const normalized = res.map((c) => ({
         name: c.name,
         points: normalizeEqCurveAt1k(c.points),
@@ -84,6 +93,7 @@ export function useEqualizerEngine() {
       setTargets(normalized);
       setTargetCurveLoadError(null);
     } catch (err) {
+      if (revision !== targetListRevisionRef.current) return;
       console.error("Failed to load target curves:", err);
       setTargetCurveLoadError("Couldn't load target curves.");
       notifyActionFailure(err, "Couldn't load target curves.");
@@ -91,8 +101,10 @@ export function useEqualizerEngine() {
   }, []);
 
   const loadHeadphoneMeasurements = useCallback(async () => {
+    const revision = ++measurementListRevisionRef.current;
     try {
       const res = await getHeadphoneMeasurements();
+      if (revision !== measurementListRevisionRef.current) return;
       const normalized = res.map((c) => ({
         name: c.name,
         points: normalizeEqCurveAt1k(c.points),
@@ -100,6 +112,7 @@ export function useEqualizerEngine() {
       setMeasurements(normalized);
       setMeasurementCurveLoadError(null);
     } catch (err) {
+      if (revision !== measurementListRevisionRef.current) return;
       console.error("Failed to load headphone measurements:", err);
       setMeasurementCurveLoadError("Couldn't load headphone measurements.");
       notifyActionFailure(err, "Couldn't load headphone measurements.");
@@ -130,6 +143,7 @@ export function useEqualizerEngine() {
     try {
       const newCurve = await importHeadphoneMeasurement();
       if (!newCurve) return;
+      measurementListRevisionRef.current += 1;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -166,6 +180,7 @@ export function useEqualizerEngine() {
   const handleDeleteMeasurement = async (name: string) => {
     try {
       await deleteHeadphoneMeasurement(name);
+      measurementListRevisionRef.current += 1;
       setMeasurements((prev) => prev.filter((t) => t.name !== name));
       setSelectedMeasurements((prev) => prev.filter((t) => t !== name));
       useToastStore
@@ -181,6 +196,7 @@ export function useEqualizerEngine() {
     try {
       const newCurve = await importTargetCurve();
       if (!newCurve) return;
+      targetListRevisionRef.current += 1;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -214,6 +230,7 @@ export function useEqualizerEngine() {
   const handleDeleteTarget = async (name: string) => {
     try {
       await deleteTargetCurve(name);
+      targetListRevisionRef.current += 1;
       setTargets((prev) => prev.filter((t) => t.name !== name));
       setSelectedTargets((prev) => prev.filter((t) => t !== name));
       useToastStore
