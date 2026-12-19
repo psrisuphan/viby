@@ -195,6 +195,8 @@ export default function SearchModal() {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetryNonce, setSearchRetryNonce] = useState(0);
 
   const [contextMenu, setContextMenu] = useState<
     (ContextMenuAnchor & SearchMenuTarget) | null
@@ -383,18 +385,24 @@ export default function SearchModal() {
   useEffect(() => {
     if (!query.trim()) {
       setResults(null);
+      setSearchError(null);
       setIsSearching(false);
       return;
     }
 
     let cancelled = false;
+    setSearchError(null);
     setIsSearching(true);
     const timer = setTimeout(async () => {
       try {
         const res = await searchLibrary(query);
         if (!cancelled) setResults(res);
       } catch (e) {
-        if (!cancelled) console.error("Search failed:", e);
+        if (!cancelled) {
+          console.error("Search failed:", e);
+          setResults(null);
+          setSearchError(`Search failed for "${query}".`);
+        }
       } finally {
         if (!cancelled) setIsSearching(false);
       }
@@ -404,7 +412,7 @@ export default function SearchModal() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, searchRetryNonce]);
 
   const handlePlaySong = (trackId: string) =>
     runActionWithFeedback(
@@ -463,6 +471,17 @@ export default function SearchModal() {
             <div className="empty-state">
               <div className="spinner animate-spin"></div>
               <p>Searching...</p>
+            </div>
+          ) : searchError ? (
+            <div className="empty-state search-error" role="alert">
+              <p>{searchError}</p>
+              <button
+                type="button"
+                className="search-retry-btn"
+                onClick={() => setSearchRetryNonce((nonce) => nonce + 1)}
+              >
+                Retry
+              </button>
             </div>
           ) : !results && !query ? (
             <div className="empty-state">
