@@ -67,7 +67,24 @@ pub struct Track {
     pub date_added: String,
 }
 
+/// Composite identity for album grouping.
+///
+/// Matches `Database::get_albums`' `GROUP BY album, album_artist` so in-memory
+/// aggregation groups albums by the same pair as the database.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AlbumKey {
+    pub(crate) name: String,
+    pub(crate) album_artist: String,
+}
+
 impl Track {
+    pub(crate) fn album_key(&self) -> AlbumKey {
+        AlbumKey {
+            name: self.album.clone(),
+            album_artist: self.album_artist.clone(),
+        }
+    }
+
     pub fn from_metadata(metadata: TrackMetadata, id: String, date_added: String) -> Self {
         Self {
             id,

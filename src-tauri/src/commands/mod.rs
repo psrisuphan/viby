@@ -12,6 +12,7 @@ pub mod playback;
 pub mod curves;
 
 pub(crate) mod registry;
+pub(crate) mod worker;
 
 /// Library commands — scan folders, search tracks, get albums/artists
 pub mod library;

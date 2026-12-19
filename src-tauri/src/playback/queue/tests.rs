@@ -502,7 +502,7 @@ fn remove_keeps_shuffled_play_order_of_remaining_tracks() {
     q.shuffle_indices = vec![2, 0, 3, 1];
     q.current_index = Some(1); // playing A
 
-    q.remove(3); // remove D (after current in play order)
+    q.remove(2); // remove D (play-order index 2, after current)
 
     assert_eq!(q.current_index, Some(1));
     assert_eq!(
@@ -525,7 +525,7 @@ fn remove_before_current_in_play_order_shifts_current_index() {
     q.shuffle_indices = vec![2, 0, 3, 1];
     q.current_index = Some(2); // playing D
 
-    q.remove(2); // remove C (first in play order, before current)
+    q.remove(0); // remove C (first in play order, before current)
 
     assert_eq!(q.current_index, Some(1)); // D shifted back to play position 1
     assert_eq!(
@@ -534,6 +534,37 @@ fn remove_before_current_in_play_order_shifts_current_index() {
             .map(|t| t.id.as_str())
             .collect::<Vec<_>>(),
         vec!["1", "4", "2"]
+    );
+}
+
+#[test]
+fn remove_uses_play_order_index_when_it_differs_from_natural_index() {
+    let mut q = PlaybackQueue::new();
+    for id in ["1", "2", "3", "4"] {
+        q.add(make_track(id, id));
+    }
+    q.shuffle = true;
+    // Play order: C, A, D, B
+    q.shuffle_indices = vec![2, 0, 3, 1];
+    q.current_index = Some(1); // playing A
+
+    let removed = q
+        .remove(2)
+        .expect("displayed play-order track should exist");
+
+    assert_eq!(removed.id, "4", "play index 2 displays D, not natural C");
+    assert_eq!(
+        q.get_play_order_tracks()
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["3", "1", "2"]
+    );
+    assert_eq!(q.current().map(|t| t.id.as_str()), Some("1"));
+    assert_eq!(q.current_index, Some(1));
+    assert_eq!(
+        q.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["1", "2", "3"]
     );
 }
 

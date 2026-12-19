@@ -200,9 +200,12 @@ fn is_curve_file(path: &std::path::Path) -> bool {
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_target_curves(app: tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
+pub async fn get_target_curves(app: tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
+    super::worker::run_blocking("Target curve load", move || load_target_curves(&app)).await?
+}
+
+fn load_target_curves(app: &tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
     use std::fs;
-    use tauri::Manager;
 
     // Start with curves compiled into the binary. User-provided curves are
     // merged below while retaining legacy Diamond Beta files from older builds.
@@ -271,12 +274,22 @@ fn is_legacy_diamond_alias(left: &str, right: &str) -> bool {
 #[tauri::command]
 #[specta::specta]
 pub async fn import_target_curve(app: tauri::AppHandle) -> Result<Option<TargetCurve>, String> {
-    use std::fs;
-    use tauri::Manager;
-
     let Some(src_path) = pick_curve_file(&app, "Target Curve", &["txt", "csv"]).await? else {
         return Ok(None);
     };
+    let curve = super::worker::run_blocking("Target curve import", move || {
+        import_target_curve_file(src_path, &app)
+    })
+    .await??;
+    Ok(Some(curve))
+}
+
+fn import_target_curve_file(
+    src_path: std::path::PathBuf,
+    app: &tauri::AppHandle,
+) -> Result<TargetCurve, String> {
+    use std::fs;
+
     let (name, points) = read_curve_file(&src_path)?;
 
     // 2. Resolve destination folder in AppData directory
@@ -298,16 +311,22 @@ pub async fn import_target_curve(app: tauri::AppHandle) -> Result<Option<TargetC
         .ok_or_else(|| "Invalid file name".to_string())?;
 
     let dest_path = target_dir.join(file_name);
-    fs::copy(src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    fs::copy(&src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
 
-    Ok(Some(TargetCurve { name, points }))
+    Ok(TargetCurve { name, points })
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_target_curve(name: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn delete_target_curve(name: String, app: tauri::AppHandle) -> Result<(), String> {
+    super::worker::run_blocking("Target curve delete", move || {
+        delete_target_curve_file(&name, &app)
+    })
+    .await?
+}
+
+fn delete_target_curve_file(name: &str, app: &tauri::AppHandle) -> Result<(), String> {
     use std::fs;
-    use tauri::Manager;
 
     // Resolve target-reference folder in AppData directory
     let target_dir = app
@@ -320,7 +339,7 @@ pub fn delete_target_curve(name: String, app: tauri::AppHandle) -> Result<(), St
         return Err("Target reference folder not found".to_string());
     }
 
-    let name = validate_file_stem(&name)?;
+    let name = validate_file_stem(name)?;
 
     // Find the file with the matching stem
     let txt_path = target_dir.join(format!("{}.txt", name));
@@ -339,14 +358,20 @@ pub fn delete_target_curve(name: String, app: tauri::AppHandle) -> Result<(), St
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_headphone_measurements(app: tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
+pub async fn get_headphone_measurements(app: tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
+    super::worker::run_blocking("Headphone measurements load", move || {
+        load_headphone_measurements_for_app(&app)
+    })
+    .await?
+}
+
+fn load_headphone_measurements_for_app(app: &tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
     use std::path::PathBuf;
-    use tauri::Manager;
 
     #[allow(unused_mut)]
     let mut candidates: Vec<PathBuf> = vec![
         // User-managed files always live in application data.
-        headphone_measurements_dir(&app)?,
+        headphone_measurements_dir(app)?,
         // CWD (dev mode)
         std::env::current_dir()
             .map(|p| p.join("headphone-measurements"))
@@ -376,15 +401,26 @@ pub fn get_headphone_measurements(app: tauri::AppHandle) -> Result<Vec<TargetCur
 pub async fn import_headphone_measurement(
     app: tauri::AppHandle,
 ) -> Result<Option<TargetCurve>, String> {
-    use std::fs;
-
     let Some(src_path) = pick_curve_file(&app, "Frequency Response", &["txt", "csv"]).await? else {
         return Ok(None);
     };
+    let curve = super::worker::run_blocking("Headphone measurement import", move || {
+        import_headphone_measurement_file(src_path, &app)
+    })
+    .await??;
+    Ok(Some(curve))
+}
+
+fn import_headphone_measurement_file(
+    src_path: std::path::PathBuf,
+    app: &tauri::AppHandle,
+) -> Result<TargetCurve, String> {
+    use std::fs;
+
     let (name, points) = read_curve_file(&src_path)?;
 
     // 2. Resolve destination folder
-    let measurements_dir = headphone_measurements_dir(&app)?;
+    let measurements_dir = headphone_measurements_dir(app)?;
 
     // Create directory if it does not exist
     if !measurements_dir.exists() {
@@ -398,23 +434,33 @@ pub async fn import_headphone_measurement(
         .ok_or_else(|| "Invalid file name".to_string())?;
 
     let dest_path = measurements_dir.join(file_name);
-    fs::copy(src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    fs::copy(&src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
 
-    Ok(Some(TargetCurve { name, points }))
+    Ok(TargetCurve { name, points })
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_headphone_measurement(name: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn delete_headphone_measurement(
+    name: String,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    super::worker::run_blocking("Headphone measurement delete", move || {
+        delete_headphone_measurement_file(&name, &app)
+    })
+    .await?
+}
+
+fn delete_headphone_measurement_file(name: &str, app: &tauri::AppHandle) -> Result<(), String> {
     use std::fs;
 
-    let measurements_dir = headphone_measurements_dir(&app)?;
+    let measurements_dir = headphone_measurements_dir(app)?;
 
     if !measurements_dir.exists() {
         return Err("Headphone measurements folder not found".to_string());
     }
 
-    let name = validate_file_stem(&name)?;
+    let name = validate_file_stem(name)?;
     let txt_path = measurements_dir.join(format!("{}.txt", name));
     let csv_path = measurements_dir.join(format!("{}.csv", name));
 
@@ -431,10 +477,21 @@ pub fn delete_headphone_measurement(name: String, app: tauri::AppHandle) -> Resu
 
 #[tauri::command]
 #[specta::specta]
-pub fn add_headphone_measurement(
+pub async fn add_headphone_measurement(
     name: String,
     points: BoundedCurvePoints,
     app: tauri::AppHandle,
+) -> Result<TargetCurve, String> {
+    super::worker::run_blocking("Headphone measurement save", move || {
+        add_headphone_measurement_file(name, points, &app)
+    })
+    .await?
+}
+
+fn add_headphone_measurement_file(
+    name: String,
+    points: BoundedCurvePoints,
+    app: &tauri::AppHandle,
 ) -> Result<TargetCurve, String> {
     use std::fs;
 
@@ -442,7 +499,7 @@ pub fn add_headphone_measurement(
     let name = name.trim();
     validate_measurement_input(name, &points)?;
 
-    let measurements_dir = headphone_measurements_dir(&app)?;
+    let measurements_dir = headphone_measurements_dir(app)?;
 
     if !measurements_dir.exists() {
         fs::create_dir_all(&measurements_dir)
@@ -511,7 +568,9 @@ pub async fn pick_eq_filter_file(
         .and_then(|name| name.to_str())
         .ok_or_else(|| "Invalid file name".to_string())?
         .to_string();
-    let content = read_eq_filter_file(&path)?;
+    let content =
+        super::worker::run_blocking("EQ filter file read", move || read_eq_filter_file(&path))
+            .await??;
     Ok(Some(ImportedTextFile { name, content }))
 }
 

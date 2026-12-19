@@ -3,6 +3,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
+use crate::commands::worker;
+
 #[cfg(target_os = "linux")]
 const BACKGROUND_MESSAGE: &str = "Playing music";
 
@@ -186,10 +188,17 @@ pub fn get_background_app_status(
 
 #[tauri::command]
 #[specta::specta]
-pub fn request_background_app(state: tauri::State<'_, BackgroundAppState>) -> BackgroundAppStatus {
-    let enabled = state.enabled.load(Ordering::SeqCst);
-    let status = request_background_status(enabled);
-    if let Ok(mut last_status) = state.last_status.lock() {
+pub async fn request_background_app(app: tauri::AppHandle) -> BackgroundAppStatus {
+    let enabled = app
+        .state::<BackgroundAppState>()
+        .enabled
+        .load(Ordering::SeqCst);
+    let status = worker::run_blocking("Background app request", move || {
+        request_background_status(enabled)
+    })
+    .await
+    .unwrap_or_else(|message| BackgroundAppStatus::fallback(enabled, Some(message)));
+    if let Ok(mut last_status) = app.state::<BackgroundAppState>().last_status.lock() {
         *last_status = Some(status.clone());
     }
     status
@@ -197,18 +206,22 @@ pub fn request_background_app(state: tauri::State<'_, BackgroundAppState>) -> Ba
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_background_app_enabled(
+pub async fn set_background_app_enabled(
     enabled: bool,
-    state: tauri::State<'_, BackgroundAppState>,
+    app: tauri::AppHandle,
 ) -> BackgroundAppStatus {
-    state.enabled.store(enabled, Ordering::SeqCst);
-    if !enabled {
-        clear_background_status();
-    }
-
-    let status = default_status(enabled);
-
-    if let Ok(mut last_status) = state.last_status.lock() {
+    app.state::<BackgroundAppState>()
+        .enabled
+        .store(enabled, Ordering::SeqCst);
+    let status = worker::run_blocking("Background app update", move || {
+        if !enabled {
+            clear_background_status();
+        }
+        default_status(enabled)
+    })
+    .await
+    .unwrap_or_else(|message| BackgroundAppStatus::fallback(enabled, Some(message)));
+    if let Ok(mut last_status) = app.state::<BackgroundAppState>().last_status.lock() {
         *last_status = Some(status.clone());
     }
     status
@@ -216,18 +229,21 @@ pub fn set_background_app_enabled(
 
 #[tauri::command]
 #[specta::specta]
-pub fn hide_to_background(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, BackgroundAppState>,
-) -> Result<BackgroundAppStatus, String> {
-    let enabled = state.enabled.load(Ordering::SeqCst);
-    let status = if enabled {
-        request_background_status(true)
-    } else {
-        BackgroundAppStatus::fallback(false, None)
-    };
+pub async fn hide_to_background(app: tauri::AppHandle) -> Result<BackgroundAppStatus, String> {
+    let enabled = app
+        .state::<BackgroundAppState>()
+        .enabled
+        .load(Ordering::SeqCst);
+    let status = worker::run_blocking("Background app request", move || {
+        if enabled {
+            request_background_status(true)
+        } else {
+            BackgroundAppStatus::fallback(false, None)
+        }
+    })
+    .await?;
 
-    if let Ok(mut last_status) = state.last_status.lock() {
+    if let Ok(mut last_status) = app.state::<BackgroundAppState>().last_status.lock() {
         *last_status = Some(status.clone());
     }
 
