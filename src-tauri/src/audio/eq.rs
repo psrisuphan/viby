@@ -29,7 +29,7 @@ use std::time::Duration;
 use rodio::Source;
 
 use crate::audio::dsp::quantize_db_f64;
-pub use crate::audio::dsp::{BandConfig, DspEngine, Topology};
+pub use crate::audio::dsp::{BandConfig, BandType, DspEngine, Topology};
 
 /// Number of GEQ bands (fixed 10-band layout).
 pub const BAND_COUNT: usize = 10;
@@ -48,38 +48,6 @@ const RECHECK_INTERVAL: u32 = 256;
 // =============================================================================
 // Filter types
 // =============================================================================
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum BandType {
-    LowShelf,
-    Peaking,
-    HighShelf,
-    LowPass,
-    HighPass,
-}
-
-impl BandType {
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => BandType::LowShelf,
-            2 => BandType::HighShelf,
-            3 => BandType::LowPass,
-            4 => BandType::HighPass,
-            _ => BandType::Peaking,
-        }
-    }
-
-    /// Map to the u8 filter-type codes used by DspEngine and the frontend.
-    pub fn to_u8(self) -> u8 {
-        match self {
-            BandType::Peaking => 0,
-            BandType::LowShelf => 1,
-            BandType::HighShelf => 2,
-            BandType::LowPass => 3,
-            BandType::HighPass => 4,
-        }
-    }
-}
 
 /// Band type for GEQ index — lowest/highest are shelves, rest are peaking.
 fn geq_band_type(index: usize) -> BandType {
@@ -585,22 +553,7 @@ where
                     .collect()
             } else {
                 // GEQ path
-                (0..BAND_COUNT)
-                    .map(|i| {
-                        let kind = geq_band_type(i);
-                        let q = match kind {
-                            BandType::Peaking => std::f64::consts::SQRT_2,
-                            _ => std::f64::consts::FRAC_1_SQRT_2,
-                        };
-                        BandConfig {
-                            enabled: true,
-                            filter_type: kind.to_u8(),
-                            freq: FREQS[i] as f64,
-                            gain_db: snap.gains_db[i] as f64,
-                            q,
-                        }
-                    })
-                    .collect()
+                graphic_band_configs(&snap.gains_db)
             };
             self.dsp.recompute(&bands);
         } else {
@@ -748,13 +701,7 @@ pub fn recommended_preamp_gain(bands: &[BandConfig], sample_rate: f64) -> f64 {
         .filter(|b| b.enabled)
         .map(|b| {
             let bq = math_audio_iir_fir::Biquad::new(
-                match b.filter_type {
-                    1 => math_audio_iir_fir::BiquadFilterType::Lowshelf,
-                    2 => math_audio_iir_fir::BiquadFilterType::Highshelf,
-                    3 => math_audio_iir_fir::BiquadFilterType::Lowpass,
-                    4 => math_audio_iir_fir::BiquadFilterType::Highpass,
-                    _ => math_audio_iir_fir::BiquadFilterType::Peak,
-                },
+                BandType::from_u8(b.filter_type).to_biquad_filter_type(),
                 b.freq,
                 sample_rate.max(1.0),
                 b.q.max(0.01),

@@ -79,25 +79,56 @@ impl Topology {
 
 // ── Filter type mapping ──────────────────────────────────────────────────────
 
-/// Maps internal band type to the crate's BiquadFilterType.
-fn to_biquad_type(kind: u8) -> BiquadFilterType {
-    match kind {
-        1 => BiquadFilterType::Lowshelf,
-        2 => BiquadFilterType::Highshelf,
-        3 => BiquadFilterType::Lowpass,
-        4 => BiquadFilterType::Highpass,
-        _ => BiquadFilterType::Peak,
-    }
+/// Internal band filter type used by the DSP engine and frontend codes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BandType {
+    LowShelf,
+    Peaking,
+    HighShelf,
+    LowPass,
+    HighPass,
 }
 
-/// Maps internal band type to the crate's SvfFilterType.
-fn to_svf_type(kind: u8) -> SvfFilterType {
-    match kind {
-        1 => SvfFilterType::Lowshelf,
-        2 => SvfFilterType::Highshelf,
-        3 => SvfFilterType::Lowpass,
-        4 => SvfFilterType::Highpass,
-        _ => SvfFilterType::Peak,
+impl BandType {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => BandType::LowShelf,
+            2 => BandType::HighShelf,
+            3 => BandType::LowPass,
+            4 => BandType::HighPass,
+            _ => BandType::Peaking,
+        }
+    }
+
+    /// Map to the u8 filter-type codes used by DspEngine and the frontend.
+    pub fn to_u8(self) -> u8 {
+        match self {
+            BandType::Peaking => 0,
+            BandType::LowShelf => 1,
+            BandType::HighShelf => 2,
+            BandType::LowPass => 3,
+            BandType::HighPass => 4,
+        }
+    }
+
+    pub(crate) fn to_biquad_filter_type(self) -> BiquadFilterType {
+        match self {
+            BandType::LowShelf => BiquadFilterType::Lowshelf,
+            BandType::HighShelf => BiquadFilterType::Highshelf,
+            BandType::LowPass => BiquadFilterType::Lowpass,
+            BandType::HighPass => BiquadFilterType::Highpass,
+            BandType::Peaking => BiquadFilterType::Peak,
+        }
+    }
+
+    fn to_svf_filter_type(self) -> SvfFilterType {
+        match self {
+            BandType::LowShelf => SvfFilterType::Lowshelf,
+            BandType::HighShelf => SvfFilterType::Highshelf,
+            BandType::LowPass => SvfFilterType::Lowpass,
+            BandType::HighPass => SvfFilterType::Highpass,
+            BandType::Peaking => SvfFilterType::Peak,
+        }
     }
 }
 
@@ -121,14 +152,16 @@ impl FilterState {
         q: f64,
         sample_rate: f64,
     ) -> Self {
+        let kind = BandType::from_u8(kind);
         match topology {
             Topology::Tdf2 => {
-                let mut bq = Biquad::new(to_biquad_type(kind), freq, sample_rate, q, gain_db);
+                let mut bq =
+                    Biquad::new(kind.to_biquad_filter_type(), freq, sample_rate, q, gain_db);
                 bq.use_tdf2 = true;
                 FilterState::Biquad(bq)
             }
             Topology::Svf => FilterState::Svf(SvfFilter::new(
-                to_svf_type(kind),
+                kind.to_svf_filter_type(),
                 freq,
                 sample_rate,
                 q,
