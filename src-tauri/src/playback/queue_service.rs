@@ -27,16 +27,35 @@ fn mutate_queue<R>(
 
 fn mutate_queue_with_resolved<T>(
     queue: &QueueState,
-    resolve: impl FnOnce() -> Result<T, AppError>,
+    db: &Database,
+    mut resolve: impl FnMut() -> Result<T, AppError>,
     apply: impl FnOnce(&mut PlaybackQueue, T),
     publish: impl FnOnce(&QueuePayload),
 ) -> Result<QueuePayload, AppError> {
+    // Resolve requested rows outside the transition lock, then validate their
+    // track-row epoch under the lock so a rescan or alias merge that committed
+    // while resolving forces a reload instead of a stale queue insertion.
+    let (resolved, transition) = loop {
+        db.wait_for_track_rows_idle();
+        let epoch = db.track_rows_epoch();
+        let resolved = resolve()?;
+        if !db.track_rows_epoch_is_stable(epoch) {
+            db.wait_for_track_rows_idle();
+            continue;
+        }
+        let transition = lock_playback_transition()?;
+        if !db.track_rows_epoch_is_stable(epoch) {
+            drop(transition);
+            db.wait_for_track_rows_idle();
+            continue;
+        }
+        break (resolved, transition);
+    };
     // Keep the transition lock through publication so concurrent queue actions
     // and commit reconciliation cannot emit payloads out of order.
-    let _transition = lock_playback_transition()?;
-    let resolved = resolve()?;
     let (_, payload) = mutate_queue(queue, |q| apply(q, resolved))?;
     publish(&payload);
+    drop(transition);
     Ok(payload)
 }
 
@@ -73,6 +92,7 @@ pub(crate) fn add_to_queue(
 ) -> Result<(), AppError> {
     mutate_queue_with_resolved(
         queue,
+        db,
         || resolve_queue_track(db, &track_id),
         |q, track| q.add(track),
         |payload| emit_queue_payload_changed(app, payload),
@@ -88,6 +108,7 @@ pub(crate) fn add_to_queue_next(
 ) -> Result<(), AppError> {
     mutate_queue_with_resolved(
         queue,
+        db,
         || resolve_queue_track(db, &track_id),
         |q, track| q.add_next(track),
         |payload| emit_queue_payload_changed(app, payload),
@@ -103,6 +124,7 @@ pub(crate) fn add_tracks_to_queue(
 ) -> Result<(), AppError> {
     mutate_queue_with_resolved(
         queue,
+        db,
         || resolve_queue_tracks(db, &track_ids),
         |q, tracks| q.add_many(tracks),
         |payload| emit_queue_payload_changed(app, payload),
@@ -118,6 +140,7 @@ pub(crate) fn add_tracks_to_queue_next(
 ) -> Result<(), AppError> {
     mutate_queue_with_resolved(
         queue,
+        db,
         || resolve_queue_tracks(db, &track_ids),
         |q, tracks| q.add_many_next(tracks),
         |payload| emit_queue_payload_changed(app, payload),

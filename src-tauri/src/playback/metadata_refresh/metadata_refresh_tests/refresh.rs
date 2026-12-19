@@ -129,7 +129,112 @@ fn post_commit_reconcile_publishes_while_holding_transition_lock() {
 }
 
 #[test]
-fn metadata_refresh_reads_and_applies_under_transition_lock() {
+fn metadata_refresh_reads_rows_without_holding_transition_lock() {
+    use crate::library::database::test_support::set_before_track_read_hook_for_test;
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let _serial = serialize_playback_transition_test();
+    let db = Database::open(":memory:").expect("open library database");
+    let original = track("t1", "Old title");
+    db.upsert_track(&original).expect("seed library row");
+    let prefs_path = std::env::temp_dir().join(format!(
+        "viby-refresh-read-lock-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let preferences = PlaybackPreferencesStore::open(&prefs_path);
+    let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+    player.seed_current_track_for_tests(original.clone(), 12.0);
+    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    queue.0.lock().expect("queue lock").add(original);
+
+    let read_under_lock = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&read_under_lock);
+    set_before_track_read_hook_for_test(Box::new(move || {
+        observed.set(Some(playback_transition_is_locked()));
+    }));
+    let published_under_lock = Rc::new(Cell::new(None));
+    let observed_publish = Rc::clone(&published_under_lock);
+    refresh_playback_metadata_with_publish(&db, &player, &queue, |_| {
+        observed_publish.set(Some(playback_transition_is_locked()));
+    })
+    .expect("metadata refresh");
+
+    assert_eq!(
+        read_under_lock.get(),
+        Some(false),
+        "metadata rows must be read before the transition lock is taken"
+    );
+    assert_eq!(
+        published_under_lock.get(),
+        Some(true),
+        "metadata publication must stay serialized under the transition lock"
+    );
+    let _ = std::fs::remove_file(prefs_path);
+}
+
+#[test]
+fn metadata_refresh_retries_instead_of_applying_stale_rows_after_track_update() {
+    use crate::library::database::test_support::set_after_track_read_hook_for_test;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let _serial = serialize_playback_transition_test();
+    let db = Database::open(":memory:").expect("open library database");
+    let original = track("t1", "Old title");
+    db.upsert_track(&original).expect("seed library row");
+    let prefs_path = std::env::temp_dir().join(format!(
+        "viby-refresh-stale-read-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let preferences = PlaybackPreferencesStore::open(&prefs_path);
+    let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
+    player.seed_current_track_for_tests(original.clone(), 12.0);
+    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    queue.0.lock().expect("queue lock").add(original);
+
+    let (read_tx, read_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let db_ref = &db;
+    let player_ref = &player;
+    let queue_ref = &queue;
+    thread::scope(|scope| {
+        let refresh = scope.spawn(move || {
+            set_after_track_read_hook_for_test(Box::new(move || {
+                read_tx.send(()).expect("signal stale row loaded");
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("wait for track update");
+            }));
+            refresh_playback_metadata_with_publish(db_ref, player_ref, queue_ref, |_| {})
+                .expect("metadata refresh")
+        });
+        read_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first metadata read completed");
+        db.update_track_normalization("t1", -8.5, 0.75, "analysis")
+            .expect("update track row");
+        release_tx.send(()).expect("release stale read");
+        refresh.join().expect("refresh join");
+    });
+
+    let current = player.get_state().current_track.expect("current track");
+    assert_eq!(current.replaygain_track_gain, Some(-8.5));
+    assert_eq!(current.replaygain_track_peak, Some(0.75));
+    assert_eq!(current.normalization_source.as_deref(), Some("analysis"));
+    let queued = queue.0.lock().expect("queue lock").get_tracks().to_vec();
+    assert_eq!(queued[0].replaygain_track_gain, Some(-8.5));
+    assert_eq!(queued[0].normalization_source.as_deref(), Some("analysis"));
+    let _ = std::fs::remove_file(prefs_path);
+}
+
+#[test]
+fn metadata_refresh_publishes_after_rekey_commit_under_transition_lock() {
     use crate::library::path_identity::CanonicalTargetCache;
     use crate::playback::transition::lock_playback_transition;
     use crate::playback::transition::test_support::{

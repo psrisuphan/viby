@@ -14,5 +14,5 @@ pub(crate) fn playback_debug_enabled() -> bool {
 }
 
 pub(crate) fn track_eq_override_for_play(db: &Database, track_id: &str) -> Option<TrackEqOverride> {
-    db.get_track_eq_override(track_id).ok().flatten()
+    db.cached_track_eq_override(track_id)
 }

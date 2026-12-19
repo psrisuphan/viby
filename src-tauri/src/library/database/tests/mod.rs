@@ -63,6 +63,7 @@ fn open_in_memory() -> Database {
         conn: Arc::new(Mutex::new(conn)),
         read_conn: None,
         track_eq_profiles: Arc::new(RwLock::new(HashMap::new())),
+        track_rows_write_gate: Arc::new(TrackRowsWriteGate::new()),
     }
 }
 

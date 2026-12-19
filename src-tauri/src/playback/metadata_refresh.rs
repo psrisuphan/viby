@@ -63,13 +63,16 @@ fn publish_metadata_refresh(
     }
 }
 
-/// Re-reads the rows for tracks held by the player or queue and applies them to both.
-/// Kept free of Tauri handles so tests can drive rows written by a rescan through this path.
-fn refresh_playback_metadata_from_database(
-    db: &Database,
+struct PlaybackMetadataSnapshot {
+    epoch: u64,
+    track_ids: Vec<String>,
+    tracks: Vec<Track>,
+}
+
+fn collect_live_track_ids(
     player: &AudioPlayer,
     queue: &QueueState,
-) -> Result<MetadataRefresh, AppError> {
+) -> Result<Vec<String>, AppError> {
     let mut track_ids = player.metadata_track_ids();
     {
         let q = queue
@@ -80,26 +83,49 @@ fn refresh_playback_metadata_from_database(
     }
     track_ids.sort_unstable();
     track_ids.dedup();
-    if track_ids.is_empty() {
-        return Ok(MetadataRefresh::unchanged());
-    }
+    Ok(track_ids)
+}
 
-    let tracks = db
-        .get_tracks_by_ids(&track_ids)
-        .map_err(AppError::from)?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+/// Load library rows for the live player and queue without holding the
+/// playback transition lock. The snapshot carries the track-row epoch so the
+/// caller can reject it if a rescan or alias merge commits before it applies.
+fn load_playback_metadata_snapshot(
+    db: &Database,
+    player: &AudioPlayer,
+    queue: &QueueState,
+) -> Result<PlaybackMetadataSnapshot, AppError> {
+    let track_ids = collect_live_track_ids(player, queue)?;
+    let epoch = db.track_rows_epoch();
+    let tracks = if track_ids.is_empty() {
+        Vec::new()
+    } else {
+        db.get_tracks_by_ids(&track_ids)
+            .map_err(AppError::from)?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    Ok(PlaybackMetadataSnapshot {
+        epoch,
+        track_ids,
+        tracks,
+    })
+}
 
+fn apply_playback_metadata_tracks(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    tracks: &[Track],
+) -> Result<MetadataRefresh, AppError> {
     let queue_payload = {
         let mut q = queue
             .0
             .lock()
             .map_err(|error| AppError::Other(error.to_string()))?;
-        let changed = q.refresh_track_metadata(&tracks);
+        let changed = q.refresh_track_metadata(tracks);
         queue_payload_if_changed(&q, changed)
     };
-    let player_changed = player.refresh_track_metadata(&tracks);
+    let player_changed = player.refresh_track_metadata(tracks);
     Ok(MetadataRefresh {
         player_changed,
         queue_payload,
@@ -112,10 +138,28 @@ fn refresh_playback_metadata_with_publish(
     queue: &QueueState,
     publish: impl FnOnce(MetadataRefresh),
 ) -> Result<(), AppError> {
-    let _transition = lock_playback_transition()?;
-    let refresh = refresh_playback_metadata_from_database(db, player, queue)?;
-    publish(refresh);
-    Ok(())
+    loop {
+        db.wait_for_track_rows_idle();
+        let snapshot = load_playback_metadata_snapshot(db, player, queue)?;
+        if !db.track_rows_epoch_is_stable(snapshot.epoch) {
+            db.wait_for_track_rows_idle();
+            continue;
+        }
+        let transition = lock_playback_transition()?;
+        if !db.track_rows_epoch_is_stable(snapshot.epoch) {
+            drop(transition);
+            db.wait_for_track_rows_idle();
+            continue;
+        }
+        if collect_live_track_ids(player, queue)? != snapshot.track_ids {
+            drop(transition);
+            continue;
+        }
+        let refresh = apply_playback_metadata_tracks(player, queue, &snapshot.tracks)?;
+        publish(refresh);
+        drop(transition);
+        return Ok(());
+    }
 }
 
 pub(crate) fn refresh_playback_metadata(

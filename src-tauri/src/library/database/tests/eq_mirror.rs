@@ -238,6 +238,14 @@ fn cached_track_eq_overrides_load_with_the_database() {
     assert!(!cached.enabled);
     assert_eq!(cached.preamp_db, 4.5);
     assert_eq!(cached.gains_db, [-1.0; crate::audio::eq::BAND_COUNT]);
+    let cached_override = reopened
+        .cached_track_eq_override("eq")
+        .expect("saved override loads into memory cache");
+    assert_eq!(cached_override.track_id, override_.track_id);
+    assert_eq!(cached_override.enabled, override_.enabled);
+    assert_eq!(cached_override.preamp_db, override_.preamp_db);
+    assert_eq!(cached_override.gains, override_.gains);
+    assert_eq!(cached_override.updated_at, override_.updated_at);
     drop(reopened);
     std::fs::remove_dir_all(directory).unwrap();
 }

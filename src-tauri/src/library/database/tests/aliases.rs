@@ -55,12 +55,21 @@ fn reconcile_duplicate_alias_tracks_prefers_newer_eq_and_preserves_metadata() {
     assert_eq!(merged_override.gains, vec![2.0; 10]);
     assert_eq!(merged_override.updated_at, "2024-01-03T00:00:00Z");
     assert!(db.cached_track_eq_profile(&alias_track.id).is_none());
+    assert!(db.cached_track_eq_override(&alias_track.id).is_none());
     let cached = db
         .cached_track_eq_profile(&target_track.id)
         .expect("merged survivor profile is mirrored");
     assert_eq!(cached.enabled, merged_override.enabled);
     assert_eq!(cached.preamp_db, merged_override.preamp_db);
     assert_eq!(cached.gains_db, [2.0; 10]);
+    let cached_override = db
+        .cached_track_eq_override(&target_track.id)
+        .expect("merged survivor override is mirrored");
+    assert_eq!(cached_override.track_id, merged_override.track_id);
+    assert_eq!(cached_override.enabled, merged_override.enabled);
+    assert_eq!(cached_override.preamp_db, merged_override.preamp_db);
+    assert_eq!(cached_override.gains, merged_override.gains);
+    assert_eq!(cached_override.updated_at, merged_override.updated_at);
 
     drop(db);
     std::fs::remove_dir_all(directory).unwrap();

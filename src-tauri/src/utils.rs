@@ -44,48 +44,82 @@ fn days_to_date(days: u64) -> (u64, u64, u64) {
     (y, m, d)
 }
 
+const APP_IDENTIFIER: &str = "com.viby.app";
+const PROFILER_LOG_FILE: &str = "viby_profiler.log";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppDataPlatform {
+    Windows,
+    MacOs,
+    Unix,
+}
+
+fn current_app_data_platform() -> AppDataPlatform {
+    if cfg!(target_os = "windows") {
+        AppDataPlatform::Windows
+    } else if cfg!(target_os = "macos") {
+        AppDataPlatform::MacOs
+    } else {
+        AppDataPlatform::Unix
+    }
+}
+
+fn resolve_app_data_dir(
+    platform: AppDataPlatform,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    // Windows
+    if platform == AppDataPlatform::Windows
+        && let Some(appdata) = env("APPDATA")
+    {
+        return std::path::PathBuf::from(appdata).join(APP_IDENTIFIER);
+    }
+    // macOS
+    if platform == AppDataPlatform::MacOs
+        && let Some(home) = env("HOME")
+    {
+        return std::path::PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join(APP_IDENTIFIER);
+    }
+    // Linux/Unix
+    if let Some(xdg) = env("XDG_DATA_HOME") {
+        return std::path::PathBuf::from(xdg).join(APP_IDENTIFIER);
+    }
+    if let Some(home) = env("HOME") {
+        return std::path::PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join(APP_IDENTIFIER);
+    }
+    std::path::PathBuf::from(".")
+}
+
+fn crash_log_path_for(
+    platform: AppDataPlatform,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    resolve_app_data_dir(platform, env).join(PROFILER_LOG_FILE)
+}
+
 /// Resolve the application data directory before Tauri's setup hook, where
 /// `app.path()` is not yet available. The environment-variable fallback
 /// follows the same platform conventions Tauri uses later: APPDATA on
 /// Windows, Application Support on macOS, and XDG_DATA_HOME/`.local/share`
 /// on Linux and other Unix desktops.
 pub fn get_app_data_dir() -> std::path::PathBuf {
-    let identifier = "com.viby.app";
-    // Windows
-    #[cfg(target_os = "windows")]
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return std::path::PathBuf::from(appdata).join(identifier);
-    }
-    // macOS
-    if cfg!(target_os = "macos")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return std::path::PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join(identifier);
-    }
-    // Linux/Unix
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        return std::path::PathBuf::from(xdg).join(identifier);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return std::path::PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join(identifier);
-    }
-    std::path::PathBuf::from(".")
+    resolve_app_data_dir(current_app_data_platform(), |key| std::env::var_os(key))
 }
 
 pub fn log_rust_event(event_type: &str, message: &str) {
-    let mut log_dir = get_app_data_dir();
+    let log_dir = get_app_data_dir();
     if std::fs::create_dir_all(&log_dir).is_ok() {
-        log_dir.push("viby_profiler.log");
+        let log_path = log_dir.join(PROFILER_LOG_FILE);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&log_dir)
+            .open(&log_path)
         {
             let ts = current_timestamp();
             let log_line = format!("[{}][RUST_{}] {}\n", ts, event_type.to_uppercase(), message);
@@ -126,13 +160,13 @@ pub fn setup_panic_hook() {
 
         eprintln!("{}", log_message);
 
-        let mut log_dir = get_app_data_dir();
+        let log_dir = get_app_data_dir();
         if std::fs::create_dir_all(&log_dir).is_ok() {
-            log_dir.push("viby_profiler.log");
+            let log_path = log_dir.join(PROFILER_LOG_FILE);
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&log_dir)
+                .open(&log_path)
             {
                 let _ = std::io::Write::write_all(&mut file, log_message.as_bytes());
             }
@@ -180,13 +214,27 @@ pub fn recover_optional_initialization<T, E>(
 #[cfg(test)]
 mod panic_recovery_tests;
 
+#[cfg(target_family = "unix")]
+static CRASH_LOG_PATH: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
+
 /// Install signal handlers that capture fatal native crashes (SIGSEGV, SIGABRT, SIGBUS).
 /// These bypass the Rust panic hook entirely, so without this handler we get no log at all.
 /// The handler writes a marker to the profiler log using only async-signal-safe syscalls,
 /// then re-raises the signal so the OS produces the default core dump / exit.
 #[cfg(target_family = "unix")]
 pub fn setup_crash_signal_handler() {
+    use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Resolve the log path before installing the handler so the signal context
+    // never allocates or reads environment state.
+    let log_path = crash_log_path_for(current_app_data_platform(), |key| std::env::var_os(key));
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(c_path) = std::ffi::CString::new(log_path.as_os_str().as_bytes().to_vec()) {
+        let _ = CRASH_LOG_PATH.set(c_path);
+    }
 
     // Guard against re-entrant signals (e.g. SIGSEGV inside the handler itself).
     static IN_HANDLER: AtomicBool = AtomicBool::new(false);
@@ -226,39 +274,26 @@ pub fn setup_crash_signal_handler() {
         }
 
         // Also append to the profiler log file using raw syscalls.
-        // We build the path on the stack to avoid heap allocation.
-        let home = std::env::var("HOME").unwrap_or_default();
-        if !home.is_empty() {
-            let mut path_buf = [0u8; 512];
-            #[cfg(target_os = "macos")]
-            let suffix = b"/Library/Application Support/com.viby.app/viby_profiler.log";
-            #[cfg(not(target_os = "macos"))]
-            let suffix = b"/.local/share/com.viby.app/viby_profiler.log";
-            let prefix = home.as_bytes();
-            let total = prefix.len() + suffix.len();
-            if total < path_buf.len() {
-                path_buf[..prefix.len()].copy_from_slice(prefix);
-                path_buf[prefix.len()..total].copy_from_slice(suffix);
-                path_buf[total] = 0; // null-terminate
-
-                unsafe {
-                    let fd = libc::open(
-                        path_buf.as_ptr() as *const libc::c_char,
-                        libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT,
-                        0o644,
+        // The path was resolved before the handler was installed; OnceLock::get
+        // is a lock-free atomic load, so no heap allocation or locks occur here.
+        if let Some(path) = CRASH_LOG_PATH.get() {
+            unsafe {
+                let fd = libc::open(
+                    path.as_ptr(),
+                    libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT,
+                    0o644,
+                );
+                if fd >= 0 {
+                    libc::write(fd, header.as_ptr() as *const libc::c_void, header.len());
+                    libc::write(
+                        fd,
+                        signal_label.as_ptr() as *const libc::c_void,
+                        signal_label.len(),
                     );
-                    if fd >= 0 {
-                        libc::write(fd, header.as_ptr() as *const libc::c_void, header.len());
-                        libc::write(
-                            fd,
-                            signal_label.as_ptr() as *const libc::c_void,
-                            signal_label.len(),
-                        );
-                        libc::write(fd, sig_name.as_ptr() as *const libc::c_void, sig_name.len());
-                        libc::write(fd, newline.as_ptr() as *const libc::c_void, newline.len());
-                        libc::write(fd, footer.as_ptr() as *const libc::c_void, footer.len());
-                        libc::close(fd);
-                    }
+                    libc::write(fd, sig_name.as_ptr() as *const libc::c_void, sig_name.len());
+                    libc::write(fd, newline.as_ptr() as *const libc::c_void, newline.len());
+                    libc::write(fd, footer.as_ptr() as *const libc::c_void, footer.len());
+                    libc::close(fd);
                 }
             }
         }

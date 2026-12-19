@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::path::Path;
 // Track paths are lexical identities; canonical paths only guide alias
 // reconciliation (see crate::library::path_identity).
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use rusqlite::{Connection, Result as SqlResult};
 
 use crate::audio::eq::TrackEqProfile;
+use crate::models::TrackEqOverride;
 
 mod history;
 mod library;
@@ -32,13 +34,72 @@ pub struct TrackFingerprint {
 }
 
 #[derive(Clone)]
+pub(super) struct CachedTrackEqOverride {
+    profile: TrackEqProfile,
+    override_: TrackEqOverride,
+}
+
+impl CachedTrackEqOverride {
+    pub(super) fn from_override(override_: TrackEqOverride) -> Self {
+        let profile =
+            TrackEqProfile::from_slice(override_.enabled, override_.preamp_db, &override_.gains);
+        Self { profile, override_ }
+    }
+
+    pub(super) fn profile(&self) -> TrackEqProfile {
+        self.profile
+    }
+}
+
+struct TrackRowsWriteGate {
+    epoch: AtomicU64,
+    idle: Mutex<()>,
+    idle_changed: Condvar,
+}
+
+impl TrackRowsWriteGate {
+    fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            idle: Mutex::new(()),
+            idle_changed: Condvar::new(),
+        }
+    }
+}
+
+struct TrackRowsWriteGuard<'a> {
+    gate: &'a TrackRowsWriteGate,
+}
+
+impl Drop for TrackRowsWriteGuard<'_> {
+    fn drop(&mut self) {
+        let _idle = self
+            .gate
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous = self.gate.epoch.fetch_add(1, Ordering::SeqCst);
+        debug_assert!(
+            !previous.is_multiple_of(2),
+            "track row write epoch must be odd while a writer owns it"
+        );
+        self.gate.idle_changed.notify_all();
+    }
+}
+
+#[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     read_conn: Option<Arc<Mutex<Connection>>>,
     /// In-memory mirror of `track_eq_overrides`, pre-resolved to fixed-size
     /// profiles on command/load thread so the audio thread can copy one
     /// without SQLite work or a heap clone on its preload path.
-    track_eq_profiles: Arc<RwLock<HashMap<String, TrackEqProfile>>>,
+    track_eq_profiles: Arc<RwLock<HashMap<String, CachedTrackEqOverride>>>,
+    /// Sequence gate around writes to `tracks`. Writers mark the epoch odd
+    /// before touching SQLite and even after committing, so playback callers
+    /// can preload rows without the transition lock and reject stale snapshots
+    /// under the lock without waiting on SQLite.
+    track_rows_write_gate: Arc<TrackRowsWriteGate>,
 }
 
 impl Database {
@@ -65,6 +126,7 @@ impl Database {
             conn: Arc::new(Mutex::new(conn)),
             read_conn,
             track_eq_profiles: Arc::new(RwLock::new(HashMap::new())),
+            track_rows_write_gate: Arc::new(TrackRowsWriteGate::new()),
         };
         db.reload_track_eq_overrides()?;
         Ok(db)
@@ -78,7 +140,17 @@ impl Database {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(track_id)
-            .copied()
+            .map(CachedTrackEqOverride::profile)
+    }
+
+    /// Read a persisted track EQ override without touching SQLite so playback
+    /// transitions do not run database work while holding synchronization locks.
+    pub(crate) fn cached_track_eq_override(&self, track_id: &str) -> Option<TrackEqOverride> {
+        self.track_eq_profiles
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(track_id)
+            .map(|entry| entry.override_.clone())
     }
 
     fn writer(&self) -> MutexGuard<'_, Connection> {
@@ -91,6 +163,43 @@ impl Database {
             .unwrap_or(&self.conn)
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Mark the start of a write that may change rows in `tracks`. Callers
+    /// must already hold the writer connection lock so only one writer owns
+    /// the odd epoch at a time.
+    fn begin_track_rows_write(&self) -> TrackRowsWriteGuard<'_> {
+        let gate = &self.track_rows_write_gate;
+        let _idle = gate.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = gate.epoch.fetch_add(1, Ordering::SeqCst);
+        debug_assert!(
+            previous.is_multiple_of(2),
+            "track row writes must not nest or overlap"
+        );
+        TrackRowsWriteGuard { gate }
+    }
+
+    pub(crate) fn track_rows_epoch(&self) -> u64 {
+        self.track_rows_write_gate.epoch.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn track_rows_epoch_is_stable(&self, expected: u64) -> bool {
+        expected.is_multiple_of(2) && self.track_rows_epoch() == expected
+    }
+
+    /// Wait outside playback locks for an in-flight track write to finish.
+    pub(crate) fn wait_for_track_rows_idle(&self) {
+        let gate = &self.track_rows_write_gate;
+        if gate.epoch.load(Ordering::SeqCst).is_multiple_of(2) {
+            return;
+        }
+        let mut idle = gate.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        while !gate.epoch.load(Ordering::SeqCst).is_multiple_of(2) {
+            idle = gate
+                .idle_changed
+                .wait(idle)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 

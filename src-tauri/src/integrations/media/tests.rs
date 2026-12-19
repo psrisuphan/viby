@@ -1,4 +1,7 @@
-use super::{MetadataQueue, NativeMetadataWorker, publish_metadata_if_current};
+use super::{
+    FileUriPrefix, MetadataQueue, NativeMetadataWorker, build_file_uri, path_to_file_uri,
+    publish_metadata_if_current,
+};
 use crate::models::Track;
 
 fn test_track(title: &str) -> Track {
@@ -92,4 +95,62 @@ fn publish_helper_discards_stale_generation_and_publishes_current() {
         titles.push("current")
     });
     assert_eq!(*published.lock().unwrap(), vec!["current"]);
+}
+
+fn uri_from_parts(prefix: Option<FileUriPrefix>, parts: &[&str]) -> String {
+    let segments = parts
+        .iter()
+        .map(|part| (*part).to_owned())
+        .collect::<Vec<_>>();
+    build_file_uri(prefix, &segments)
+}
+
+#[test]
+fn unix_file_uri_preserves_absolute_paths_and_encodes_special_characters() {
+    assert_eq!(
+        path_to_file_uri(std::path::Path::new("/Users/me/Music/Cover Art #1.jpg")),
+        "file:///Users/me/Music/Cover%20Art%20%231.jpg"
+    );
+    assert_eq!(
+        path_to_file_uri(std::path::Path::new("/music/caf\u{e9}.flac")),
+        "file:///music/caf%C3%A9.flac"
+    );
+    assert_eq!(path_to_file_uri(std::path::Path::new("/")), "file:///");
+}
+
+#[test]
+fn windows_drive_prefix_is_preserved_in_file_uri() {
+    assert_eq!(
+        uri_from_parts(
+            Some(FileUriPrefix::Drive(b'C')),
+            &[
+                "Users",
+                "Alice",
+                "AppData",
+                "Roaming",
+                "com.viby.app",
+                "mpris-artwork",
+                "cover 1#.png",
+            ],
+        ),
+        "file:///C:/Users/Alice/AppData/Roaming/com.viby.app/mpris-artwork/cover%201%23.png"
+    );
+    assert_eq!(
+        uri_from_parts(Some(FileUriPrefix::Drive(b'D')), &[]),
+        "file:///D:/"
+    );
+}
+
+#[test]
+fn windows_unc_prefix_uses_server_and_share_in_file_uri() {
+    assert_eq!(
+        uri_from_parts(
+            Some(FileUriPrefix::Unc {
+                server: "fileserver".into(),
+                share: "Music".into(),
+            }),
+            &["Covers", "caf\u{e9} art.jpg"],
+        ),
+        "file://fileserver/Music/Covers/caf%C3%A9%20art.jpg"
+    );
 }
