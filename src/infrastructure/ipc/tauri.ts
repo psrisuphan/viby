@@ -9,7 +9,10 @@ import { commands } from "../../generated/bindings";
 
 export type { PlaylistEntry } from "../../generated/bindings";
 
-import type { PlaybackPreferences } from "../../features/playback/playerPreferences";
+import {
+  displayToBackendVolume,
+  type PlaybackPreferences,
+} from "../../features/playback/playerPreferences";
 import {
   type PeqBand,
   useSettingsStore,
@@ -87,11 +90,8 @@ let volumeFlushResolvers: Array<{
 }> = [];
 
 function toBackendVolume(volume: number) {
-  const displayVolume = Math.max(0, Math.min(1, volume));
   const { exponentialVolume } = useSettingsStore.getState();
-  return exponentialVolume
-    ? displayVolume * displayVolume * displayVolume
-    : displayVolume;
+  return displayToBackendVolume(volume, exponentialVolume);
 }
 
 function clearVolumeFlushTimer() {
