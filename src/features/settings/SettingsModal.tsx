@@ -567,14 +567,18 @@ function AdvancedTab() {
             <SettingsSwitch
               checked={gpuAcceleration}
               onChange={(enabled) => {
-                setGpuAcceleration(enabled);
-                setRestartRequired(enabled !== initialGpuAcceleration.current);
-                useToastStore
-                  .getState()
-                  .addToast(
-                    "GPU acceleration updated. Restart the app to apply changes.",
-                    "success",
+                void setGpuAcceleration(enabled).then((succeeded) => {
+                  if (!succeeded) return;
+                  setRestartRequired(
+                    enabled !== initialGpuAcceleration.current,
                   );
+                  useToastStore
+                    .getState()
+                    .addToast(
+                      "GPU acceleration updated. Restart the app to apply changes.",
+                      "success",
+                    );
+                });
               }}
               label="GPU acceleration"
             />
