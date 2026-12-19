@@ -37,9 +37,17 @@ try {
   if (result.status !== 0) {
     process.exitCode = result.status ?? 1;
   } else {
+    const biome = path.join(
+      root,
+      "node_modules",
+      "@biomejs",
+      "biome",
+      "bin",
+      "biome",
+    );
     const format = spawnSync(
-      "node_modules/.bin/biome",
-      ["format", "--stdin-file-path", "src/generated/bindings.ts"],
+      process.execPath,
+      [biome, "format", "--stdin-file-path", "src/generated/bindings.ts"],
       {
         cwd: root,
         encoding: "utf8",

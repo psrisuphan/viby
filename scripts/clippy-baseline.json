@@ -1,16 +1,48 @@
 {
   "baselineCommit": "d91e1fd3d265135f200a9f73fd5a8853573b2277",
   "clippyVersion": "0.1.100 (20ddd01716 2026-11-25)",
-  "diagnosticsByLint": {
-    "clippy::explicit_counter_loop": 1,
-    "clippy::map_flatten": 1,
-    "clippy::needless_question_mark": 18,
-    "clippy::needless_range_loop": 5,
-    "clippy::new_without_default": 1,
-    "clippy::question_mark": 1,
-    "clippy::should_implement_trait": 1,
-    "clippy::too_many_arguments": 3,
-    "clippy::useless_conversion": 1,
-    "clippy::while_let_on_iterator": 1
+  "diagnosticsByFile": {
+    "src/audio/autoeq/filters.rs": {
+      "clippy::needless_range_loop": 1
+    },
+    "src/audio/autoeq/mod.rs": {
+      "clippy::needless_range_loop": 1
+    },
+    "src/audio/autoeq/optimizer.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "src/audio/autoeq/target_processing.rs": {
+      "clippy::needless_range_loop": 3
+    },
+    "src/audio/normalization.rs": {
+      "clippy::while_let_on_iterator": 1
+    },
+    "src/commands/playback.rs": {
+      "clippy::useless_conversion": 1
+    },
+    "src/integrations/discord.rs": {
+      "clippy::new_without_default": 1
+    },
+    "src/library/database/history.rs": {
+      "clippy::needless_question_mark": 2
+    },
+    "src/library/database/library.rs": {
+      "clippy::needless_question_mark": 14
+    },
+    "src/library/database/playlists.rs": {
+      "clippy::needless_question_mark": 2
+    },
+    "src/models/mod.rs": {
+      "clippy::should_implement_trait": 1
+    },
+    "src/platform/window_state.rs": {
+      "clippy::map_flatten": 1
+    },
+    "src/playback/queue.rs": {
+      "clippy::explicit_counter_loop": 1
+    },
+    "src/playback/start.rs": {
+      "clippy::too_many_arguments": 1
+    }
   }
 }

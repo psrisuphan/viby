@@ -352,7 +352,12 @@ assert.throws(
 );
 
 for (const job of [plan, frontend, rustBlock, packageBlock]) {
-  pinnedActionStep(job, "actions/checkout");
+  const checkout = pinnedActionStep(job, "actions/checkout");
+  assert.equal(
+    field(block(checkout, "with", 8), "persist-credentials", 10),
+    "false",
+    "every checkout must avoid persisting credentials",
+  );
   const setup = pinnedActionStep(job, "actions/setup-node");
   const inputs = block(setup, "with", 8);
   assert.equal(field(inputs, "node-version", 10), "22");
