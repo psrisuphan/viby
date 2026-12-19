@@ -43,10 +43,4 @@ export type LibraryView = "songs" | "albums" | "artists" | "genres";
 
 /** Sidebar navigation items used by the frontend only. */
 export type SidebarSection =
-  | "home"
-  | "library"
-  | "albums"
-  | "artists"
-  | "songs"
-  | "genres"
-  | "playlist";
+  "home" | "library" | "albums" | "artists" | "songs" | "genres" | "playlist";

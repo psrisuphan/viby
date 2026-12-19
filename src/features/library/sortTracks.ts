@@ -1,11 +1,7 @@
 import type { Track } from "../../shared/types";
 
 export type TrackSortField =
-  | "title"
-  | "artist"
-  | "album"
-  | "duration"
-  | "date_added";
+  "title" | "artist" | "album" | "duration" | "date_added";
 export type SortDirection = "asc" | "desc";
 export type TrackSort = { field: TrackSortField; direction: SortDirection };
 
