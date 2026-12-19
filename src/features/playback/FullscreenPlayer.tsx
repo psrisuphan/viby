@@ -39,12 +39,10 @@ import {
   cycleRepeatPlayback,
   leaveTheaterMode,
   nextTrack,
-  pausePlayback,
   playQueueIndex,
   previousTrack,
   removeFromQueue,
   reorderQueue,
-  resumePlayback,
   seekTo,
   toggleMutePlayback,
   toggleShufflePlayback,
@@ -60,6 +58,7 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
+import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
@@ -464,7 +463,6 @@ export default function FullscreenPlayer({
   const sampleRate = usePlayerStore((s) => s.sampleRate);
   const bitsPerSample = usePlayerStore((s) => s.bitsPerSample);
   const audioPath = usePlayerStore((s) => s.audioPath);
-  const setIsPlaying = usePlayerStore((s) => s.setIsPlaying);
   const tracks = useQueueStore((s) => s.tracks);
   const currentIndex = useQueueStore((s) => s.currentIndex);
   const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
@@ -484,20 +482,10 @@ export default function FullscreenPlayer({
   );
 
   // ── Controls ──
-  const handlePlayPause = () =>
-    runActionWithFeedback(
-      async () => {
-        if (!currentTrack) return;
-        if (isPlaying) {
-          setIsPlaying(false);
-          await pausePlayback();
-        } else {
-          setIsPlaying(true);
-          await resumePlayback();
-        }
-      },
-      { failureMessage: "Could not change playback state." },
-    );
+  const handlePlayPause = () => {
+    if (!currentTrack) return;
+    void togglePlayback(isPlaying);
+  };
 
   const handleMute = () =>
     runActionWithFeedback(() => toggleMutePlayback(), {

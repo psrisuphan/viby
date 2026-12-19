@@ -388,19 +388,23 @@ export default function SearchModal() {
       return;
     }
 
+    let cancelled = false;
     setIsSearching(true);
     const timer = setTimeout(async () => {
       try {
         const res = await searchLibrary(query);
-        setResults(res);
+        if (!cancelled) setResults(res);
       } catch (e) {
-        console.error("Search failed:", e);
+        if (!cancelled) console.error("Search failed:", e);
       } finally {
-        setIsSearching(false);
+        if (!cancelled) setIsSearching(false);
       }
     }, 300); // 300ms debounce
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [query]);
 
   const handlePlaySong = (trackId: string) =>

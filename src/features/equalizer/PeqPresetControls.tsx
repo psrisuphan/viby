@@ -46,8 +46,8 @@ export default function PeqPresetControls() {
     const preset = peqPresets.find((p) => p.name === name);
     if (!preset) return;
 
+    const bands = setPeqBands(preset.bands);
     setEqPreamp(preset.preamp);
-    setPeqBands(preset.bands);
     if (preset.selectedMeasurements) {
       setSelectedMeasurements(preset.selectedMeasurements);
     }
@@ -59,7 +59,7 @@ export default function PeqPresetControls() {
       await setPeq(
         eqEnabled,
         preset.preamp,
-        preset.bands.map((b) => ({
+        bands.map((b) => ({
           enabled: b.enabled,
           filter_type: b.filterType,
           freq: b.freq,

@@ -10,6 +10,7 @@ import {
   setSoundCheckEnabled as setSoundCheckEnabledBackend,
   setSoundCheckTargetLufs as setSoundCheckTargetLufsBackend,
 } from "../../infrastructure/ipc/tauri";
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getPlatform } from "../../shared/utils/platform";
 
 export const EQ_BAND_COUNT = 10;
@@ -63,22 +64,22 @@ const DEFAULT_PEQ_BANDS: PeqBand[] = [
 
 interface SettingsState {
   closeToTray: boolean;
-  setCloseToTray: (value: boolean) => void;
+  setCloseToTray: (value: boolean) => Promise<boolean>;
   miniPlayerAlwaysOnTop: boolean;
   setMiniPlayerAlwaysOnTop: (value: boolean) => void;
   gpuAcceleration: boolean;
   setGpuAccelerationLocal: (value: boolean) => void;
-  setGpuAcceleration: (value: boolean) => void;
+  setGpuAcceleration: (value: boolean) => Promise<boolean>;
   exponentialVolume: boolean;
   setExponentialVolume: (value: boolean) => void;
   soundCheckEnabled: boolean;
-  setSoundCheckEnabled: (value: boolean) => void;
+  setSoundCheckEnabled: (value: boolean) => Promise<boolean>;
   soundCheckTargetLufs: number;
-  setSoundCheckTargetLufs: (value: number) => void;
+  setSoundCheckTargetLufs: (value: number) => Promise<boolean>;
   discordRpcEnabled: boolean;
-  setDiscordRpcEnabled: (value: boolean) => void;
+  setDiscordRpcEnabled: (value: boolean) => Promise<boolean>;
   discordRpcQualityEnabled: boolean;
-  setDiscordRpcQualityEnabled: (value: boolean) => void;
+  setDiscordRpcQualityEnabled: (value: boolean) => Promise<boolean>;
   showTitlebarEq: boolean;
   setShowTitlebarEq: (value: boolean) => void;
   showTitlebarName: boolean;
@@ -86,7 +87,7 @@ interface SettingsState {
   reduceVisualEffects: boolean;
   setReduceVisualEffects: (value: boolean) => void;
   rendererSuspensionEnabled: boolean;
-  setRendererSuspensionEnabled: (value: boolean) => void;
+  setRendererSuspensionEnabled: (value: boolean) => Promise<boolean>;
 
   // Equalizer (shared)
   eqEnabled: boolean;
@@ -105,11 +106,11 @@ interface SettingsState {
 
   // Parametric EQ
   peqBands: PeqBand[];
-  setPeqBand: (index: number, patch: Partial<PeqBand>) => void;
-  setPeqBands: (bands: PeqBand[]) => void;
-  addPeqBand: () => void;
-  removePeqBand: (index: number) => void;
-  sortPeqBands: () => void;
+  setPeqBand: (index: number, patch: Partial<PeqBand>) => PeqBand[];
+  setPeqBands: (bands: PeqBand[]) => PeqBand[];
+  addPeqBand: () => PeqBand[];
+  removePeqBand: (index: number) => PeqBand[];
+  sortPeqBands: () => PeqBand[];
 
   // PEQ Presets
   peqPresets: PeqPreset[];
@@ -141,111 +142,196 @@ interface SettingsState {
   setAutoEqFilterCount: (value: number) => void;
 }
 
+type BackendSettingKey =
+  | "closeToTray"
+  | "gpuAcceleration"
+  | "soundCheckEnabled"
+  | "soundCheckTargetLufs"
+  | "discordRpcEnabled"
+  | "discordRpcQualityEnabled"
+  | "rendererSuspensionEnabled";
+
+interface PendingBackendWrite {
+  version: number;
+  confirmedValue: unknown;
+  chain: Promise<boolean> | null;
+}
+
+function sortPeqBandsByFreq(bands: PeqBand[]): PeqBand[] {
+  return [...bands].sort((a, b) => a.freq - b.freq);
+}
+
 export const useSettingsStore = create<SettingsState>()(
   persist(
-    (set) => ({
-      closeToTray: true,
-      setCloseToTray: (value) => {
-        set({ closeToTray: value });
-        setBackgroundAppEnabled(value).catch((err) =>
-          console.error("Failed to set background app mode on backend:", err),
-        );
-      },
-      miniPlayerAlwaysOnTop: true,
-      setMiniPlayerAlwaysOnTop: (value) =>
-        set({ miniPlayerAlwaysOnTop: value }),
-      gpuAcceleration: DEFAULT_GPU_ACCELERATION,
-      setGpuAccelerationLocal: (value) => set({ gpuAcceleration: value }),
-      setGpuAcceleration: (value) => {
-        set({ gpuAcceleration: value });
-        setGpuAccelerationBackend(value).catch((err) =>
-          console.error("Failed to set GPU acceleration on backend:", err),
-        );
-      },
-      exponentialVolume: false,
-      setExponentialVolume: (value) => set({ exponentialVolume: value }),
-      soundCheckEnabled: false,
-      setSoundCheckEnabled: (value) => {
-        set({ soundCheckEnabled: value });
-        setSoundCheckEnabledBackend(value).catch((err) =>
-          console.error("Failed to set Sound Check on backend:", err),
-        );
-        if (value) {
-          analyzeMissingNormalization().catch((err) =>
-            console.error("Failed to start Sound Check analysis:", err),
+    (set, get) => {
+      const pendingWrites: Partial<
+        Record<BackendSettingKey, PendingBackendWrite>
+      > = {};
+
+      /**
+       * Apply a backend-owned setting optimistically, serialize writes per key,
+       * and roll back plus notify when the latest write fails. A stale failure
+       * cannot clobber a newer request for the same setting.
+       */
+      const applyBackendSetting = <K extends BackendSettingKey>(
+        key: K,
+        value: SettingsState[K],
+        write: () => Promise<unknown>,
+        failureMessage: string,
+      ): Promise<boolean> => {
+        const existing = pendingWrites[key];
+        const pending = existing ?? {
+          version: 0,
+          confirmedValue: get()[key],
+          chain: null,
+        };
+        pendingWrites[key] = pending;
+        const requestVersion = pending.version + 1;
+        pending.version = requestVersion;
+        set({ [key]: value } as Pick<SettingsState, K>);
+
+        const runWrite = async (): Promise<boolean> => {
+          try {
+            await write();
+            pending.confirmedValue = value;
+            return requestVersion === pending.version;
+          } catch (error) {
+            if (requestVersion === pending.version) {
+              set({
+                [key]: pending.confirmedValue,
+              } as Pick<SettingsState, K>);
+              notifyActionFailure(error, failureMessage);
+            }
+            return false;
+          }
+        };
+
+        const promise = pending.chain
+          ? pending.chain.then(() => runWrite())
+          : runWrite();
+        pending.chain = promise;
+        void promise.then(() => {
+          if (pendingWrites[key] === pending && pending.chain === promise) {
+            delete pendingWrites[key];
+          }
+        });
+        return promise;
+      };
+
+      return {
+        closeToTray: true,
+        setCloseToTray: (value) =>
+          applyBackendSetting(
+            "closeToTray",
+            value,
+            () => setBackgroundAppEnabled(value),
+            "Could not change background app mode.",
+          ),
+        miniPlayerAlwaysOnTop: true,
+        setMiniPlayerAlwaysOnTop: (value) =>
+          set({ miniPlayerAlwaysOnTop: value }),
+        gpuAcceleration: DEFAULT_GPU_ACCELERATION,
+        setGpuAccelerationLocal: (value) => set({ gpuAcceleration: value }),
+        setGpuAcceleration: (value) =>
+          applyBackendSetting(
+            "gpuAcceleration",
+            value,
+            () => setGpuAccelerationBackend(value),
+            "Could not change GPU acceleration.",
+          ),
+        exponentialVolume: false,
+        setExponentialVolume: (value) => set({ exponentialVolume: value }),
+        soundCheckEnabled: false,
+        setSoundCheckEnabled: (value) => {
+          const write = applyBackendSetting(
+            "soundCheckEnabled",
+            value,
+            () => setSoundCheckEnabledBackend(value),
+            "Could not change Sound Check.",
           );
-        }
-      },
-      soundCheckTargetLufs: -16,
-      setSoundCheckTargetLufs: (value) => {
-        set({ soundCheckTargetLufs: value });
-        setSoundCheckTargetLufsBackend(value).catch((err) =>
-          console.error("Failed to set Sound Check target on backend:", err),
-        );
-      },
-      discordRpcEnabled: false,
-      setDiscordRpcEnabled: (value) => {
-        set({ discordRpcEnabled: value });
-        setDiscordRpcEnabled(value).catch((err) =>
-          console.error("Failed to set Discord RPC enabled on backend:", err),
-        );
-      },
-      discordRpcQualityEnabled: false,
-      setDiscordRpcQualityEnabled: (value) => {
-        set({ discordRpcQualityEnabled: value });
-        setDiscordRpcQualityEnabled(value).catch((err) =>
-          console.error("Failed to set Discord RPC quality on backend:", err),
-        );
-      },
-      showTitlebarEq: true,
-      setShowTitlebarEq: (value) => set({ showTitlebarEq: value }),
-      showTitlebarName: true,
-      setShowTitlebarName: (value) => set({ showTitlebarName: value }),
-      reduceVisualEffects: false,
-      setReduceVisualEffects: (value) => set({ reduceVisualEffects: value }),
-      rendererSuspensionEnabled: DEFAULT_RENDERER_SUSPENSION,
-      setRendererSuspensionEnabled: (value) => {
-        set({ rendererSuspensionEnabled: value });
-        setRendererSuspensionEnabled(value).catch((err) =>
-          console.error("Failed to set background renderer suspension:", err),
-        );
-      },
+          if (value) {
+            analyzeMissingNormalization().catch((err) =>
+              console.error("Failed to start Sound Check analysis:", err),
+            );
+          }
+          return write;
+        },
+        soundCheckTargetLufs: -16,
+        setSoundCheckTargetLufs: (value) =>
+          applyBackendSetting(
+            "soundCheckTargetLufs",
+            value,
+            () => setSoundCheckTargetLufsBackend(value),
+            "Could not change the Sound Check target.",
+          ),
+        discordRpcEnabled: false,
+        setDiscordRpcEnabled: (value) =>
+          applyBackendSetting(
+            "discordRpcEnabled",
+            value,
+            () => setDiscordRpcEnabled(value),
+            "Could not change Discord Rich Presence.",
+          ),
+        discordRpcQualityEnabled: false,
+        setDiscordRpcQualityEnabled: (value) =>
+          applyBackendSetting(
+            "discordRpcQualityEnabled",
+            value,
+            () => setDiscordRpcQualityEnabled(value),
+            "Could not change Discord Rich Presence quality.",
+          ),
+        showTitlebarEq: true,
+        setShowTitlebarEq: (value) => set({ showTitlebarEq: value }),
+        showTitlebarName: true,
+        setShowTitlebarName: (value) => set({ showTitlebarName: value }),
+        reduceVisualEffects: false,
+        setReduceVisualEffects: (value) => set({ reduceVisualEffects: value }),
+        rendererSuspensionEnabled: DEFAULT_RENDERER_SUSPENSION,
+        setRendererSuspensionEnabled: (value) =>
+          applyBackendSetting(
+            "rendererSuspensionEnabled",
+            value,
+            () => setRendererSuspensionEnabled(value),
+            "Could not change background renderer suspension.",
+          ),
 
-      eqEnabled: false,
-      setEqEnabled: (value) => set({ eqEnabled: value }),
-      eqMode: "graphic",
-      setEqMode: (mode) => set({ eqMode: mode }),
+        eqEnabled: false,
+        setEqEnabled: (value) => set({ eqEnabled: value }),
+        eqMode: "graphic",
+        setEqMode: (mode) => set({ eqMode: mode }),
 
-      eqPreamp: 0,
-      setEqPreamp: (value) => set({ eqPreamp: value }),
-      eqGains: Array(EQ_BAND_COUNT).fill(0),
-      setEqGains: (value) => set({ eqGains: value }),
-      eqPresets: [],
-      addEqPreset: (preset) =>
-        set((s) => ({
-          eqPresets: [
-            ...s.eqPresets.filter((p) => p.name !== preset.name),
-            preset,
-          ],
-        })),
-      removeEqPreset: (name) =>
-        set((s) => ({
-          eqPresets: s.eqPresets.filter((p) => p.name !== name),
-        })),
+        eqPreamp: 0,
+        setEqPreamp: (value) => set({ eqPreamp: value }),
+        eqGains: Array(EQ_BAND_COUNT).fill(0),
+        setEqGains: (value) => set({ eqGains: value }),
+        eqPresets: [],
+        addEqPreset: (preset) =>
+          set((s) => ({
+            eqPresets: [
+              ...s.eqPresets.filter((p) => p.name !== preset.name),
+              preset,
+            ],
+          })),
+        removeEqPreset: (name) =>
+          set((s) => ({
+            eqPresets: s.eqPresets.filter((p) => p.name !== name),
+          })),
 
-      peqBands: DEFAULT_PEQ_BANDS,
-      setPeqBand: (index, patch) =>
-        set((s) => {
-          const next = s.peqBands.slice();
+        peqBands: DEFAULT_PEQ_BANDS,
+        setPeqBand: (index, patch) => {
+          const next = get().peqBands.slice();
           next[index] = { ...next[index], ...patch };
-          return { peqBands: next };
-        }),
-      setPeqBands: (bands) =>
-        set({ peqBands: [...bands].sort((a, b) => a.freq - b.freq) }),
-      addPeqBand: () =>
-        set((s) => ({
-          peqBands: [
-            ...s.peqBands,
+          set({ peqBands: next });
+          return next;
+        },
+        setPeqBands: (bands) => {
+          const next = sortPeqBandsByFreq(bands);
+          set({ peqBands: next });
+          return next;
+        },
+        addPeqBand: () => {
+          const next = sortPeqBandsByFreq([
+            ...get().peqBands,
             {
               enabled: true,
               filterType: 0 as const,
@@ -253,62 +339,70 @@ export const useSettingsStore = create<SettingsState>()(
               gain: 0,
               q: 1.0,
             },
-          ].sort((a, b) => a.freq - b.freq),
-        })),
-      removePeqBand: (index) =>
-        set((s) => ({
-          peqBands: s.peqBands.filter((_, i) => i !== index),
-        })),
-      sortPeqBands: () =>
-        set((s) => ({
-          peqBands: [...s.peqBands].sort((a, b) => a.freq - b.freq),
-        })),
+          ]);
+          set({ peqBands: next });
+          return next;
+        },
+        removePeqBand: (index) => {
+          const next = get().peqBands.filter((_, i) => i !== index);
+          set({ peqBands: next });
+          return next;
+        },
+        sortPeqBands: () => {
+          const next = sortPeqBandsByFreq(get().peqBands);
+          set({ peqBands: next });
+          return next;
+        },
 
-      peqPresets: [],
-      selectedPeqPresetName: "",
-      setSelectedPeqPresetName: (name) => set({ selectedPeqPresetName: name }),
-      addPeqPreset: (preset) =>
-        set((s) => ({
-          peqPresets: [
-            ...s.peqPresets.filter((p) => p.name !== preset.name),
-            preset,
-          ],
-          selectedPeqPresetName: preset.name,
-        })),
-      removePeqPreset: (name) =>
-        set((s) => ({
-          peqPresets: s.peqPresets.filter((p) => p.name !== name),
-          selectedPeqPresetName:
-            s.selectedPeqPresetName === name ? "" : s.selectedPeqPresetName,
-        })),
+        peqPresets: [],
+        selectedPeqPresetName: "",
+        setSelectedPeqPresetName: (name) =>
+          set({ selectedPeqPresetName: name }),
+        addPeqPreset: (preset) =>
+          set((s) => ({
+            peqPresets: [
+              ...s.peqPresets.filter((p) => p.name !== preset.name),
+              preset,
+            ],
+            selectedPeqPresetName: preset.name,
+          })),
+        removePeqPreset: (name) =>
+          set((s) => ({
+            peqPresets: s.peqPresets.filter((p) => p.name !== name),
+            selectedPeqPresetName:
+              s.selectedPeqPresetName === name ? "" : s.selectedPeqPresetName,
+          })),
 
-      selectedMeasurements: [],
-      setSelectedMeasurements: (value) =>
-        set((s) => ({
-          selectedMeasurements:
-            typeof value === "function" ? value(s.selectedMeasurements) : value,
-        })),
+        selectedMeasurements: [],
+        setSelectedMeasurements: (value) =>
+          set((s) => ({
+            selectedMeasurements:
+              typeof value === "function"
+                ? value(s.selectedMeasurements)
+                : value,
+          })),
 
-      selectedTargets: [],
-      setSelectedTargets: (value) =>
-        set((s) => ({
-          selectedTargets:
-            typeof value === "function" ? value(s.selectedTargets) : value,
-        })),
+        selectedTargets: [],
+        setSelectedTargets: (value) =>
+          set((s) => ({
+            selectedTargets:
+              typeof value === "function" ? value(s.selectedTargets) : value,
+          })),
 
-      autoEqConfig: "standard",
-      setAutoEqConfig: (value) => set({ autoEqConfig: value }),
-      autoEqSmooth: AUTOEQ_C_DEFAULT_SMOOTH,
-      setAutoEqSmooth: (value) => set({ autoEqSmooth: value }),
-      autoEqSteps: AUTOEQ_C_DEFAULT_STEPS,
-      setAutoEqSteps: (value) =>
-        set({ autoEqSteps: Math.max(1, Math.min(10000, Math.round(value))) }),
-      autoEqFilterCount: 10,
-      setAutoEqFilterCount: (value) =>
-        set({
-          autoEqFilterCount: Math.max(1, Math.min(10, Math.round(value))),
-        }),
-    }),
+        autoEqConfig: "standard",
+        setAutoEqConfig: (value) => set({ autoEqConfig: value }),
+        autoEqSmooth: AUTOEQ_C_DEFAULT_SMOOTH,
+        setAutoEqSmooth: (value) => set({ autoEqSmooth: value }),
+        autoEqSteps: AUTOEQ_C_DEFAULT_STEPS,
+        setAutoEqSteps: (value) =>
+          set({ autoEqSteps: Math.max(1, Math.min(10000, Math.round(value))) }),
+        autoEqFilterCount: 10,
+        setAutoEqFilterCount: (value) =>
+          set({
+            autoEqFilterCount: Math.max(1, Math.min(10, Math.round(value))),
+          }),
+      };
+    },
     {
       name: "viby-settings",
       version: SETTINGS_VERSION,

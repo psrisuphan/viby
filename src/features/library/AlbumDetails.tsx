@@ -1,5 +1,5 @@
 import { ArrowLeft, Disc, Play, Shuffle } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useUiStore } from "../../app/state/uiStore";
 import {
   getAlbumTracks,
@@ -15,6 +15,14 @@ import { useLibraryStore } from "./libraryStore";
 import SongTable from "./SongTable";
 import "./AlbumDetails.css";
 
+const EMPTY_TRACKS: Track[] = [];
+
+type AlbumTracksLoad = {
+  albumKey: string;
+  status: "loading" | "ready" | "error";
+  tracks: Track[];
+};
+
 export default function AlbumDetails({
   scrollRef,
 }: {
@@ -24,7 +32,13 @@ export default function AlbumDetails({
   const setSelectedAlbum = useUiStore((s) => s.setSelectedAlbum);
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const artists = useLibraryStore((s) => s.artists);
-  const [albumTracks, setAlbumTracks] = useState<Track[]>([]);
+  const [load, setLoad] = useState<AlbumTracksLoad | null>(null);
+  const requestIdRef = useRef(0);
+  const albumName = selectedAlbum?.name;
+  const albumArtist = selectedAlbum?.artist;
+  const albumKey = selectedAlbum
+    ? `${selectedAlbum.artist}\u0000${selectedAlbum.name}`
+    : null;
 
   const { artworkUrl } = useArtwork(selectedAlbum?.artwork_track_id || null, {
     size: 768,
@@ -33,17 +47,38 @@ export default function AlbumDetails({
   // Fetch tracks from the backend whenever the selected album changes.
   // This avoids filtering all 1000+ tracks in the frontend store.
   useEffect(() => {
-    if (!selectedAlbum) {
-      setAlbumTracks([]);
+    if (albumName === undefined || albumArtist === undefined || !albumKey) {
+      setLoad(null);
       return;
     }
-    getAlbumTracks(selectedAlbum.name, selectedAlbum.artist)
-      .then(setAlbumTracks)
+
+    const requestId = ++requestIdRef.current;
+    setLoad({ albumKey, status: "loading", tracks: EMPTY_TRACKS });
+    getAlbumTracks(albumName, albumArtist)
+      .then((tracks) => {
+        if (requestId !== requestIdRef.current) return;
+        setLoad({ albumKey, status: "ready", tracks });
+      })
       .catch((err) => {
+        if (requestId !== requestIdRef.current) return;
         notifyActionFailure(err, "Couldn't load tracks for this album.");
         console.error("Failed to load album tracks:", err);
+        setLoad({ albumKey, status: "error", tracks: EMPTY_TRACKS });
       });
-  }, [selectedAlbum?.name, selectedAlbum?.artist]);
+
+    return () => {
+      if (requestIdRef.current === requestId) requestIdRef.current += 1;
+    };
+  }, [albumArtist, albumKey, albumName]);
+
+  const currentLoad = albumKey && load?.albumKey === albumKey ? load : null;
+  const isLoading =
+    !!selectedAlbum && (!currentLoad || currentLoad.status === "loading");
+  const hasLoadError = currentLoad?.status === "error";
+  const albumTracks =
+    currentLoad?.status === "ready" ? currentLoad.tracks : EMPTY_TRACKS;
+  const canPlayAlbum =
+    currentLoad?.status === "ready" && albumTracks.length > 0;
 
   const totalDuration = useMemo(() => {
     const totalSecs = albumTracks.reduce((acc, t) => acc + t.duration_secs, 0);
@@ -57,7 +92,7 @@ export default function AlbumDetails({
   const handlePlayAll = () =>
     runActionWithFeedback(
       async () => {
-        if (albumTracks.length === 0) return;
+        if (!canPlayAlbum) return;
         await playTracksAtomic(
           albumTracks.map(({ id }) => id),
           0,
@@ -70,7 +105,7 @@ export default function AlbumDetails({
   const handleShuffle = () =>
     runActionWithFeedback(
       async () => {
-        if (albumTracks.length === 0) return;
+        if (!canPlayAlbum) return;
         const startIndex = Math.floor(Math.random() * albumTracks.length);
         await playTracksAtomic(
           albumTracks.map(({ id }) => id),
@@ -151,6 +186,7 @@ export default function AlbumDetails({
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={!canPlayAlbum}
                 onClick={handlePlayAll}
               >
                 <Play
@@ -163,6 +199,7 @@ export default function AlbumDetails({
               <button
                 type="button"
                 className="btn btn-ghost"
+                disabled={!canPlayAlbum}
                 onClick={handleShuffle}
               >
                 <Shuffle size={20} />
@@ -173,12 +210,23 @@ export default function AlbumDetails({
         </div>
 
         <div className="album-details-tracks">
-          <SongTable
-            tracks={albumTracks}
-            hideArtwork={true}
-            hideAlbumColumn={true}
-            scrollRef={scrollRef}
-          />
+          {isLoading ? (
+            <div className="empty-state">
+              <div className="spinner animate-spin"></div>
+              <p>Loading tracks...</p>
+            </div>
+          ) : hasLoadError ? (
+            <div className="empty-state">
+              <p>Couldn't load tracks for this album.</p>
+            </div>
+          ) : (
+            <SongTable
+              tracks={albumTracks}
+              hideArtwork={true}
+              hideAlbumColumn={true}
+              scrollRef={scrollRef}
+            />
+          )}
         </div>
       </div>
     </div>

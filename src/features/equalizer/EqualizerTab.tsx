@@ -115,6 +115,10 @@ export default function EqualizerTab({
   } = useSettingsStore();
 
   const [saving, setSaving] = useState(false);
+  const [autoEqRunning, setAutoEqRunning] = useState(false);
+  const autoEqRequestIdRef = useRef(0);
+  const autoEqPendingRef = useRef(false);
+  const autoEqPendingKeyRef = useRef<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [isOnlineDbOpen, setIsOnlineDbOpen] = useState(false);
   const [pendingCurveDelete, setPendingCurveDelete] = useState<{
@@ -300,15 +304,76 @@ export default function EqualizerTab({
       ? selectedMeasurementCurves[0]
       : undefined;
   const canAutoEq = Boolean(selectedTargetCurve && selectedMeasurementCurve);
+  const autoEqInputKey = [
+    selectedMeasurementCurve?.name ?? "",
+    selectedTargetCurve?.name ?? "",
+    autoEqConfig,
+    autoEqSmooth,
+    autoEqSteps,
+    autoEqFilterCount,
+    peqBands
+      .map(
+        (band) =>
+          `${band.enabled}:${band.filterType}:${band.freq}:${band.gain}:${band.q}`,
+      )
+      .join(","),
+    eqPreamp,
+  ].join("\u0000");
+
+  useEffect(() => {
+    if (autoEqPendingKeyRef.current === autoEqInputKey) return;
+    autoEqPendingKeyRef.current = null;
+    autoEqRequestIdRef.current += 1;
+    if (autoEqPendingRef.current) {
+      autoEqPendingRef.current = false;
+      setAutoEqRunning(false);
+    }
+  }, [autoEqInputKey]);
+
+  useEffect(() => {
+    return () => {
+      autoEqRequestIdRef.current += 1;
+    };
+  }, []);
 
   const handleAutoEq = async () => {
     if (!selectedTargetCurve || !selectedMeasurementCurve) return;
+    if (autoEqPendingRef.current) return;
+
+    autoEqPendingRef.current = true;
+    autoEqPendingKeyRef.current = autoEqInputKey;
+    const requestId = ++autoEqRequestIdRef.current;
+    const measurementCurve = selectedMeasurementCurve;
+    const targetCurve = selectedTargetCurve;
+    const requestConfig = autoEqConfig;
+    const requestSmooth = autoEqSmooth;
+    const requestSteps = autoEqSteps;
+    const requestFilterCount = autoEqFilterCount;
+    const requestBands = peqBands;
+    const requestPreamp = eqPreamp;
+    const isCurrent = () => {
+      if (requestId !== autoEqRequestIdRef.current) return false;
+      const settings = useSettingsStore.getState();
+      return (
+        settings.selectedMeasurements.length === 1 &&
+        settings.selectedMeasurements[0] === measurementCurve.name &&
+        settings.selectedTargets.length === 1 &&
+        settings.selectedTargets[0] === targetCurve.name &&
+        settings.autoEqConfig === requestConfig &&
+        settings.autoEqSmooth === requestSmooth &&
+        settings.autoEqSteps === requestSteps &&
+        settings.autoEqFilterCount === requestFilterCount &&
+        settings.peqBands === requestBands &&
+        settings.eqPreamp === requestPreamp
+      );
+    };
+    setAutoEqRunning(true);
 
     try {
       const result = await runAutoEqBackend(
-        selectedMeasurementCurve,
-        selectedTargetCurve,
-        Array.from({ length: autoEqFilterCount }, () => ({
+        measurementCurve,
+        targetCurve,
+        Array.from({ length: requestFilterCount }, () => ({
           enabled: true,
           filterType: 0 as const,
           freq: 1000,
@@ -316,25 +381,34 @@ export default function EqualizerTab({
           q: 1,
         })),
         {
-          config: autoEqConfig,
-          smooth: autoEqSmooth,
-          steps: autoEqSteps,
+          config: requestConfig,
+          smooth: requestSmooth,
+          steps: requestSteps,
         },
       );
 
-      setPeqBands(result.bands);
+      if (!isCurrent()) return;
+
+      const bands = setPeqBands(result.bands);
       setEqPreamp(result.preamp);
-      pushPeq({ bands: result.bands, preamp: result.preamp });
+      pushPeq({ bands, preamp: result.preamp });
 
       useToastStore
         .getState()
         .addToast(
-          `AutoEQ: Matched ${selectedMeasurementCurve.name} to ${selectedTargetCurve.name}!`,
+          `AutoEQ: Matched ${measurementCurve.name} to ${targetCurve.name}!`,
           "success",
         );
     } catch (err: any) {
+      if (!isCurrent()) return;
       console.error(err);
       useToastStore.getState().addToast("AutoEQ optimization failed.", "error");
+    } finally {
+      if (requestId === autoEqRequestIdRef.current) {
+        autoEqPendingRef.current = false;
+        autoEqPendingKeyRef.current = null;
+        setAutoEqRunning(false);
+      }
     }
   };
 
@@ -348,9 +422,9 @@ export default function EqualizerTab({
         throw new Error("No valid filters found in the file.");
       }
 
-      setPeqBands(parsed.bands);
+      const bands = setPeqBands(parsed.bands);
       setEqPreamp(parsed.preamp);
-      pushPeq({ bands: parsed.bands, preamp: parsed.preamp });
+      pushPeq({ bands, preamp: parsed.preamp });
 
       useToastStore
         .getState()
@@ -425,39 +499,28 @@ export default function EqualizerTab({
   };
 
   const handlePeqBand = (index: number, patch: Partial<PeqBand>) => {
-    setPeqBand(index, patch);
-    const next = peqBands.slice();
-    next[index] = { ...next[index], ...patch };
+    const next = setPeqBand(index, patch);
     pushPeq({ bands: next });
   };
 
   const handlePeqSort = () => {
-    sortPeqBands();
-    const next = [...peqBands].sort((a, b) => a.freq - b.freq);
+    const next = sortPeqBands();
     pushPeq({ bands: next });
   };
 
   const handlePeqAdd = () => {
-    addPeqBand();
-    // pushPeq will be called on next render via the updated peqBands;
-    // we call it immediately with the new band appended.
-    const next = [
-      ...peqBands,
-      { enabled: true, filterType: 0 as const, freq: 1000, gain: 0, q: 1.0 },
-    ].sort((a, b) => a.freq - b.freq);
+    const next = addPeqBand();
     pushPeq({ bands: next });
   };
 
   const handlePeqRemove = (index: number) => {
-    const next = peqBands.filter((_, i) => i !== index);
-    removePeqBand(index);
+    const next = removePeqBand(index);
     pushPeq({ bands: next });
   };
 
   const resetFlat = () => {
     if (eqMode === "parametric") {
-      const next = peqBands.map((b) => ({ ...b, gain: 0 }));
-      next.forEach((b, i) => setPeqBand(i, b));
+      const next = setPeqBands(peqBands.map((b) => ({ ...b, gain: 0 })));
       setEqPreamp(0);
       pushPeq({ preamp: 0, bands: next });
     } else {
@@ -995,14 +1058,16 @@ export default function EqualizerTab({
                 <button
                   type="button"
                   className="eq-pill eq-pill--autoeq"
-                  disabled={!canAutoEq}
+                  disabled={!canAutoEq || autoEqRunning}
                   onClick={handleAutoEq}
                   title={
-                    !canAutoEq
-                      ? "Select exactly one Reference Curve and one Headphone Measurement to run AutoEQ"
-                      : eqEnabled
-                        ? "Automatically fit parametric EQ bands to the target curve"
-                        : "Generate AutoEQ filters (equalizer is currently off)"
+                    autoEqRunning
+                      ? "AutoEQ is running..."
+                      : !canAutoEq
+                        ? "Select exactly one Reference Curve and one Headphone Measurement to run AutoEQ"
+                        : eqEnabled
+                          ? "Automatically fit parametric EQ bands to the target curve"
+                          : "Generate AutoEQ filters (equalizer is currently off)"
                   }
                 >
                   <Wand2 size={12} /> AutoEQ
