@@ -19,21 +19,31 @@ function runClippy(status, lines, stderr = "") {
 }
 
 function diagnostic(message) {
-  return JSON.stringify({ reason: "compiler-message", message });
+  return JSON.stringify({
+    reason: "compiler-message",
+    message: {
+      message: "",
+      spans: [],
+      ...message,
+    },
+  });
 }
 
-const warning = diagnostic({
-  level: "warning",
-  code: { code: "clippy::new_lint" },
-  rendered: "warning: noisy lint\n",
-});
+function warning({ file = "src/clean.rs", code = "clippy::new_lint" } = {}) {
+  return diagnostic({
+    level: "warning",
+    code: code ? { code } : null,
+    rendered: "warning: noisy lint\n",
+    spans: [{ file_name: file, is_primary: true }],
+  });
+}
 
 test("failed Cargo reports errors without artifacts or warning noise", () => {
   const result = runClippy(
     101,
     [
       '{"reason":"compiler-artifact"}',
-      warning,
+      warning(),
       diagnostic({
         level: "error",
         rendered: "error: broken\n --> lib.rs:3:2\n",
@@ -57,26 +67,68 @@ test("failed Cargo reports errors without artifacts or warning noise", () => {
 });
 
 test("non-JSON failure output survives without dumping Cargo records", () => {
-  const result = runClippy(2, [warning, "wrapper failed"]);
+  const result = runClippy(2, [warning(), "wrapper failed"]);
   assert.equal(result.status, 2);
   assert.equal(result.stderr, "wrapper failed\n");
 });
 
 test("failure without useful output still reports the status", () => {
-  const result = runClippy(101, [warning]);
+  const result = runClippy(101, [warning()]);
   assert.equal(result.status, 101);
   assert.match(result.stderr, /Clippy failed.*101/);
 });
 
 test("successful Cargo still fails for a lint above baseline", () => {
-  const result = runClippy(0, [warning]);
+  const result = runClippy(0, [warning()]);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /clippy::new_lint: 1 \(baseline 0\)/);
+  assert.match(
+    result.stderr,
+    /src\/clean\.rs clippy::new_lint: 1 \(baseline 0\)/,
+  );
+});
+
+test("warnings cannot offset across files", () => {
+  const result = runClippy(0, [
+    warning({
+      file: "src/other.rs",
+      code: "clippy::while_let_on_iterator",
+    }),
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /src\/other\.rs clippy::while_let_on_iterator: 1 \(baseline 0\)/,
+  );
+});
+
+test("warnings within the recorded per-file baseline pass", () => {
+  const result = runClippy(0, [
+    warning({
+      file: "src/audio/normalization.rs",
+      code: "clippy::while_let_on_iterator",
+    }),
+  ]);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Rust diagnostics: 1; recorded baseline: \d+\./);
+  assert.equal(result.stderr, "");
+});
+
+test("non-clippy compiler warnings count against the baseline", () => {
+  const result = runClippy(0, [warning({ code: "dead_code" })]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /src\/clean\.rs dead_code: 1 \(baseline 0\)/);
+  assert.match(result.stderr, /warning: noisy lint/);
+});
+
+test("uncoded compiler warnings cannot slip through", () => {
+  const result = runClippy(0, [warning({ code: null })]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /src\/clean\.rs \(uncoded\): 1 \(baseline 0\)/);
 });
 
 test("successful Cargo with no warnings passes", () => {
   const result = runClippy(0, ['{"reason":"build-finished","success":true}']);
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /Clippy diagnostics: 0;/);
+  assert.match(result.stdout, /Rust diagnostics: 0;/);
   assert.equal(result.stderr, "");
 });
