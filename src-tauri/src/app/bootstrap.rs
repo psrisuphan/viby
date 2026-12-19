@@ -32,6 +32,16 @@ fn artwork_protocol_response(
     }
     .expect("valid artwork protocol response")
 }
+
+/// Track ID carried by a `viby-artwork://` request path: strip the leading
+/// slash and the optional `localhost` host segment the webviews add.
+fn artwork_request_track_id(raw_path: &str) -> String {
+    let mut path = raw_path.trim_start_matches('/');
+    if let Some(stripped) = path.strip_prefix("localhost/") {
+        path = stripped;
+    }
+    path.to_string()
+}
 #[cfg(test)]
 mod tests;
 
@@ -52,24 +62,30 @@ pub fn run() {
     };
 
     tauri::Builder::default()
-        .register_uri_scheme_protocol("viby-artwork", |ctx, request| {
-            let app = ctx.app_handle();
-            let mut path = request.uri().path().trim_start_matches('/');
-            if let Some(stripped) = path.strip_prefix("localhost/") {
-                path = stripped;
-            }
-
-            // Get states
-            let db = app.state::<Database>();
-            let artwork_cache = app.state::<Mutex<ArtworkCache>>();
+        // Asynchronous responder: the callback only parses the request and
+        // hands the blocking database/file/decode work to a worker, so the
+        // protocol thread is not held during I/O. Each request is answered
+        // exactly once, independently of the others.
+        .register_asynchronous_uri_scheme_protocol("viby-artwork", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let track_id = artwork_request_track_id(request.uri().path());
             let size = artwork::artwork_size_from_query(request.uri().query());
 
-            artwork_protocol_response(artwork::fetch_sized_artwork(
-                path,
-                size,
-                &db,
-                &artwork_cache,
-            ))
+            tauri::async_runtime::spawn(async move {
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let db = app.state::<Database>();
+                    let artwork_cache = app.state::<Mutex<ArtworkCache>>();
+                    artwork::fetch_sized_artwork(&track_id, size, &db, &artwork_cache)
+                })
+                .await;
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => Err(crate::error::AppError::Other(format!(
+                        "Artwork worker failed: {error}"
+                    ))),
+                };
+                responder.respond(artwork_protocol_response(result));
+            });
         })
         .on_window_event(window_lifecycle::on_window_event)
         .plugin(tauri_plugin_single_instance::init(
