@@ -1,4 +1,4 @@
-use super::library::{TRACK_ID_QUERY_CHUNK_SIZE, path_is_same_or_within};
+use super::library::{LexicalPathRoots, TRACK_ID_QUERY_CHUNK_SIZE, path_is_same_or_within};
 use super::migrations::{
     CURRENT_SCHEMA_VERSION, apply_migration, create_verified_migration_backup,
     create_verified_migration_backup_at, migration_diagnostic, run_migrations_with_hooks,

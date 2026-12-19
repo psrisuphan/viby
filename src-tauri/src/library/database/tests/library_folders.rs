@@ -160,6 +160,48 @@ fn library_root_containment_uses_path_component_boundaries() {
         "C:\\Music-old\\song.mp3"
     ));
     assert!(path_is_same_or_within("/", "/music/song.mp3"));
+    assert!(path_is_same_or_within("/music", "/music"));
+    assert!(path_is_same_or_within("/music/", "/music"));
+    assert!(path_is_same_or_within("/music/", "/music//song.mp3"));
+    assert!(path_is_same_or_within("/music", "/music\\song.mp3"));
+    assert!(path_is_same_or_within("C:\\Music", "C:\\Music/song.mp3"));
+    assert!(path_is_same_or_within("C:", "C:/Music/song.mp3"));
+    assert!(!path_is_same_or_within("/music", "/musicalbum/song.mp3"));
+    assert!(!path_is_same_or_within("", "/music/song.mp3"));
+    assert!(!path_is_same_or_within("/", "\\music"));
+    assert!(!path_is_same_or_within("\\", "/music"));
+}
+
+#[test]
+fn indexed_lexical_roots_match_containment_helper_on_edge_cases() {
+    let roots = ["/music/", "C:\\Music\\", "/", "relative", "", "\\"];
+    let indexed = LexicalPathRoots::new(roots);
+    let candidates = [
+        "/music/album/song.mp3",
+        "/music",
+        "/music-old/song.mp3",
+        "C:\\Music\\album\\song.mp3",
+        "C:/Music/song.mp3",
+        "C:\\Music-old\\song.mp3",
+        "relative/song.mp3",
+        "relative-old/song.mp3",
+        "/other",
+        "\\other",
+        "",
+        "/",
+        "\\",
+        "C:",
+    ];
+    for candidate in candidates {
+        let expected = roots
+            .iter()
+            .any(|root| path_is_same_or_within(root, candidate));
+        assert_eq!(
+            indexed.contains(candidate),
+            expected,
+            "containment mismatch for candidate {candidate:?}"
+        );
+    }
 }
 
 #[test]
