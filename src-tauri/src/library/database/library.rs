@@ -245,14 +245,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_all_file_paths(&self) -> SqlResult<Vec<String>> {
-        let conn = self.reader();
-        let mut stmt = conn.prepare("SELECT file_path FROM tracks")?;
-        Ok(stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
     pub fn get_track_fingerprints(&self) -> SqlResult<Vec<TrackFingerprint>> {
         let conn = self.reader();
         let mut stmt = conn
@@ -472,19 +464,6 @@ impl Database {
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
-    pub fn get_tracks_by_album(&self, album: &str) -> SqlResult<Vec<Track>> {
-        let sql = format!(
-            "SELECT {TRACK_COLUMNS}
-             FROM tracks WHERE album=?1
-             ORDER BY disc_number, track_number"
-        );
-        let conn = self.reader();
-        let mut stmt = conn.prepare(&sql)?;
-        Ok(stmt
-            .query_map(params![album], Self::row_to_track)?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
     pub fn get_tracks_by_album_and_artist(
         &self,
         album: &str,
@@ -535,25 +514,6 @@ impl Database {
         let mut stmt = conn.prepare(&sql)?;
         Ok(stmt
             .query_map(params![fts_query], Self::row_to_track)?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
-    pub fn delete_track(&self, id: &str) -> SqlResult<()> {
-        let conn = self.writer();
-        let _write = self.begin_track_rows_write();
-        conn.execute("DELETE FROM tracks WHERE id=?1", params![id])?;
-        self.track_eq_profiles
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
-        Ok(())
-    }
-
-    pub fn get_all_track_paths(&self) -> SqlResult<Vec<(String, String)>> {
-        let conn = self.reader();
-        let mut stmt = conn.prepare("SELECT id, file_path FROM tracks")?;
-        Ok(stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
@@ -774,21 +734,6 @@ impl Database {
             removed_tracks: plan.removed_count(),
             replacements,
         })
-    }
-
-    /// Merge duplicate-legacy tracks that resolve to the same physical file.
-    ///
-    /// Existing lexical track paths and IDs are identity (see
-    /// [`crate::library::path_identity`]); when a database already contains
-    /// several spellings for one physical file, keep the direct spelling if
-    /// present (otherwise the oldest track) and move playlist entries, play
-    /// history and EQ overrides onto that survivor before deleting duplicates.
-    pub fn reconcile_duplicate_alias_tracks(&self) -> SqlResult<usize> {
-        let mut canonical_targets = path_identity::CanonicalTargetCache::default();
-        let plan = self.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
-        Ok(self
-            .apply_duplicate_alias_reconciliation(&plan)?
-            .removed_tracks)
     }
 
     /// Remove tracks absent from successfully walked, non-empty library roots.
