@@ -171,8 +171,9 @@ This is not a continuous filesystem watcher.
 - [Artwork requests](../src/shared/hooks/useArtwork.ts) use a track ID, size
   (128, 384 or 768 pixels) and a webview cache revision. On Windows the
   webview fetches bytes through the typed IPC command; elsewhere the local
-  `viby-artwork://` protocol resolves the source and returns image bytes, not
-  a public URL. Missing artwork returns 404; read failures return 500.
+  `viby-artwork://` protocol returns image bytes, not a public URL. Both
+  adapters call the [artwork service](../src-tauri/src/library/artwork/),
+  which owns source selection, validated decode and resize. Missing artwork returns 404; read failures return 500.
   Responses specify `no-store`. The [native cache](../src-tauri/src/app/state.rs)
   limits both entry count and bytes and tracks two values: an epoch advanced on
   every clear (including memory-pressure clears when the main window hides)

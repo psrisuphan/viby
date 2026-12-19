@@ -1,11 +1,17 @@
 use super::{
-    FULLSCREEN_ARTWORK_SIZE, STANDARD_ARTWORK_SIZE, THUMBNAIL_ARTWORK_SIZE,
-    artwork_fallback_candidates, artwork_size_from_query, artwork_source_key, build_reveal_command,
-    fetch_raw_artwork, fetch_sized_artwork, normalize_windows_explorer_path, read_bounded_artwork,
-    register_library_folders, resize_artwork, resolve_artwork_source, resolve_track_path_to_reveal,
-    run_clear_play_history_blocking, unregister_library_folder, windows_explorer_raw_arg,
+    build_reveal_command, normalize_windows_explorer_path, register_library_folders,
+    resolve_track_path_to_reveal, run_clear_play_history_blocking, unregister_library_folder,
+    windows_explorer_raw_arg,
 };
 use crate::error::AppError;
+use crate::library::artwork::resize::resize_artwork;
+use crate::library::artwork::selection::{
+    artwork_fallback_candidates, artwork_source_key, read_bounded_artwork, resolve_artwork_source,
+};
+use crate::library::artwork::{
+    FULLSCREEN_ARTWORK_SIZE, STANDARD_ARTWORK_SIZE, THUMBNAIL_ARTWORK_SIZE,
+    artwork_size_from_query, fetch_raw_artwork, fetch_sized_artwork,
+};
 use crate::library::database::Database;
 use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
 use crate::library::scan::{

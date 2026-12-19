@@ -2,8 +2,9 @@ use super::state::{ArtworkCache, NormalizationAnalysisLock, RendererLifecycleSta
 use super::{
     external_launch, media_controls, presence, runtime, target_reference, tray, window_lifecycle,
 };
-use crate::commands::{library as lib_cmds, playback as play_cmds};
+use crate::commands::playback as play_cmds;
 use crate::ipc_builder;
+use crate::library::artwork;
 use crate::library::database::Database;
 use crate::models::PlaybackState;
 use crate::platform::{background_app, gnome_search, window_state::cleanup_window_state_temp};
@@ -61,9 +62,9 @@ pub fn run() {
             // Get states
             let db = app.state::<Database>();
             let artwork_cache = app.state::<Mutex<ArtworkCache>>();
-            let size = lib_cmds::artwork_size_from_query(request.uri().query());
+            let size = artwork::artwork_size_from_query(request.uri().query());
 
-            artwork_protocol_response(lib_cmds::fetch_sized_artwork(
+            artwork_protocol_response(artwork::fetch_sized_artwork(
                 path,
                 size,
                 &db,
