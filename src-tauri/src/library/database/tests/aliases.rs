@@ -131,7 +131,7 @@ fn concurrent_normalization_analysis_during_alias_merge_is_preserved() {
 
     // Analysis completes after the plan was built but before the merge
     // transaction deletes the duplicate row.
-    db.update_track_normalization(&alias_track.id, -8.5, 0.75, "analysis")
+    db.update_track_normalization(&alias_track, -8.5, 0.75, "analysis")
         .unwrap();
     db.apply_duplicate_alias_reconciliation(&plan).unwrap();
 
@@ -175,7 +175,7 @@ fn concurrent_complete_normalization_analysis_during_alias_merge_is_preserved() 
     // Both rows are already complete at plan time. Analysis updates the
     // duplicate before the merge transaction commits; its fresh complete
     // triple must not be dropped in favor of the unchanged survivor row.
-    db.update_track_normalization(&alias_track.id, -8.5, 0.75, "analysis")
+    db.update_track_normalization(&alias_track, -8.5, 0.75, "analysis")
         .unwrap();
     db.apply_duplicate_alias_reconciliation(&plan).unwrap();
 
@@ -233,4 +233,88 @@ fn reconcile_duplicate_alias_tracks_keeps_survivor_eq_on_timestamp_tie() {
 
     drop(db);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn pass2_new_tag_wins_over_pending_analysis() {
+    let db = Database::open(":memory:").unwrap();
+    let mut track = sample_track("track", "/music/a.wav");
+    db.upsert_track(&track).unwrap();
+    let snapshot = db.get_tracks_missing_normalization().unwrap().remove(0);
+    track.file_modified_unix = Some(1_704_067_210);
+    track.replaygain_track_gain = Some(-8.0);
+    track.normalization_source = Some("replaygain".into());
+    db.upsert_track(&track).unwrap();
+    let updated = db
+        .update_track_normalization(&snapshot, 3.0, 0.5, "analysis")
+        .unwrap();
+    assert!(!updated);
+    assert_eq!(
+        db.get_track(&track.id)
+            .unwrap()
+            .unwrap()
+            .replaygain_track_gain,
+        Some(-8.0)
+    );
+}
+
+#[test]
+fn normalization_writeback_applies_for_an_unchanged_snapshot() {
+    let db = Database::open(":memory:").unwrap();
+    let track = sample_track("track", "/music/a.wav");
+    db.upsert_track(&track).unwrap();
+    let snapshot = db.get_tracks_missing_normalization().unwrap().remove(0);
+
+    let updated = db
+        .update_track_normalization(&snapshot, 3.0, 0.5, "analysis")
+        .unwrap();
+
+    assert!(updated);
+    let stored = db.get_track(&track.id).unwrap().unwrap();
+    assert_eq!(stored.replaygain_track_gain, Some(3.0));
+    assert_eq!(stored.replaygain_track_peak, Some(0.5));
+    assert_eq!(stored.normalization_source.as_deref(), Some("analysis"));
+}
+
+#[test]
+fn normalization_writeback_skips_a_changed_fingerprint_without_a_gain() {
+    let db = Database::open(":memory:").unwrap();
+    let mut track = sample_track("track", "/music/a.wav");
+    db.upsert_track(&track).unwrap();
+    let snapshot = db.get_tracks_missing_normalization().unwrap().remove(0);
+
+    // A rescan touched the file (same size, newer fingerprint) but found
+    // no tag gain: the pending analysis result is for the old file bytes.
+    track.file_modified_unix = Some(1_704_067_210);
+    db.upsert_track(&track).unwrap();
+
+    let updated = db
+        .update_track_normalization(&snapshot, 3.0, 0.5, "analysis")
+        .unwrap();
+
+    assert!(!updated);
+    assert_eq!(
+        db.get_track(&track.id)
+            .unwrap()
+            .unwrap()
+            .replaygain_track_gain,
+        None
+    );
+}
+
+#[test]
+fn normalization_writeback_reports_a_deleted_row_as_not_updated() {
+    let db = Database::open(":memory:").unwrap();
+    let track = sample_track("track", "/music/a.wav");
+    db.upsert_track(&track).unwrap();
+    let snapshot = db.get_tracks_missing_normalization().unwrap().remove(0);
+    db.execute_batch_for_test("DELETE FROM tracks WHERE id='track'")
+        .unwrap();
+
+    let updated = db
+        .update_track_normalization(&snapshot, 3.0, 0.5, "analysis")
+        .unwrap();
+
+    assert!(!updated);
+    assert!(db.get_track(&track.id).unwrap().is_none());
 }

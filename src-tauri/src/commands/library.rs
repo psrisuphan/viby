@@ -1224,7 +1224,10 @@ pub fn analyze_missing_normalization(
 
         for track in tracks {
             let path = track.file_path.clone();
-            let track_id = track.id.clone();
+            // Keep the row as read: the write-back below is conditional on
+            // this snapshot, so a rescan that lands a newer tag gain or a
+            // new fingerprint while analysis runs cannot be overwritten.
+            let snapshot = track.clone();
             let result = tauri::async_runtime::spawn_blocking(move || {
                 crate::audio::normalization::analyze_file(&path)
             })
@@ -1234,22 +1237,32 @@ pub fn analyze_missing_normalization(
                 Ok(Ok(Some(analysis))) => {
                     let update_app = task_app.clone();
                     let updated = tauri::async_runtime::spawn_blocking(move || {
-                        update_app.try_state::<Database>().is_some_and(|db| {
-                            db.update_track_normalization(
-                                &track_id,
-                                analysis.gain_db,
-                                analysis.peak,
-                                "analysis",
-                            )
-                            .is_ok()
-                        })
+                        let Some(db) = update_app.try_state::<Database>() else {
+                            return Err::<bool, String>(
+                                "library database is unavailable".to_string(),
+                            );
+                        };
+                        db.update_track_normalization(
+                            &snapshot,
+                            analysis.gain_db,
+                            analysis.peak,
+                            "analysis",
+                        )
+                        .map_err(|error| error.to_string())
                     })
-                    .await
-                    .unwrap_or(false);
-                    if updated {
-                        analyzed += 1;
-                    } else {
-                        failed += 1;
+                    .await;
+                    match updated {
+                        Ok(Ok(true)) => analyzed += 1,
+                        // Stale snapshot or deleted row: nothing was written.
+                        Ok(Ok(false)) => skipped += 1,
+                        Ok(Err(error)) => {
+                            failed += 1;
+                            eprintln!("[Normalization] {error}");
+                        }
+                        Err(error) => {
+                            failed += 1;
+                            eprintln!("[Normalization] Analysis write failed: {error}");
+                        }
                     }
                 }
                 Ok(Ok(None)) => skipped += 1,

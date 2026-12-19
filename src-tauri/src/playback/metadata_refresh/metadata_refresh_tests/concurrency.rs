@@ -72,7 +72,7 @@ fn concurrent_play_during_rekey_merge_window_is_reconciled_after_commit() {
 
     // Analysis updates the duplicate after the plan snapshot was built but
     // before the merge transaction commits the fresh metadata.
-    db.update_track_normalization(&duplicate.id, -8.5, 0.75, "analysis")
+    db.update_track_normalization(&duplicate, -8.5, 0.75, "analysis")
         .expect("update normalization after plan");
 
     // Simulate play_track/play_tracks preparing the duplicate row from the

@@ -276,24 +276,52 @@ impl Database {
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
+    /// Write an analysis result only if the row still matches `expected`
+    /// exactly as it was read (the snapshot from
+    /// [`Self::get_tracks_missing_normalization`]).
+    ///
+    /// The `IS` comparisons cover the row version: the scan fingerprint
+    /// (`file_path`, `file_size`, nanosecond `file_modified_unix`) plus the
+    /// normalization triple. Analysis snapshots have a NULL gain, so the
+    /// gain comparison also enforces "gain is still NULL". A rescan between
+    /// read and write (new tag gain, changed fingerprint) or a deleted row
+    /// therefore changes no rows and returns `Ok(false)` — the caller counts
+    /// that as skipped, not as a successful analysis.
     pub fn update_track_normalization(
         &self,
-        id: &str,
+        expected: &Track,
         gain_db: f32,
         peak: f32,
         source: &str,
-    ) -> SqlResult<()> {
+    ) -> SqlResult<bool> {
         let conn = self.writer();
         let _write = self.begin_track_rows_write();
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE tracks
              SET replaygain_track_gain=?1,
                  replaygain_track_peak=?2,
                  normalization_source=?3
-             WHERE id=?4",
-            params![gain_db, peak, source, id],
+             WHERE id=?4
+               AND file_path IS ?5
+               AND file_size IS ?6
+               AND file_modified_unix IS ?7
+               AND replaygain_track_gain IS ?8
+               AND replaygain_track_peak IS ?9
+               AND normalization_source IS ?10",
+            params![
+                gain_db,
+                peak,
+                source,
+                expected.id,
+                expected.file_path,
+                expected.file_size,
+                expected.file_modified_unix,
+                expected.replaygain_track_gain,
+                expected.replaygain_track_peak,
+                expected.normalization_source,
+            ],
         )?;
-        Ok(())
+        Ok(updated == 1)
     }
 
     fn row_to_track_eq_override(row: &rusqlite::Row<'_>) -> SqlResult<TrackEqOverride> {
