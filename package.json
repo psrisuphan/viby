@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:browser": "VIBY_BROWSER_TEST=1 vite",
+    "dev:browser": "vite --mode browser-test",
     "dev:low-memory": "npm run build && tauri dev --no-watch --config src-tauri/tauri.low-memory.conf.json",
     "build": "tsc && vite build",
     "check:workflow-triggers": "node scripts/check-workflow-triggers.mjs",
@@ -20,6 +20,7 @@
     "test": "vitest run",
     "generate:ipc-bindings": "node scripts/check-ipc-bindings.mjs --write",
     "check:ipc-bindings": "node scripts/check-ipc-bindings.mjs",
+    "check:browser-test-isolation": "node scripts/check-browser-test-isolation.mjs",
     "typecheck:tooling": "tsc -p tsconfig.node.json --noEmit"
   },
   "dependencies": {
