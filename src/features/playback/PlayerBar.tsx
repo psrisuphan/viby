@@ -32,6 +32,11 @@ import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
+import {
+  clearRestartableTimeout,
+  scheduleRestartableTimeout,
+  type TimeoutRef,
+} from "../../shared/utils/restartableTimeout";
 import TrackGraphicEqModal from "../equalizer/TrackGraphicEqModal";
 import { useLibraryStore } from "../library/libraryStore";
 import { useSettingsStore } from "../settings/settingsStore";
@@ -69,7 +74,11 @@ function PlayerProgressBar({
       ? Math.max(0, Math.min(100, (displayTimeSecs / durationSecs) * 100))
       : 0;
 
+  const seekPreviewTimerRef = useRef<TimeoutRef["current"]>(null);
+  useEffect(() => () => clearRestartableTimeout(seekPreviewTimerRef), []);
+
   const handleSeekChange = (seconds: number) => {
+    clearRestartableTimeout(seekPreviewTimerRef);
     if (durationSecs > 0) setSeekPercent(seconds / durationSecs);
   };
 
@@ -77,7 +86,16 @@ function PlayerProgressBar({
     void runActionWithFeedback(() => seekTo(seconds), {
       failureMessage: "Could not seek to that position.",
     });
-    window.setTimeout(() => setSeekPercent(null), 300);
+    scheduleRestartableTimeout(
+      seekPreviewTimerRef,
+      () => setSeekPercent(null),
+      300,
+    );
+  };
+
+  const handleSeekCancel = () => {
+    clearRestartableTimeout(seekPreviewTimerRef);
+    setSeekPercent(null);
   };
 
   return (
@@ -94,7 +112,7 @@ function PlayerProgressBar({
       getHoverValueText={formatTime}
       onValueChange={handleSeekChange}
       onValueCommit={handleSeekCommit}
-      onValueCancel={() => setSeekPercent(null)}
+      onValueCancel={handleSeekCancel}
     >
       <div className="progress-bar-bg">
         <div

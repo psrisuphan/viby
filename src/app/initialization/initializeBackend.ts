@@ -13,13 +13,21 @@ import {
   setSoundCheckEnabled,
   setSoundCheckTargetLufs,
 } from "../../infrastructure/ipc/tauri";
-
-async function reportFailure(label: string, operation: Promise<unknown>) {
-  await operation.catch((error) => console.error(label, error));
-}
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 
 export async function restoreBackendState() {
   const settings = useSettingsStore.getState();
+  const failures: unknown[] = [];
+
+  const reportFailure = async (label: string, operation: Promise<unknown>) => {
+    try {
+      await operation;
+    } catch (error) {
+      console.error(label, error);
+      failures.push(error);
+    }
+  };
+
   await Promise.all([
     reportFailure(
       "Failed to restore playback preferences:",
@@ -53,26 +61,34 @@ export async function restoreBackendState() {
     ),
     reportFailure(
       "Failed to sync GPU acceleration setting:",
-      getGpuAcceleration().then((enabled) =>
-        useSettingsStore.getState().setGpuAccelerationLocal(enabled),
-      ),
+      getGpuAcceleration().then((enabled) => {
+        const latest = useSettingsStore.getState();
+        // Only apply the backend value if the user has not toggled GPU
+        // acceleration while startup restore was in flight.
+        if (latest.gpuAcceleration === settings.gpuAcceleration) {
+          latest.setGpuAccelerationLocal(enabled);
+        }
+      }),
     ),
   ]);
 
-  if (settings.soundCheckEnabled) {
-    void reportFailure(
-      "Failed to start Sound Check analysis on startup:",
-      analyzeMissingNormalization(),
-    );
-  }
+  const analyzePromise = settings.soundCheckEnabled
+    ? reportFailure(
+        "Failed to start Sound Check analysis on startup:",
+        analyzeMissingNormalization(),
+      )
+    : null;
 
-  if (settings.eqMode === "parametric") {
+  // Re-read settings immediately before the EQ restore push so changes made
+  // during startup are not overwritten by the stale snapshot.
+  const latestSettings = useSettingsStore.getState();
+  if (latestSettings.eqMode === "parametric") {
     await reportFailure(
       "Failed to restore parametric EQ:",
       setPeq(
-        settings.eqEnabled,
-        settings.eqPreamp,
-        settings.peqBands.map((band) => ({
+        latestSettings.eqEnabled,
+        latestSettings.eqPreamp,
+        latestSettings.peqBands.map((band) => ({
           enabled: band.enabled,
           filter_type: band.filterType,
           freq: band.freq,
@@ -84,7 +100,22 @@ export async function restoreBackendState() {
   } else {
     await reportFailure(
       "Failed to restore graphic EQ:",
-      setEq(settings.eqEnabled, settings.eqPreamp, settings.eqGains),
+      setEq(
+        latestSettings.eqEnabled,
+        latestSettings.eqPreamp,
+        latestSettings.eqGains,
+      ),
+    );
+  }
+
+  if (analyzePromise) await analyzePromise;
+
+  if (failures.length > 0) {
+    notifyActionFailure(
+      failures[0],
+      failures.length === 1
+        ? "A startup setting couldn't be restored."
+        : `${failures.length} startup settings couldn't be restored.`,
     );
   }
 }

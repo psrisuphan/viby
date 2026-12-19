@@ -526,9 +526,9 @@ export default function SearchModal() {
                 <div className="search-section">
                   <h3>Albums</h3>
                   <div className="search-list">
-                    {results.albums.slice(0, 3).map((album, i) => (
+                    {results.albums.slice(0, 3).map((album) => (
                       <SearchAlbumItem
-                        key={`album-${i}`}
+                        key={`${album.name}-${album.artist}`}
                         album={album}
                         onClick={() => handleAlbumClick(album)}
                         onContextMenu={handleAlbumContextMenu}
@@ -548,9 +548,9 @@ export default function SearchModal() {
                 <div className="search-section">
                   <h3>Artists</h3>
                   <div className="search-list">
-                    {results.artists.slice(0, 3).map((artist, i) => (
+                    {results.artists.slice(0, 3).map((artist) => (
                       <SearchArtistItem
-                        key={`artist-${i}`}
+                        key={artist.name}
                         artist={artist}
                         artworkTrackId={
                           artistArtworkIds.get(artist.name) ?? null

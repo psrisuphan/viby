@@ -39,6 +39,11 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlatform } from "../../shared/utils/platform";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
+import {
+  clearRestartableTimeout,
+  scheduleRestartableTimeout,
+  type TimeoutRef,
+} from "../../shared/utils/restartableTimeout";
 import { useSettingsStore } from "../settings/settingsStore";
 import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
@@ -82,6 +87,7 @@ function AudioVisualizer({
   const timerRef = useRef(0);
   const scheduleDrawRef = useRef<(() => void) | null>(null);
   const dragProgress = useRef<number | null>(null);
+  const dragProgressTimerRef = useRef<TimeoutRef["current"]>(null);
   const progressRef = useRef(progress);
   const isPlayingRef = useRef(isPlaying);
 
@@ -207,7 +213,10 @@ function AudioVisualizer({
     };
   }, []);
 
+  useEffect(() => () => clearRestartableTimeout(dragProgressTimerRef), []);
+
   const handleProgressChange = (seconds: number) => {
+    clearRestartableTimeout(dragProgressTimerRef);
     if (durationSecs <= 0) return;
     const pct = Math.max(0, Math.min(1, seconds / durationSecs));
     dragProgress.current = pct;
@@ -218,14 +227,19 @@ function AudioVisualizer({
   const handleProgressCommit = (seconds: number) => {
     if (durationSecs <= 0) return;
     onSeek(Math.max(0, Math.min(1, seconds / durationSecs)));
-    setTimeout(() => {
-      dragProgress.current = null;
-      onDragProgress(null);
-      scheduleDrawRef.current?.();
-    }, 300);
+    scheduleRestartableTimeout(
+      dragProgressTimerRef,
+      () => {
+        dragProgress.current = null;
+        onDragProgress(null);
+        scheduleDrawRef.current?.();
+      },
+      300,
+    );
   };
 
   const handleProgressCancel = () => {
+    clearRestartableTimeout(dragProgressTimerRef);
     dragProgress.current = null;
     onDragProgress(null);
     scheduleDrawRef.current?.();

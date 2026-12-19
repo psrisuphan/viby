@@ -2,6 +2,8 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type DraggableAttributes,
+  type DraggableSyntheticListeners,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -57,6 +59,11 @@ import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
+import {
+  clearRestartableTimeout,
+  scheduleRestartableTimeout,
+  type TimeoutRef,
+} from "../../shared/utils/restartableTimeout";
 import { useSettingsStore } from "../settings/settingsStore";
 import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
@@ -92,6 +99,7 @@ function AudioVisualizer({
   const timerRef = useRef(0);
   const scheduleDrawRef = useRef<(() => void) | null>(null);
   const dragProgress = useRef<number | null>(null);
+  const dragProgressTimerRef = useRef<TimeoutRef["current"]>(null);
   const progressRef = useRef(progress);
   const isPlayingRef = useRef(isPlaying);
   const dimensionsRef = useRef({ width: 0, height: 0 });
@@ -213,7 +221,10 @@ function AudioVisualizer({
     };
   }, []);
 
+  useEffect(() => () => clearRestartableTimeout(dragProgressTimerRef), []);
+
   const handleProgressChange = (seconds: number) => {
+    clearRestartableTimeout(dragProgressTimerRef);
     if (durationSecs <= 0) return;
     const pct = Math.max(0, Math.min(1, seconds / durationSecs));
     dragProgress.current = pct;
@@ -224,14 +235,19 @@ function AudioVisualizer({
   const handleProgressCommit = (seconds: number) => {
     if (durationSecs <= 0) return;
     onSeek(Math.max(0, Math.min(1, seconds / durationSecs)));
-    setTimeout(() => {
-      dragProgress.current = null;
-      onDragProgress(null);
-      scheduleDrawRef.current?.();
-    }, 300);
+    scheduleRestartableTimeout(
+      dragProgressTimerRef,
+      () => {
+        dragProgress.current = null;
+        onDragProgress(null);
+        scheduleDrawRef.current?.();
+      },
+      300,
+    );
   };
 
   const handleProgressCancel = () => {
+    clearRestartableTimeout(dragProgressTimerRef);
     dragProgress.current = null;
     onDragProgress(null);
     scheduleDrawRef.current?.();
@@ -311,6 +327,16 @@ function FullscreenProgressRow({
 
 // ─── Queue item ───────────────────────────────────────────────────────────────
 
+// DraggableSyntheticListeners is Record<string, Function>, whose index
+// signature cannot be intersected with DraggableAttributes' named string
+// props (role, tabIndex, ...). Keep them as separate fields and spread
+// them, in the same order as before, onto the handle element.
+type DragHandleProps = {
+  attributes: DraggableAttributes;
+  listeners: DraggableSyntheticListeners;
+  ref: (element: HTMLElement | null) => void;
+};
+
 function FullscreenQueueItem({
   track,
   isActive,
@@ -324,7 +350,7 @@ function FullscreenQueueItem({
   isPlaying?: boolean;
   onPlay: () => void;
   onRemove?: () => void;
-  dragHandleProps?: Record<string, any>;
+  dragHandleProps?: DragHandleProps;
 }) {
   const { artworkUrl } = useArtwork(track.id, { size: 128 });
 
@@ -363,7 +389,12 @@ function FullscreenQueueItem({
       {!isActive && (
         <div className="fs-queue-item-actions">
           {dragHandleProps && (
-            <div className="fs-drag-handle" {...dragHandleProps}>
+            <div
+              className="fs-drag-handle"
+              ref={dragHandleProps.ref}
+              {...dragHandleProps.attributes}
+              {...dragHandleProps.listeners}
+            >
               <GripVertical size={14} />
             </div>
           )}
@@ -427,8 +458,8 @@ function VirtualSortableFsQueueItem(props: {
         onRemove={props.onRemove}
         dragHandleProps={{
           ref: setActivatorNodeRef,
-          ...attributes,
-          ...listeners,
+          attributes,
+          listeners,
         }}
       />
     </div>
