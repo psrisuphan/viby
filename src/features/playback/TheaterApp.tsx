@@ -3,11 +3,13 @@ import { useUnhandledActionRejection } from "../../app/lifecycle/useUnhandledAct
 import { leaveTheaterMode } from "../../infrastructure/ipc/tauri";
 import ToastContainer from "../../shared/components/ToastContainer";
 import { runWindowModeExit } from "../../shared/utils/actionFeedback";
+import { useThemeStorageSync } from "../settings/useThemeStorageSync";
 import FullscreenPlayer from "./FullscreenPlayer";
 import { usePlayerSync } from "./usePlayerSync";
 
 export default function TheaterApp() {
   usePlayerSync();
+  useThemeStorageSync();
   useUnhandledActionRejection();
   const [isExiting, setIsExiting] = useState(false);
 

@@ -1,5 +1,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { THEME_STORAGE_KEY } from "../../infrastructure/storage/storageKeys";
+
+export { THEME_STORAGE_KEY };
 
 export type ThemeId =
   | "viby"
@@ -218,7 +221,6 @@ export const THEME_GROUPS = {
   dark: "Dark",
 } as const;
 
-const THEME_STORAGE_KEY = "viby-theme";
 const DEFAULT_THEME: ThemeId = "viby";
 
 function isThemeId(value: unknown): value is ThemeId {

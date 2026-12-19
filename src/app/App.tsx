@@ -22,6 +22,7 @@ import {
   getThemeColorScheme,
   useThemeStore,
 } from "../features/settings/themeStore";
+import { useThemeStorageSync } from "../features/settings/useThemeStorageSync";
 import {
   frontendReady,
   isGnomeDesktop,
@@ -198,6 +199,7 @@ function WindowResizeHandles() {
 
 function App() {
   usePlayerSync();
+  useThemeStorageSync();
   useGlobalShortcuts();
   useUnhandledActionRejection();
   const { frontendVisible, markFrontendVisible } = useFrontendVisibility();

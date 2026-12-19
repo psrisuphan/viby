@@ -3,6 +3,7 @@ import {
   getStoredTheme,
   getThemeAccent,
   getThemeColorScheme,
+  THEME_STORAGE_KEY,
 } from "./themeStore";
 
 function storageWith(value: string | null) {
@@ -10,6 +11,12 @@ function storageWith(value: string | null) {
     getItem: () => value,
   };
 }
+
+describe("THEME_STORAGE_KEY", () => {
+  it("preserves the persisted theme storage key", () => {
+    expect(THEME_STORAGE_KEY).toBe("viby-theme");
+  });
+});
 
 describe("getStoredTheme", () => {
   it("reads the current zustand persisted theme shape", () => {

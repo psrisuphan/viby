@@ -2,6 +2,10 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlaybackState, QueuePayload } from "../../shared/types";
+import {
+  SETTINGS_STORAGE_KEY,
+  useSettingsStore,
+} from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
@@ -551,5 +555,63 @@ describe("usePlayerSync queue snapshot races", () => {
       currentTrack: { id: "paused-track" },
       volume: 0.7,
     });
+  });
+
+  it("rehydrates settings updated through the shared storage key in another window", async () => {
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
+    useSettingsStore.setState({ exponentialVolume: false });
+    const { unmount } = renderHook(() => usePlayerSync());
+    await waitFor(() =>
+      expect(usePlaybackProgressStore.getState().sequence).toBe(1),
+    );
+
+    const stored = JSON.stringify({
+      state: {
+        closeToTray: true,
+        miniPlayerAlwaysOnTop: true,
+        gpuAcceleration: true,
+        exponentialVolume: true,
+        soundCheckEnabled: false,
+        soundCheckTargetLufs: -16,
+        discordRpcEnabled: false,
+        discordRpcQualityEnabled: false,
+        showTitlebarEq: true,
+        showTitlebarName: true,
+        reduceVisualEffects: false,
+        rendererSuspensionEnabled: false,
+        eqEnabled: false,
+        eqMode: "graphic",
+        eqPreamp: 0,
+        eqGains: Array(10).fill(0),
+        eqPresets: [],
+        peqBands: [],
+        peqPresets: [],
+        selectedPeqPresetName: "",
+        selectedMeasurements: [],
+        selectedTargets: [],
+        autoEqConfig: "standard",
+        autoEqSmooth: "none",
+        autoEqSteps: 3000,
+        autoEqFilterCount: 10,
+      },
+      version: 1,
+    });
+    localStorage.setItem(SETTINGS_STORAGE_KEY, stored);
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: SETTINGS_STORAGE_KEY,
+          newValue: stored,
+        }),
+      );
+    });
+
+    await waitFor(() =>
+      expect(useSettingsStore.getState().exponentialVolume).toBe(true),
+    );
+
+    unmount();
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
   });
 });
