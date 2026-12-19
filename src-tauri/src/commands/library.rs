@@ -1445,14 +1445,22 @@ pub fn fetch_raw_artwork(
     fetch_artwork(track_id, None, db, artwork_cache)
 }
 
-fn artwork_source_key(track: &Track) -> String {
+fn has_shared_album_artwork_key(track: &Track) -> bool {
     let album = track.album.trim();
     let artist = track.album_artist.trim();
-    if album.is_empty()
-        || artist.is_empty()
-        || album.eq_ignore_ascii_case("Unknown Album")
-        || artist.eq_ignore_ascii_case("Unknown Artist")
-    {
+    !album.is_empty()
+        && !artist.is_empty()
+        && !album.eq_ignore_ascii_case("Unknown Album")
+        && !artist.eq_ignore_ascii_case("Unknown Artist")
+}
+
+fn has_shared_artist_artwork_key(track: &Track) -> bool {
+    let artist = track.artist.trim();
+    !artist.is_empty() && !artist.eq_ignore_ascii_case("Unknown Artist")
+}
+
+fn artwork_source_key(track: &Track) -> String {
+    if !has_shared_album_artwork_key(track) {
         return format!("track:{}", track.id);
     }
     // Length-prefix the first field so arbitrary tag text cannot collide.
@@ -1462,6 +1470,64 @@ fn artwork_source_key(track: &Track) -> String {
         track.album,
         track.album_artist
     )
+}
+
+/// Tracks to inspect when the representative track has no artwork. Same-album
+/// tracks come first, then other tracks by the same artist so artist cards can
+/// still find artwork when the representative's album has none.
+fn artwork_fallback_candidates(db: &Database, track: &Track) -> Result<Vec<Track>, AppError> {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::from([track.id.clone()]);
+    if has_shared_album_artwork_key(track) {
+        let album_tracks = db
+            .get_tracks_by_album_and_artist(&track.album, &track.album_artist)
+            .map_err(AppError::from)?;
+        for candidate in album_tracks {
+            if seen.insert(candidate.id.clone()) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    if has_shared_artist_artwork_key(track) {
+        let artist_tracks = db
+            .get_tracks_by_artist(&track.artist)
+            .map_err(AppError::from)?;
+        for candidate in artist_tracks {
+            if seen.insert(candidate.id.clone()) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+fn resolve_artwork_source(
+    track: &Track,
+    candidates: &[Track],
+    read_source: impl Fn(&str) -> Result<Option<Vec<u8>>, AppError>,
+) -> Result<Option<Vec<u8>>, AppError> {
+    if let Some(bytes) = read_source(&track.file_path)? {
+        return Ok(Some(bytes));
+    }
+    let mut first_error = None;
+    for candidate in candidates {
+        if candidate.id == track.id || candidate.file_path == track.file_path {
+            continue;
+        }
+        match read_source(&candidate.file_path) {
+            Ok(Some(bytes)) => return Ok(Some(bytes)),
+            Ok(None) => {}
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
 fn read_artwork_source(file_path: &str) -> Result<Option<Vec<u8>>, AppError> {
@@ -1624,8 +1690,9 @@ fn fetch_artwork(
     let (bytes, cache_raw) = match cached_raw {
         Some((bytes, _)) => (bytes, false),
         None => {
-            let Some(bytes) = read_artwork_source(&track.file_path)? else {
-                // A sibling track can still have embedded artwork.
+            let candidates = artwork_fallback_candidates(db, &track)?;
+            let Some(bytes) = resolve_artwork_source(&track, &candidates, read_artwork_source)?
+            else {
                 return Ok(None);
             };
             (bytes, true)

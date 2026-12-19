@@ -132,3 +132,189 @@ fn artwork_reader_rejects_oversized_files() {
     assert!(read_bounded_artwork(&path).is_err());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn artwork_fallback_resolver_prefers_own_artwork_then_deterministic_siblings() {
+    let track = track_for_path("representative", Path::new("/music/album/rep.wav"));
+    let no_artwork = track_for_path("no-artwork", Path::new("/music/album/empty.wav"));
+    let with_artwork = track_for_path("with-artwork", Path::new("/music/album/cover.wav"));
+    let later_artwork = track_for_path("later-artwork", Path::new("/music/album/later.wav"));
+    let candidates = vec![no_artwork, with_artwork, later_artwork];
+
+    let sibling = resolve_artwork_source(&track, &candidates, |path| {
+        Ok((path == "/music/album/cover.wav").then(|| vec![1, 2, 3]))
+    })
+    .unwrap();
+    assert_eq!(sibling, Some(vec![1, 2, 3]));
+
+    let own = resolve_artwork_source(&track, &candidates, |path| {
+        Ok((path == "/music/album/rep.wav").then(|| vec![9]))
+    })
+    .unwrap();
+    assert_eq!(own, Some(vec![9]));
+
+    let missing = resolve_artwork_source(&track, &candidates, |_| Ok(None)).unwrap();
+    assert_eq!(missing, None);
+
+    let recovered = resolve_artwork_source(&track, &candidates, |path| match path {
+        "/music/album/rep.wav" | "/music/album/empty.wav" => Ok(None),
+        "/music/album/cover.wav" => Err(AppError::Other("broken sibling".into())),
+        "/music/album/later.wav" => Ok(Some(vec![7])),
+        _ => Ok(None),
+    })
+    .unwrap();
+    assert_eq!(recovered, Some(vec![7]));
+
+    let error = resolve_artwork_source(&track, &candidates, |path| match path {
+        "/music/album/rep.wav" | "/music/album/empty.wav" => Ok(None),
+        _ => Err(AppError::Other(format!("broken {path}"))),
+    })
+    .unwrap_err();
+    assert!(matches!(error, AppError::Other(message) if message.contains("cover.wav")));
+}
+
+#[test]
+fn artwork_fallback_candidates_put_same_album_before_same_artist_without_duplicates() {
+    let db = Database::open(":memory:").unwrap();
+    let mut representative = track_for_path("representative", Path::new("/music/rep.wav"));
+    representative.artist = "Artist One".into();
+    representative.album = "Album One".into();
+    representative.album_artist = "Artist One".into();
+    representative.track_number = Some(2);
+    let mut same_album = track_for_path("same-album", Path::new("/music/same.wav"));
+    same_album.artist = "Artist One".into();
+    same_album.album = "Album One".into();
+    same_album.album_artist = "Artist One".into();
+    same_album.track_number = Some(1);
+    let mut other_album = track_for_path("other-album", Path::new("/music/other.wav"));
+    other_album.artist = "Artist One".into();
+    other_album.album = "Album Two".into();
+    other_album.album_artist = "Artist One".into();
+    let mut unrelated = track_for_path("unrelated", Path::new("/music/unrelated.wav"));
+    unrelated.artist = "Artist Two".into();
+    unrelated.album = "Album One".into();
+    unrelated.album_artist = "Artist Two".into();
+    for track in [&representative, &same_album, &other_album, &unrelated] {
+        db.upsert_track(track).unwrap();
+    }
+
+    let candidates = artwork_fallback_candidates(&db, &representative).unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["same-album", "other-album"]
+    );
+}
+
+#[test]
+fn representative_artwork_falls_back_to_sibling_cover_file() {
+    let base = std::env::temp_dir().join(format!("viby-artwork-fallback-{}", uuid::Uuid::new_v4()));
+    let empty_dir = base.join("empty");
+    let covered_dir = base.join("covered");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::create_dir_all(&covered_dir).unwrap();
+    let empty_path = empty_dir.join("rep.wav");
+    let covered_path = covered_dir.join("sibling.wav");
+    write_valid_wav(&empty_path);
+    write_valid_wav(&covered_path);
+    let cover = artwork_png(32, 16);
+    std::fs::write(covered_dir.join("cover.png"), &cover).unwrap();
+
+    let db = Database::open(":memory:").unwrap();
+    let mut representative = track_for_path("a-representative", &empty_path);
+    representative.album = "Shared Album".into();
+    representative.album_artist = "Shared Artist".into();
+    representative.artist = "Shared Artist".into();
+    let mut sibling = track_for_path("z-sibling", &covered_path);
+    sibling.album = "Shared Album".into();
+    sibling.album_artist = "Shared Artist".into();
+    sibling.artist = "Shared Artist".into();
+    db.upsert_track(&representative).unwrap();
+    db.upsert_track(&sibling).unwrap();
+    db.record_play(&representative.id).unwrap();
+
+    let albums = db.get_albums().unwrap();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(
+        albums[0].artwork_track_id.as_deref(),
+        Some(representative.id.as_str())
+    );
+    let top_artists = db.get_top_artists_played(8).unwrap();
+    assert_eq!(top_artists.len(), 1);
+    assert_eq!(
+        top_artists[0].artwork_track_id.as_deref(),
+        Some(representative.id.as_str())
+    );
+
+    let cache = Mutex::new(ArtworkCache::new(8, 4 * 1024 * 1024));
+    let expected = Some((cover.clone(), "image/png".to_string()));
+    assert_eq!(
+        fetch_raw_artwork(&representative.id, &db, &cache).unwrap(),
+        expected
+    );
+    assert_eq!(
+        fetch_sized_artwork(&representative.id, THUMBNAIL_ARTWORK_SIZE, &db, &cache).unwrap(),
+        expected
+    );
+    assert_eq!(cache.lock().unwrap().entries.len(), 2);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn artwork_fallback_uses_same_artist_other_album_and_missing_artwork_stays_none() {
+    let base = std::env::temp_dir().join(format!(
+        "viby-artwork-artist-fallback-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let representative_dir = base.join("representative");
+    let sibling_dir = base.join("sibling");
+    let missing_dir = base.join("missing");
+    std::fs::create_dir_all(&representative_dir).unwrap();
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+    std::fs::create_dir_all(&missing_dir).unwrap();
+    let representative_path = representative_dir.join("rep.wav");
+    let sibling_path = sibling_dir.join("sibling.wav");
+    let missing_path = missing_dir.join("missing.wav");
+    write_valid_wav(&representative_path);
+    write_valid_wav(&sibling_path);
+    write_valid_wav(&missing_path);
+    let cover = artwork_png(16, 16);
+    std::fs::write(sibling_dir.join("cover.png"), &cover).unwrap();
+
+    let db = Database::open(":memory:").unwrap();
+    let mut representative = track_for_path("a-representative", &representative_path);
+    representative.artist = "Shared Artist".into();
+    representative.album = "First Album".into();
+    representative.album_artist = "Shared Artist".into();
+    let mut sibling = track_for_path("z-sibling", &sibling_path);
+    sibling.artist = "Shared Artist".into();
+    sibling.album = "Second Album".into();
+    sibling.album_artist = "Shared Artist".into();
+    let mut missing = track_for_path("missing-artwork", &missing_path);
+    missing.artist = "Other Artist".into();
+    missing.album = "Quiet Album".into();
+    missing.album_artist = "Other Artist".into();
+    for track in [&representative, &sibling, &missing] {
+        db.upsert_track(track).unwrap();
+    }
+
+    let cache = Mutex::new(ArtworkCache::new(8, 4 * 1024 * 1024));
+    assert_eq!(
+        fetch_raw_artwork(&representative.id, &db, &cache).unwrap(),
+        Some((cover, "image/png".to_string()))
+    );
+    assert!(
+        fetch_raw_artwork(&missing.id, &db, &cache)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fetch_sized_artwork(&missing.id, THUMBNAIL_ARTWORK_SIZE, &db, &cache)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(cache.lock().unwrap().entries.len(), 1);
+    std::fs::remove_dir_all(base).unwrap();
+}

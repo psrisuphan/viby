@@ -493,7 +493,7 @@ impl Database {
         let sql = format!(
             "SELECT {TRACK_COLUMNS}
              FROM tracks WHERE album=?1 AND album_artist=?2
-             ORDER BY disc_number, track_number"
+             ORDER BY disc_number, track_number, id"
         );
         let conn = self.reader();
         let mut stmt = conn.prepare(&sql)?;
@@ -506,7 +506,7 @@ impl Database {
         let sql = format!(
             "SELECT {TRACK_COLUMNS}
              FROM tracks WHERE artist=?1
-             ORDER BY album COLLATE NOCASE, disc_number, track_number"
+             ORDER BY album COLLATE NOCASE, disc_number, track_number, id"
         );
         let conn = self.reader();
         let mut stmt = conn.prepare(&sql)?;
