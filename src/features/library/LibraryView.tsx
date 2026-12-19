@@ -26,7 +26,7 @@ import { useUiStore } from "../../app/state/uiStore";
 import { playTracks } from "../../infrastructure/ipc/tauri";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { isModalDialogOpen } from "../../shared/components/dialogManager";
-import { useToastStore } from "../../shared/state/toastStore";
+import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { randomIndex } from "../../shared/utils/randomize";
 import { filterTracks } from "./filterTracks";
 import { useLibraryStore } from "./libraryStore";
@@ -294,37 +294,31 @@ export default function LibraryView() {
     [scrollElement],
   );
 
-  const handlePlayAllSongs = async () => {
+  const handlePlayAllSongs = () => {
     if (filteredTracks.length === 0) return;
-    try {
-      await playTracks(
-        filteredTracks.map(({ id }) => id),
-        0,
-        false,
-      );
-    } catch (err: any) {
-      console.error("Play all songs failed:", err);
-      useToastStore
-        .getState()
-        .addToast(`Play all failed: ${err.toString()}`, "error");
-    }
+    return runActionWithFeedback(
+      () =>
+        playTracks(
+          filteredTracks.map(({ id }) => id),
+          0,
+          false,
+        ),
+      { failureMessage: "Couldn't play all songs." },
+    );
   };
 
-  const handleShuffleAllSongs = async () => {
+  const handleShuffleAllSongs = () => {
     if (filteredTracks.length === 0) return;
-    try {
-      const startIndex = randomIndex(filteredTracks.length);
-      await playTracks(
-        filteredTracks.map(({ id }) => id),
-        startIndex,
-        true,
-      );
-    } catch (err: any) {
-      console.error("Shuffle all songs failed:", err);
-      useToastStore
-        .getState()
-        .addToast(`Shuffle all failed: ${err.toString()}`, "error");
-    }
+    const startIndex = randomIndex(filteredTracks.length);
+    return runActionWithFeedback(
+      () =>
+        playTracks(
+          filteredTracks.map(({ id }) => id),
+          startIndex,
+          true,
+        ),
+      { failureMessage: "Couldn't shuffle all songs." },
+    );
   };
 
   if (activeSection === "home") {
