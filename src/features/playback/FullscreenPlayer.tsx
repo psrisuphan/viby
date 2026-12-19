@@ -38,16 +38,11 @@ import { useWindowActive } from "../../app/lifecycle/useWindowActive";
 import {
   clearHistory,
   clearUpNext,
-  cycleRepeatPlayback,
   leaveTheaterMode,
-  nextTrack,
   playQueueIndex,
-  previousTrack,
   removeFromQueue,
   reorderQueue,
   seekTo,
-  toggleMutePlayback,
-  toggleShufflePlayback,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
@@ -60,11 +55,11 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
-import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
 import { useVolumeInteraction } from "./useVolumeInteraction";
+import { useTransportControls } from "./useTransportControls";
 import VisualizerSeekBar from "./VisualizerSeekBar";
 import "./FullscreenPlayer.css";
 
@@ -287,7 +282,6 @@ export default function FullscreenPlayer({
   const audioPath = usePlayerStore((s) => s.audioPath);
   const tracks = useQueueStore((s) => s.tracks);
   const currentIndex = useQueueStore((s) => s.currentIndex);
-  const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
   const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
   const prefersReducedMotion = usePrefersReducedMotion();
   const windowActive = useWindowActive();
@@ -304,25 +298,14 @@ export default function FullscreenPlayer({
   );
 
   // ── Controls ──
-  const handlePlayPause = () => {
-    if (!currentTrack) return;
-    void togglePlayback(isPlaying);
-  };
-
-  const handleMute = () =>
-    runActionWithFeedback(() => toggleMutePlayback(), {
-      failureMessage: "Could not change volume.",
-    });
-
-  const handleShuffle = () =>
-    runActionWithFeedback(() => toggleShufflePlayback(), {
-      failureMessage: "Could not change shuffle mode.",
-    });
-
-  const handleRepeat = () =>
-    runActionWithFeedback(() => cycleRepeatPlayback(), {
-      failureMessage: "Could not change repeat mode.",
-    });
+  const {
+    handlePlayPause,
+    handleShuffle,
+    handleRepeat,
+    handlePrevious,
+    handleNext,
+    handleMuteToggle: handleMute,
+  } = useTransportControls();
 
   // ── Close on Escape ──
   useEffect(() => {
@@ -510,15 +493,7 @@ export default function FullscreenPlayer({
               className="fs-ctrl-btn"
               title={`Restart / previous track (${modifierKey}+←)`}
               aria-label="Previous track"
-              onClick={() => {
-                void runActionWithFeedback(
-                  async () => {
-                    if (positionSecs > 3) await seekTo(0);
-                    else await previousTrack(true);
-                  },
-                  { failureMessage: "Could not go to the previous track." },
-                );
-              }}
+              onClick={handlePrevious}
             >
               <SkipBack size={24} />
             </button>
@@ -541,11 +516,7 @@ export default function FullscreenPlayer({
               className="fs-ctrl-btn"
               title={`Next track (${modifierKey}+→)`}
               aria-label="Next track"
-              onClick={() => {
-                void runActionWithFeedback(() => nextTrack(true), {
-                  failureMessage: "Could not go to the next track.",
-                });
-              }}
+              onClick={handleNext}
             >
               <SkipForward size={24} />
             </button>

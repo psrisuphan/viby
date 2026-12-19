@@ -23,15 +23,7 @@ import {
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useWindowActive } from "../../app/lifecycle/useWindowActive";
 import { useUiStore } from "../../app/state/uiStore";
-import {
-  cycleRepeatPlayback,
-  hideToBackground,
-  nextTrack,
-  previousTrack,
-  seekTo,
-  toggleMutePlayback,
-  toggleShufflePlayback,
-} from "../../infrastructure/ipc/tauri";
+import { hideToBackground, seekTo } from "../../infrastructure/ipc/tauri";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
@@ -40,11 +32,11 @@ import { formatTime } from "../../shared/utils/formatTime";
 import { getPlatform } from "../../shared/utils/platform";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
-import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import QueuePanel from "./QueuePanel";
 import { useVolumeInteraction } from "./useVolumeInteraction";
+import { useTransportControls } from "./useTransportControls";
 import VisualizerSeekBar from "./VisualizerSeekBar";
 import "./PlayerBar.css";
 import "./MiniPlayer.css";
@@ -122,6 +114,7 @@ function MiniVolumeControl({
     },
     [],
   );
+  const { handleMuteToggle } = useTransportControls();
   const baseVolume = isMuted ? 0 : volume;
   const { displayVolume, persistVolume, sliderHandlers, onInteractionChange } =
     useVolumeInteraction(baseVolume);
@@ -145,11 +138,7 @@ function MiniVolumeControl({
       <button
         type="button"
         className="mini-icon-btn"
-        onClick={() => {
-          void runActionWithFeedback(() => toggleMutePlayback(), {
-            failureMessage: "Could not change volume.",
-          });
-        }}
+        onClick={handleMuteToggle}
         onWheel={(e) => {
           e.preventDefault();
           const latestVolume = usePlayerStore.getState().volume;
@@ -235,6 +224,13 @@ export default function MiniPlayer({ onExpand }: Props) {
     (s) => s.setMiniPlayerAlwaysOnTop,
   );
   const { artworkUrl } = useArtwork(currentTrack?.id ?? null, { size: 768 });
+  const {
+    handlePlayPause,
+    handleShuffle,
+    handleRepeat,
+    handlePrevious,
+    handleNext,
+  } = useTransportControls();
 
   const [artistScrollPx, setArtistScrollPx] = useState(0);
   const artistLineRef = useRef<HTMLDivElement>(null);
@@ -269,16 +265,6 @@ export default function MiniPlayer({ onExpand }: Props) {
       },
       { failureMessage: "Could not close the mini player." },
     );
-
-  const handleShuffle = () =>
-    runActionWithFeedback(() => toggleShufflePlayback(), {
-      failureMessage: "Could not change shuffle mode.",
-    });
-
-  const handleRepeat = () =>
-    runActionWithFeedback(() => cycleRepeatPlayback(), {
-      failureMessage: "Could not change repeat mode.",
-    });
 
   return (
     <div
@@ -428,16 +414,7 @@ export default function MiniPlayer({ onExpand }: Props) {
           <button
             type="button"
             className="mini-icon-btn"
-            onClick={() => {
-              void runActionWithFeedback(
-                async () => {
-                  if (usePlaybackProgressStore.getState().positionSecs > 3)
-                    await seekTo(0);
-                  else await previousTrack(true);
-                },
-                { failureMessage: "Could not go to the previous track." },
-              );
-            }}
+            onClick={handlePrevious}
             title={`Restart / previous track (${modifierKey}+←)`}
             aria-label="Previous track"
           >
@@ -446,10 +423,7 @@ export default function MiniPlayer({ onExpand }: Props) {
           <button
             type="button"
             className={`play-pause-btn ${isPlaying ? "is-playing" : ""}`}
-            onClick={() => {
-              if (!currentTrack) return;
-              void togglePlayback(isPlaying);
-            }}
+            onClick={handlePlayPause}
             disabled={!currentTrack}
             aria-label={isPlaying ? "Pause" : "Play"}
             title="Play / Pause (Space)"
@@ -463,11 +437,7 @@ export default function MiniPlayer({ onExpand }: Props) {
           <button
             type="button"
             className="mini-icon-btn"
-            onClick={() => {
-              void runActionWithFeedback(() => nextTrack(true), {
-                failureMessage: "Could not go to the next track.",
-              });
-            }}
+            onClick={handleNext}
             title={`Next track (${modifierKey}+→)`}
             aria-label="Next track"
           >
