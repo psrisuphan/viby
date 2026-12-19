@@ -322,10 +322,22 @@ export function useEqualizerEngine() {
 
       if (!isCurrent()) return;
 
+      // A6: re-read the latest enabled/mode instead of the render closure
+      // captured when the run started. The user may have disabled EQ or
+      // switched to Graphic while the optimizer was running; applying the
+      // generated bands to the store is fine, but the backend push must
+      // use the latest state (and must not push PEQ at all in Graphic mode,
+      // whose own push already went out on the mode switch).
+      const latest = useSettingsStore.getState();
       const bands = setPeqBands(result.bands);
       setEqPreamp(result.preamp);
+      if (latest.eqMode !== "parametric") return;
       try {
-        await pushPeq({ bands, preamp: result.preamp });
+        await pushPeq({
+          bands,
+          preamp: result.preamp,
+          enabled: latest.eqEnabled,
+        });
       } catch {
         // pushPeq already reported the apply failure; don't claim success.
         return;
