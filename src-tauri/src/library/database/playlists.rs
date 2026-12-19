@@ -2,8 +2,6 @@ use rusqlite::{Result as SqlResult, params};
 use std::collections::HashSet;
 
 use super::{Database, library::prefixed_track_columns};
-#[cfg(test)]
-use crate::models::Track;
 use crate::models::{Playlist, PlaylistEntry};
 
 impl Database {
@@ -55,15 +53,6 @@ impl Database {
             params![new_name, now, id],
         )?;
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn get_playlist_tracks(&self, playlist_id: &str) -> SqlResult<Vec<Track>> {
-        Ok(self
-            .get_playlist_entries(playlist_id)?
-            .into_iter()
-            .map(|entry| entry.track)
-            .collect())
     }
 
     pub fn get_playlist_entries(&self, playlist_id: &str) -> SqlResult<Vec<PlaylistEntry>> {

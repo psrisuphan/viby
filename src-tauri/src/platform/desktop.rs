@@ -60,15 +60,7 @@ fn gtk_color(value: &str) -> Result<String, String> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::gtk_color;
-
-    #[test]
-    fn validates_native_theme_colors() {
-        assert!(gtk_color("rgba(10, 20, 30, 0.5)").is_ok());
-        assert!(gtk_color("red; } window { color: red").is_err());
-    }
-}
+mod tests;
 
 pub(crate) fn set_native_window_theme(
     app: tauri::AppHandle,

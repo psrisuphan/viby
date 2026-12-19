@@ -6,27 +6,6 @@ use crate::audio::eq::TrackEqProfile;
 use crate::library::path_identity;
 use crate::models::{Album, Artist, Track, TrackEqOverride};
 
-#[cfg(test)]
-thread_local! {
-    static AFTER_TRACK_EQ_WRITE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn set_after_track_eq_write_hook_for_test(hook: Box<dyn FnOnce()>) {
-    AFTER_TRACK_EQ_WRITE_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
-}
-
-#[cfg(test)]
-fn run_after_track_eq_write_hook() {
-    if let Some(hook) = AFTER_TRACK_EQ_WRITE_HOOK.with(|slot| slot.borrow_mut().take()) {
-        hook();
-    }
-}
-
-#[cfg(not(test))]
-fn run_after_track_eq_write_hook() {}
-
 pub(super) const TRACK_ID_QUERY_CHUNK_SIZE: usize = 500;
 
 const TRACK_COLUMNS: &str = "id,title,artist,album,album_artist,genre,year,track_number,
@@ -396,7 +375,8 @@ impl Database {
                 override_.updated_at,
             ],
         )?;
-        run_after_track_eq_write_hook();
+        #[cfg(test)]
+        super::test_support::run_after_track_eq_write_hook();
         self.track_eq_profiles
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -417,7 +397,8 @@ impl Database {
             "DELETE FROM track_eq_overrides WHERE track_id=?1",
             params![track_id],
         )?;
-        run_after_track_eq_write_hook();
+        #[cfg(test)]
+        super::test_support::run_after_track_eq_write_hook();
         self.track_eq_profiles
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -971,11 +952,6 @@ impl Database {
     // =========================================================================
     // Library folder operations
     // =========================================================================
-
-    #[cfg(test)]
-    pub fn add_library_folder(&self, path: &str) -> SqlResult<()> {
-        self.add_library_folders(&[path.to_owned()])
-    }
 
     pub fn add_library_folders(&self, paths: &[String]) -> SqlResult<()> {
         let conn = self.writer();
