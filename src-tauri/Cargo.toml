@@ -30,7 +30,8 @@ tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 # Audio playback engine — rodio wraps cpal (hardware I/O) and symphonia (decoding)
 # We disable default features to avoid claxon/minimp3 which don't support seeking,
 # and strictly use symphonia for everything.
-rodio = { version = "0.20", default-features = false, features = [
+rodio = { version = "0.22.2", default-features = false, features = [
+  "playback",
   "symphonia-aac",
   "symphonia-alac",
   "symphonia-aiff",
@@ -53,7 +54,7 @@ symphonia = { version = "0.5.4", default-features = false, features = [
   "vorbis",
   "wav",
 ] }
-cpal = "0.15.3"
+cpal = "0.17.1"
 
 # Audio metadata/tag reading — unified API for ID3, Vorbis, MP4, etc.
 lofty = "0.22"

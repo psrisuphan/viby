@@ -797,20 +797,20 @@ impl Iterator for SymphoniaDecoder {
 
 impl Source for SymphoniaDecoder {
     #[inline]
-    fn current_frame_len(&self) -> Option<usize> {
-        Some(self.current_chunk.as_ref().map_or(0, |chunk| {
-            chunk.samples.len().saturating_sub(self.chunk_offset)
-        }))
+    fn current_span_len(&self) -> Option<usize> {
+        self.current_chunk.as_ref().map(|chunk| chunk.samples.len())
     }
 
     #[inline]
-    fn channels(&self) -> u16 {
-        self.spec.channels.count() as u16
+    fn channels(&self) -> rodio::ChannelCount {
+        std::num::NonZero::new(self.spec.channels.count() as u16)
+            .unwrap_or_else(|| std::num::NonZero::new(1).expect("one is non-zero"))
     }
 
     #[inline]
-    fn sample_rate(&self) -> u32 {
-        self.spec.rate
+    fn sample_rate(&self) -> rodio::SampleRate {
+        std::num::NonZero::new(self.spec.rate)
+            .unwrap_or_else(|| std::num::NonZero::new(1).expect("one is non-zero"))
     }
 
     #[inline]
@@ -847,14 +847,14 @@ impl Source for SymphoniaDecoder {
                         self.spec = spec;
                         Ok(())
                     }
-                    Err(message) => Err(rodio::source::SeekError::Other(Box::new(
+                    Err(message) => Err(rodio::source::SeekError::Other(std::sync::Arc::new(
                         std::io::Error::other(message),
                     ))),
                 };
             }
             if state.worker_finished {
                 drop(state);
-                return Err(rodio::source::SeekError::Other(Box::new(
+                return Err(rodio::source::SeekError::Other(std::sync::Arc::new(
                     std::io::Error::other("audio decoder worker stopped"),
                 )));
             }

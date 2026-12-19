@@ -536,8 +536,8 @@ where
     S: Source<Item = f32>,
 {
     pub fn new(inner: S, params: Arc<EqParams>) -> Self {
-        let channels = inner.channels().max(1) as usize;
-        let sample_rate = inner.sample_rate() as f64;
+        let channels = inner.channels().get().max(1) as usize;
+        let sample_rate = inner.sample_rate().get() as f64;
 
         let oversampling = params.get_oversampling();
         let topology = Topology::from_u8(params.get_topology());
@@ -698,17 +698,17 @@ where
     S: Source<Item = f32>,
 {
     #[inline]
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
     #[inline]
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.inner.channels()
     }
 
     #[inline]
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.inner.sample_rate()
     }
 

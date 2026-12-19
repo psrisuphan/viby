@@ -84,8 +84,8 @@ fn worker_buffered_decode_preserves_spec_order_and_eof() {
     temp.write_pcm16(8_000, 1, &raw);
     let mut source = temp.open_wav().expect("decode wav");
 
-    assert_eq!(source.sample_rate(), 8_000);
-    assert_eq!(source.channels(), 1);
+    assert_eq!(source.sample_rate().get(), 8_000);
+    assert_eq!(source.channels().get(), 1);
     assert_eq!(source.bits_per_sample(), Some(16));
     assert!(
         source.total_duration().is_some(),
@@ -215,4 +215,25 @@ fn truncated_stream_terminates_instead_of_hanging() {
             // Failing during open is also a clean, bounded outcome.
         }
     }
+}
+
+#[test]
+fn source_span_is_unknown_until_a_chunk_is_loaded() {
+    use rodio::Source;
+
+    let temp = TempWav::new("span");
+    let raw = ramp_samples(4_000);
+    temp.write_pcm16(8_000, 1, &raw);
+    let mut source = temp.open_wav().expect("decode wav");
+
+    assert_eq!(
+        source.current_span_len(),
+        None,
+        "a lazy decoder must not report an empty span before its first chunk loads"
+    );
+    assert!(source.next().is_some());
+    let span = source
+        .current_span_len()
+        .expect("loaded chunk should report a span");
+    assert!(span > 0 && span <= raw.len());
 }

@@ -111,17 +111,17 @@ where
     S: Source<Item = f32>,
 {
     #[inline]
-    fn current_frame_len(&self) -> Option<usize> {
-        self.input.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.input.current_span_len()
     }
 
     #[inline]
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> rodio::ChannelCount {
         self.input.channels()
     }
 
     #[inline]
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> rodio::SampleRate {
         self.input.sample_rate()
     }
 
@@ -149,16 +149,16 @@ pub fn analyze_file(path: &str) -> Result<Option<NormalizationAnalysis>, String>
         .and_then(|ext| ext.to_str());
     let mut source = SymphoniaDecoder::new(file, extension)
         .map_err(|e| format!("Failed to decode '{path}' for normalization: {e}"))?;
-    let channels = source.channels();
+    let channels = source.channels().get();
     let channel_layout = channel_layout(channels);
     let mut analyzer = AnalyzerBuilder::new()
-        .sample_rate(source.sample_rate())
+        .sample_rate(source.sample_rate().get())
         .channels(&channel_layout)
         .modes(Mode::Integrated | Mode::TruePeak)
         .build()
         .map_err(|e| format!("Failed to create loudness analyzer for '{path}': {e}"))?;
 
-    let chunk_samples = (source.sample_rate() as usize)
+    let chunk_samples = (source.sample_rate().get() as usize)
         .saturating_mul(channels as usize)
         .max(4096);
     let mut buffer = Vec::with_capacity(chunk_samples);
