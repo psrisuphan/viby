@@ -19,6 +19,7 @@ import {
   type EqPreset,
   type PeqBand,
   useSettingsStore,
+  validatePeqSettings,
 } from "../settings/settingsStore";
 import { parseAutoEqFilters } from "./autoeq";
 import { normalizeEqCurveAt1k } from "./curveMath";
@@ -366,7 +367,17 @@ export function useEqualizerEngine() {
           enabled: latest.eqEnabled,
         });
       } catch {
-        // pushPeq already reported the apply failure; don't claim success.
+        // A8: roll back to the pre-run bands/preamp (the last confirmed
+        // settings; isCurrent already verified nothing else changed them)
+        // if the store still holds this run's values. pushPeq already
+        // reported the apply failure; don't claim success.
+        const current = useSettingsStore.getState();
+        if (current.peqBands === bands && current.eqPreamp === result.preamp) {
+          useSettingsStore.setState({
+            peqBands: requestBands,
+            eqPreamp: requestPreamp,
+          });
+        }
         return;
       }
 
@@ -399,12 +410,35 @@ export function useEqualizerEngine() {
         throw new Error("No valid filters found in the file.");
       }
 
+      // A8: validate the full imported set before mutating the store, so
+      // a rejected import cannot persist invalid bands across a restart.
+      const validationError = validatePeqSettings(parsed.preamp, parsed.bands);
+      if (validationError) {
+        throw new Error(validationError);
+      }
+
+      const confirmed = useSettingsStore.getState();
+      const confirmedBands = confirmed.peqBands;
+      const confirmedPreamp = confirmed.eqPreamp;
       const bands = setPeqBands(parsed.bands);
       setEqPreamp(parsed.preamp);
       try {
-        await pushPeq({ bands, preamp: parsed.preamp });
+        await pushPeq({
+          bands,
+          preamp: parsed.preamp,
+          enabled: useSettingsStore.getState().eqEnabled,
+        });
       } catch {
-        // pushPeq already reported the apply failure; don't claim success.
+        // Roll back to the confirmed settings if the store still holds
+        // this import's values. pushPeq already reported the failure;
+        // don't claim success.
+        const current = useSettingsStore.getState();
+        if (current.peqBands === bands && current.eqPreamp === parsed.preamp) {
+          useSettingsStore.setState({
+            peqBands: confirmedBands,
+            eqPreamp: confirmedPreamp,
+          });
+        }
         return;
       }
 

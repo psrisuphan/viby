@@ -344,3 +344,16 @@ it("turning EQ off still pushes legacy over-limit bands to the backend", async (
   expect(lastSetPeqCall()?.[0]).toBe(false);
   expect(lastSetPeqCall()?.[2]).toHaveLength(11);
 });
+
+it("pass2 rejected imports preserve confirmed settings", async () => {
+  mocks.pickEqFilterFile.mockResolvedValue({
+    name: "filter.txt",
+    content: "Preamp: -5 dB\nFilter 1: ON PK Fc 1000 Hz Gain 17 dB Q 1.4",
+  });
+  mocks.setPeq.mockRejectedValueOnce(new Error("invalid parametric EQ band"));
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  await act(async () => result.current.handleImportEq());
+  expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
+  expect(useSettingsStore.getState().eqPreamp).toBe(0);
+});
