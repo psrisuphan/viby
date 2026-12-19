@@ -177,30 +177,74 @@ pub(crate) fn prune_artwork_files(dir: &std::path::Path, max_files: usize, max_b
     }
 }
 
-pub(crate) fn path_to_file_uri(path: &std::path::Path) -> String {
-    fn encode_segment(input: &str) -> String {
-        let mut out = String::new();
-        for byte in input.bytes() {
-            let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-            if keep {
-                out.push(byte as char);
-            } else {
-                out.push_str(&format!("%{byte:02X}"));
-            }
-        }
-        out
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileUriPrefix {
+    Drive(u8),
+    Unc { server: String, share: String },
+}
 
-    let encoded = path
-        .components()
-        .filter_map(|component| match component {
-            std::path::Component::RootDir => None,
-            std::path::Component::Normal(part) => Some(encode_segment(&part.to_string_lossy())),
-            _ => None,
-        })
+fn encode_uri_segment(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &byte in input.as_bytes() {
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn build_file_uri(prefix: Option<FileUriPrefix>, segments: &[String]) -> String {
+    let encoded = segments
+        .iter()
+        .map(|segment| encode_uri_segment(segment))
         .collect::<Vec<_>>()
         .join("/");
-    format!("file:///{encoded}")
+    match prefix {
+        None => format!("file:///{encoded}"),
+        Some(FileUriPrefix::Drive(drive)) => {
+            format!("file:///{drive}:/{encoded}", drive = char::from(drive))
+        }
+        Some(FileUriPrefix::Unc { server, share }) => format!(
+            "file://{}/{}/{encoded}",
+            encode_uri_segment(&server),
+            encode_uri_segment(&share)
+        ),
+    }
+}
+
+pub(crate) fn path_to_file_uri(path: &std::path::Path) -> String {
+    let mut prefix = None;
+    let mut segments = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix_component) => match prefix_component.kind() {
+                std::path::Prefix::Disk(drive) | std::path::Prefix::VerbatimDisk(drive) => {
+                    prefix = Some(FileUriPrefix::Drive(drive));
+                }
+                std::path::Prefix::UNC(server, share)
+                | std::path::Prefix::VerbatimUNC(server, share) => {
+                    prefix = Some(FileUriPrefix::Unc {
+                        server: server.to_string_lossy().into_owned(),
+                        share: share.to_string_lossy().into_owned(),
+                    });
+                }
+                _ => {}
+            },
+            std::path::Component::Normal(part) => {
+                segments.push(part.to_string_lossy().into_owned());
+            }
+            std::path::Component::RootDir
+            | std::path::Component::CurDir
+            | std::path::Component::ParentDir => {}
+        }
+    }
+    build_file_uri(prefix, &segments)
 }
 
 #[cfg(test)]
