@@ -178,17 +178,7 @@ pub fn recover_optional_initialization<T, E>(
 }
 
 #[cfg(test)]
-mod panic_recovery_tests {
-    use super::catch_recoverable_panic;
-
-    #[test]
-    fn catches_optional_operation_panics_and_continues() {
-        let result = catch_recoverable_panic(|| panic!("simulated optional integration panic"));
-
-        assert!(result.is_err());
-        assert!(matches!(catch_recoverable_panic(|| 42), Ok(42)));
-    }
-}
+mod panic_recovery_tests;
 
 /// Install signal handlers that capture fatal native crashes (SIGSEGV, SIGABRT, SIGBUS).
 /// These bypass the Rust panic hook entirely, so without this handler we get no log at all.
