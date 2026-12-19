@@ -145,6 +145,15 @@ impl FilterState {
             FilterState::Svf(s) => s.process(x),
         }
     }
+
+    /// Clear filter delay state so a seek cannot leak pre-seek ringing.
+    #[inline]
+    fn reset(&mut self) {
+        match self {
+            FilterState::Biquad(b) => b.reset(),
+            FilterState::Svf(s) => s.reset(),
+        }
+    }
 }
 
 // ── Band configuration (snapshot of one PEQ/GEQ band) ────────────────────────
@@ -468,6 +477,11 @@ impl DspEngine {
         }
         for resampler in self.downsamplers.iter_mut() {
             resampler.reset();
+        }
+        for channel in &mut self.filters {
+            for filter in channel {
+                filter.reset();
+            }
         }
     }
 

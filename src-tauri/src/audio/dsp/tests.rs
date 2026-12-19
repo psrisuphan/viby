@@ -20,3 +20,34 @@ fn limiter_caps_peaks_without_hard_clipping() {
     assert!(limited <= LIMITER_CEILING);
     assert_eq!(limit_peak(-2.0), -limited);
 }
+
+#[test]
+fn flush_buffers_clears_filter_ringing() {
+    let bands = vec![BandConfig {
+        enabled: true,
+        filter_type: 0,
+        freq: 1000.0,
+        gain_db: 12.0,
+        q: 0.8,
+    }];
+    for topology in [Topology::Tdf2, Topology::Svf] {
+        let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
+        engine.recompute(&bands);
+        let mut tail = 0.0;
+        for sample_index in 0..32 {
+            let input = if sample_index == 0 { 1.0 } else { 0.0 };
+            tail = engine.process_sample(0, input);
+        }
+        assert!(
+            tail.abs() > 1.0e-8,
+            "expected filter ringing before flush for {topology:?}, got {tail}"
+        );
+
+        engine.flush_buffers();
+        let after_flush = engine.process_sample(0, 0.0);
+        assert!(
+            after_flush.abs() < 1.0e-12,
+            "flush must clear filter state for {topology:?}, got {after_flush}"
+        );
+    }
+}
