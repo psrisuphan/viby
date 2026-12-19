@@ -34,10 +34,11 @@ use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, LoadTrackRequest, PlaybackSignature,
     TrackedMutex, advance_progress_generation, advance_progress_sequence, advance_track_revision,
     apply_volume_transition, audio_command_timeout, audio_output_should_release,
-    clear_playback_if_owned, debug_log_event, emit_playback_state, media_progress_due,
-    playback_debug_enabled, playback_progress_due, playback_signature, playback_state_from_inner,
-    publish_command_state, record_play, restore_volume_state, update_output_state,
+    clear_playback_if_owned, emit_playback_state, media_playback_for, media_progress_due,
+    playback_progress_due, playback_signature, playback_state_from_inner, publish_command_state,
+    record_play, restore_volume_state, update_output_state,
 };
+use crate::utils::debug_log_event;
 
 mod load_queue;
 use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
@@ -122,20 +123,6 @@ fn should_retry_deferred_preload(
     deferred && !has_token && matches!(source_state, SourceOwnership::Owned(_))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreloadCommitResult {
-    Committed,
-    Retry,
-}
-
-fn preload_commit_result(committed: bool) -> PreloadCommitResult {
-    if committed {
-        PreloadCommitResult::Committed
-    } else {
-        PreloadCommitResult::Retry
-    }
-}
-
 fn settle_preload_commit(
     committed: bool,
     token: PreloadToken,
@@ -144,12 +131,11 @@ fn settle_preload_commit(
     owns_state: bool,
     preload_deferred: &mut bool,
 ) {
-    match preload_commit_result(committed) {
-        PreloadCommitResult::Committed => *preload_token = Some(token),
-        PreloadCommitResult::Retry => {
-            clear_preload_state(preload_token, state, owns_state);
-            *preload_deferred = true;
-        }
+    if committed {
+        *preload_token = Some(token);
+    } else {
+        clear_preload_state(preload_token, state, owns_state);
+        *preload_deferred = true;
     }
 }
 
@@ -532,11 +518,7 @@ fn publish_progress_update(
         && let Some(controls_state) = app_handle.try_state::<Mutex<souvlaki::MediaControls>>()
         && let Ok(mut controls) = controls_state.lock()
     {
-        let playback = souvlaki::MediaPlayback::Playing {
-            progress: Some(souvlaki::MediaPosition(Duration::from_secs_f64(
-                progress.position_secs.max(0.0),
-            ))),
-        };
+        let playback = media_playback_for(true, true, progress.position_secs);
         if let Err(_error) = controls.set_playback(playback) {
             eprintln!("[AudioPlayer][ERROR] Failed to update media playback state.");
         }
@@ -1039,7 +1021,7 @@ impl AudioRuntime {
         }) else {
             return ControlFlow::Continue(());
         };
-        if skipped_loads > 0 && playback_debug_enabled() {
+        if skipped_loads > 0 {
             debug_log_event(
                 "audio_thread",
                 &format!("Coalesced {skipped_loads} queued track loads."),
@@ -1272,12 +1254,10 @@ impl AudioRuntime {
             return ControlFlow::Continue(());
         }
 
-        if playback_debug_enabled() {
-            debug_log_event(
-                "audio_thread",
-                &format!("Track loaded in {:?}.", load_start.elapsed()),
-            );
-        }
+        debug_log_event(
+            "audio_thread",
+            &format!("Track loaded in {:?}.", load_start.elapsed()),
+        );
 
         self.session = Some(AudioSession { output, sink });
         self.source_ticket = Some(ticket);
@@ -1598,9 +1578,7 @@ impl AudioRuntime {
                 &self.normalization_params,
             ) {
                 Ok((session, spec, output_summary, used_fallback)) => {
-                    if playback_debug_enabled() {
-                        debug_log_event("audio_thread", "Recovered stalled audio output.");
-                    }
+                    debug_log_event("audio_thread", "Recovered stalled audio output.");
                     self.last_sink_pos = if used_fallback { 0.0 } else { position_secs };
                     self.stalled_since = None;
                     let mut session_replaced = false;
@@ -2100,16 +2078,11 @@ impl AudioRuntime {
                         && let Ok(mut controls) = controls_state.lock()
                     {
                         if media_progress_due(media_progress_update, *now, state_changed) {
-                            let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
-                                playback_state.position_secs.max(0.0),
-                            )));
-                            let playback = if playback_state.is_playing {
-                                souvlaki::MediaPlayback::Playing { progress }
-                            } else if playback_state.current_track.is_some() {
-                                souvlaki::MediaPlayback::Paused { progress }
-                            } else {
-                                souvlaki::MediaPlayback::Stopped
-                            };
+                            let playback = media_playback_for(
+                                playback_state.is_playing,
+                                playback_state.current_track.is_some(),
+                                playback_state.position_secs,
+                            );
                             if let Err(_error) = controls.set_playback(playback) {
                                 eprintln!(
                                     "[AudioPlayer][ERROR] Failed to update media playback state."

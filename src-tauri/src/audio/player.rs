@@ -50,6 +50,7 @@ use crate::playback::track_references::{
     refresh_track_from_updates, same_track_metadata, track_updates_by_id,
 };
 use crate::playback::transition::PlaybackTransitionTicket;
+use crate::utils::debug_log_event;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LoadId(u64);
@@ -60,12 +61,6 @@ impl LoadId {
     pub(crate) fn next(self) -> Self {
         Self(self.0.wrapping_add(1))
     }
-}
-
-pub(crate) fn playback_debug_enabled() -> bool {
-    std::env::var("VIBY_PLAYBACK_DEBUG")
-        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
-        .unwrap_or(false)
 }
 
 pub(crate) fn media_progress_due(last: Option<Instant>, now: Instant, state_changed: bool) -> bool {
@@ -95,12 +90,6 @@ pub(crate) fn audio_command_timeout(
 
 pub(crate) fn audio_output_should_release(has_current_track: bool, track_ended: bool) -> bool {
     !has_current_track || track_ended
-}
-
-pub(crate) fn debug_log_event(event_type: &str, message: &str) {
-    if playback_debug_enabled() {
-        crate::utils::log_rust_event(event_type, message);
-    }
 }
 
 pub(crate) fn record_play(app: &AppHandle, track_id: &str) {
@@ -534,21 +523,33 @@ pub(crate) fn playback_signature(state: &AudioPlayerInner) -> PlaybackSignature 
     )
 }
 
+pub(crate) fn media_playback_for(
+    is_playing: bool,
+    has_track: bool,
+    position_secs: f64,
+) -> souvlaki::MediaPlayback {
+    let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
+        position_secs.max(0.0),
+    )));
+    if is_playing {
+        souvlaki::MediaPlayback::Playing { progress }
+    } else if has_track {
+        souvlaki::MediaPlayback::Paused { progress }
+    } else {
+        souvlaki::MediaPlayback::Stopped
+    }
+}
+
 fn update_command_media_controls(
     playback_state: &PlaybackState,
     apply_playback: impl FnOnce(souvlaki::MediaPlayback),
     queue_metadata_change: impl FnOnce(Option<Track>),
 ) {
-    let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(
-        playback_state.position_secs.max(0.0),
-    )));
-    let playback = if playback_state.is_playing {
-        souvlaki::MediaPlayback::Playing { progress }
-    } else if playback_state.current_track.is_some() {
-        souvlaki::MediaPlayback::Paused { progress }
-    } else {
-        souvlaki::MediaPlayback::Stopped
-    };
+    let playback = media_playback_for(
+        playback_state.is_playing,
+        playback_state.current_track.is_some(),
+        playback_state.position_secs,
+    );
     apply_playback(playback);
     if playback_state.current_track.is_none() {
         // Submit the clear through the metadata worker while holding the

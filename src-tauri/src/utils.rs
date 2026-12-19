@@ -128,6 +128,18 @@ pub fn log_rust_event(event_type: &str, message: &str) {
     }
 }
 
+pub(crate) fn playback_debug_enabled() -> bool {
+    std::env::var("VIBY_PLAYBACK_DEBUG")
+        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+pub(crate) fn debug_log_event(event_type: &str, message: &str) {
+    if playback_debug_enabled() {
+        log_rust_event(event_type, message);
+    }
+}
+
 pub fn setup_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::capture();
