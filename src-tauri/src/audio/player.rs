@@ -57,11 +57,6 @@ pub(crate) struct LoadId(u64);
 impl LoadId {
     pub(crate) const INITIAL: Self = Self(0);
 
-    #[cfg(test)]
-    pub(crate) const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
     pub(crate) fn next(self) -> Self {
         Self(self.0.wrapping_add(1))
     }
@@ -654,91 +649,9 @@ impl AudioPlayer {
         }
     }
 
-    /// Build a player whose command queue is drained by the test rather than an audio thread.
-    #[cfg(test)]
-    pub(crate) fn new_without_audio_thread(
-        preferences: &PlaybackPreferencesStore,
-    ) -> (Self, mpsc::Receiver<AudioCommand>) {
-        let (tx, rx) = mpsc::channel::<AudioCommand>();
-        (Self::with_command_sender(tx, &preferences.snapshot()), rx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_test() -> (Self, mpsc::Receiver<AudioCommand>) {
-        let (tx, rx) = mpsc::channel::<AudioCommand>();
-        (
-            Self::with_command_sender(tx, &PlaybackPreferences::default()),
-            rx,
-        )
-    }
-
-    /// Place a track in the current slot as if it had been loaded and paused at `position_secs`.
-    #[cfg(test)]
-    pub(crate) fn seed_current_track_for_tests(&self, track: Track, position_secs: f64) {
-        let mut state = self.inner.lock().expect("state lock");
-        state.current_path = Some(track.file_path.clone());
-        state.current_track = Some(track);
-        state.position_secs = position_secs;
-    }
-
-    /// Place a track in the preloaded next slot.
-    #[cfg(test)]
-    pub(crate) fn seed_queued_track_for_tests(&self, track: Track) {
-        let mut state = self.inner.lock().expect("state lock");
-        state.queued_path = Some(track.file_path.clone());
-        state.queued_track = Some(track);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn seed_playing_state_for_tests(&self, is_playing: bool) {
-        let mut state = self.inner.lock().expect("state lock");
-        state.is_playing = is_playing;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_inner_for_tests<R>(
-        &self,
-        f: impl FnOnce(&TrackedMutex<AudioPlayerInner>) -> R,
-    ) -> R {
-        f(&self.inner)
-    }
-
-    /// Advance progress state as a seek does without changing track slots.
-    #[cfg(test)]
-    pub(crate) fn record_seek_progress_for_tests(&self, position_secs: f64) {
-        let mut state = self.inner.lock().expect("state lock");
-        state.position_secs = position_secs;
-        advance_progress_generation(&mut state);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn track_paths_for_tests(&self) -> (Option<String>, Option<String>) {
-        self.inner
-            .lock()
-            .map(|state| (state.current_path.clone(), state.queued_path.clone()))
-            .unwrap_or((None, None))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn seed_active_track_eq_for_tests(&self, track: Track, eq: Arc<EqParams>) {
-        let mut state = self.inner.lock().expect("state lock");
-        state.current_track = Some(track);
-        state.active_track_eq = Some(eq);
-    }
-
     // =========================================================================
     // Public API — these methods are called from Tauri command handlers
     // =========================================================================
-
-    /// Load and play a track.
-    ///
-    /// # Arguments
-    /// * `path` — absolute path to the audio file
-    /// * `track` — the Track metadata (so we can track what's playing)
-    #[cfg(test)]
-    pub fn load_track(&self, path: &str, track: Track) -> Result<(), String> {
-        self.enqueue_track(path, track, None, None, PlaybackTransitionTicket::INITIAL)
-    }
 
     pub(crate) fn load_track_with_eq_override(
         &self,
@@ -1391,32 +1304,9 @@ impl Drop for AudioPlayer {
 }
 
 #[cfg(test)]
-pub(super) fn test_track(id: &str, duration_secs: f64) -> Track {
-    Track {
-        id: id.into(),
-        title: id.into(),
-        artist: "Artist".into(),
-        album: "Album".into(),
-        album_artist: "Artist".into(),
-        genre: String::new(),
-        year: None,
-        track_number: None,
-        disc_number: None,
-        duration_secs,
-        file_path: format!("/music/{id}.flac"),
-        file_size: 0,
-        replaygain_track_gain: None,
-        replaygain_track_peak: None,
-        normalization_source: None,
-        file_modified_unix: None,
-        date_added: "2024-01-01T00:00:00Z".into(),
-    }
-}
-
-#[cfg(test)]
 mod shutdown_tests;
 #[cfg(test)]
 mod transport_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::audio::player::test_track;
+use crate::audio::player::tests::test_track;
 use crate::playback::queue::PlaybackQueue;
 
 struct TestSource {

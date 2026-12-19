@@ -1,11 +1,82 @@
+use super::{PreloadHandoff, SourceOwnership, apply_preload_handoff, finish_gapless_promotion};
 use super::{
     pending_state_emit_due, progress_publication_due, refresh_state_progress_for_publication,
     update_position_from_sink_fields,
 };
-use crate::audio::player::{AudioPlayer, LoadId, initial_inner_state, test_track};
+use crate::audio::player::{AudioPlayer, LoadId, initial_inner_state, tests::test_track};
 use crate::playback::preferences::PlaybackPreferences;
 use crate::playback::queue::{PlaybackQueue, QueueState};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NaturalEofDisposition {
+    Advance,
+    DeferForPendingPlay,
+    Revoked,
+}
+
+fn natural_eof_disposition(source: SourceOwnership) -> NaturalEofDisposition {
+    match source {
+        SourceOwnership::Owned(_) => NaturalEofDisposition::Advance,
+        SourceOwnership::PendingPlay => NaturalEofDisposition::DeferForPendingPlay,
+        SourceOwnership::Revoked => NaturalEofDisposition::Revoked,
+    }
+}
+
+pub(crate) fn promote_queued_track_for_tests(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    sink_pos: f64,
+) -> Result<bool, crate::error::AppError> {
+    promote_queued_track_for_tests_with_history(player, queue, sink_pos, |_| {})
+}
+
+pub(crate) fn promote_queued_track_for_tests_with_history(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    sink_pos: f64,
+    record_history: impl FnOnce(&str),
+) -> Result<bool, crate::error::AppError> {
+    let transition = crate::playback::transition::lock_playback_transition()?;
+    assert!(crate::playback::transition::playback_transition_is_locked());
+    let promoted =
+        player.with_inner_for_tests(|inner| -> Result<Option<String>, crate::error::AppError> {
+            let Ok(mut q) = queue.0.lock() else {
+                return Ok(None);
+            };
+            let Ok(mut state) = inner.lock() else {
+                return Ok(None);
+            };
+            let Some((token, candidate)) = q.preload_candidate() else {
+                return Ok(None);
+            };
+            let candidate_id = candidate.id.clone();
+            if state
+                .queued_track
+                .as_ref()
+                .is_none_or(|queued| queued.id != candidate_id)
+            {
+                return Ok(None);
+            }
+            let mut preload_token = Some(token.clone());
+            let outcome = apply_preload_handoff(
+                PreloadHandoff::Commit,
+                token,
+                &mut q,
+                &mut preload_token,
+                &mut state,
+                sink_pos,
+                true,
+            );
+            Ok(outcome.promoted.map(|(track_id, _)| track_id))
+        })?;
+    let Some(track_id) = promoted else {
+        drop(transition);
+        return Ok(false);
+    };
+    finish_gapless_promotion(transition, || record_history(&track_id));
+    Ok(true)
+}
 
 #[test]
 fn gapless_handoff_moves_cursor_and_player_only_for_the_decoded_occurrence() {
@@ -340,7 +411,6 @@ fn staged_decode_candidate(
 #[test]
 fn eof_defers_for_pending_play_and_retries_after_failed_or_cancelled_play() {
     fn run(cancel_with_queue_edit: bool) {
-        use super::{NaturalEofDisposition, natural_eof_disposition};
         use crate::playback::transition::PlaybackTransitionTickets;
         use std::sync::{Arc, Barrier, mpsc};
         use std::thread;
@@ -1711,7 +1781,7 @@ fn assert_promotion_waits_for_alias_merge(commit_succeeds: bool) {
             promotion_started_tx
                 .send(())
                 .expect("signal promotion start");
-            let result = super::promote_queued_track_for_tests(player_ref, queue_ref, 2.0);
+            let result = promote_queued_track_for_tests(player_ref, queue_ref, 2.0);
             promotion_done_tx
                 .send(result)
                 .expect("signal promotion done");
@@ -1798,7 +1868,7 @@ fn gapless_promotion_records_history_before_failed_alias_merge_rollback() {
         let queue_ref = &queue;
         let record_writer = Arc::clone(&writer);
         let promotion = scope.spawn(move || {
-            let result = super::promote_queued_track_for_tests_with_history(
+            let result = promote_queued_track_for_tests_with_history(
                 player_ref,
                 queue_ref,
                 2.0,

@@ -6,15 +6,114 @@ use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore
 
 use super::playback_progress_due;
 use super::{
-    AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, PAUSED_AUDIO_RELEASE_DELAY,
-    apply_volume_command, apply_volume_transition, audio_command_timeout,
-    audio_output_should_release, clear_playback_if_owned, default_playback_state,
-    media_progress_due, refresh_track_metadata_in_state, toggle_mute_state,
+    AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, PAUSED_AUDIO_RELEASE_DELAY, TrackedMutex,
+    advance_progress_generation, apply_volume_command, apply_volume_transition,
+    audio_command_timeout, audio_output_should_release, clear_playback_if_owned,
+    default_playback_state, media_progress_due, refresh_track_metadata_in_state, toggle_mute_state,
     update_command_media_controls,
 };
+use crate::playback::transition::PlaybackTransitionTicket;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+impl LoadId {
+    pub(crate) const fn new(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+impl AudioPlayer {
+    /// Build a player whose command queue is drained by the test rather than an audio thread.
+    pub(crate) fn new_without_audio_thread(
+        preferences: &PlaybackPreferencesStore,
+    ) -> (Self, mpsc::Receiver<AudioCommand>) {
+        let (tx, rx) = mpsc::channel::<AudioCommand>();
+        (Self::with_command_sender(tx, &preferences.snapshot()), rx)
+    }
+
+    pub(crate) fn new_for_test() -> (Self, mpsc::Receiver<AudioCommand>) {
+        let (tx, rx) = mpsc::channel::<AudioCommand>();
+        (
+            Self::with_command_sender(tx, &PlaybackPreferences::default()),
+            rx,
+        )
+    }
+
+    /// Place a track in the current slot as if it had been loaded and paused at `position_secs`.
+    pub(crate) fn seed_current_track_for_tests(&self, track: Track, position_secs: f64) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.current_path = Some(track.file_path.clone());
+        state.current_track = Some(track);
+        state.position_secs = position_secs;
+    }
+
+    /// Place a track in the preloaded next slot.
+    pub(crate) fn seed_queued_track_for_tests(&self, track: Track) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.queued_path = Some(track.file_path.clone());
+        state.queued_track = Some(track);
+    }
+
+    pub(crate) fn seed_playing_state_for_tests(&self, is_playing: bool) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.is_playing = is_playing;
+    }
+
+    pub(crate) fn with_inner_for_tests<R>(
+        &self,
+        f: impl FnOnce(&TrackedMutex<AudioPlayerInner>) -> R,
+    ) -> R {
+        f(&self.inner)
+    }
+
+    /// Advance progress state as a seek does without changing track slots.
+    pub(crate) fn record_seek_progress_for_tests(&self, position_secs: f64) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.position_secs = position_secs;
+        advance_progress_generation(&mut state);
+    }
+
+    pub(crate) fn track_paths_for_tests(&self) -> (Option<String>, Option<String>) {
+        self.inner
+            .lock()
+            .map(|state| (state.current_path.clone(), state.queued_path.clone()))
+            .unwrap_or((None, None))
+    }
+
+    pub(crate) fn seed_active_track_eq_for_tests(&self, track: Track, eq: Arc<EqParams>) {
+        let mut state = self.inner.lock().expect("state lock");
+        state.current_track = Some(track);
+        state.active_track_eq = Some(eq);
+    }
+
+    /// Load and play a track using a test command queue.
+    pub(crate) fn load_track(&self, path: &str, track: Track) -> Result<(), String> {
+        self.enqueue_track(path, track, None, None, PlaybackTransitionTicket::INITIAL)
+    }
+}
+
+pub(crate) fn test_track(id: &str, duration_secs: f64) -> Track {
+    Track {
+        id: id.into(),
+        title: id.into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        album_artist: "Artist".into(),
+        genre: String::new(),
+        year: None,
+        track_number: None,
+        disc_number: None,
+        duration_secs,
+        file_path: format!("/music/{id}.flac"),
+        file_size: 0,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        normalization_source: None,
+        file_modified_unix: None,
+        date_added: "2024-01-01T00:00:00Z".into(),
+    }
+}
 
 fn make_track(id: &str, title: &str) -> Track {
     Track {

@@ -44,23 +44,6 @@ use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
 
 const PLAYBACK_STATE_MIN_INTERVAL: Duration = Duration::from_millis(50);
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NaturalEofDisposition {
-    Advance,
-    DeferForPendingPlay,
-    Revoked,
-}
-
-#[cfg(test)]
-fn natural_eof_disposition(source: SourceOwnership) -> NaturalEofDisposition {
-    match source {
-        SourceOwnership::Owned(_) => NaturalEofDisposition::Advance,
-        SourceOwnership::PendingPlay => NaturalEofDisposition::DeferForPendingPlay,
-        SourceOwnership::Revoked => NaturalEofDisposition::Revoked,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreloadHandoff {
     Commit,
@@ -336,63 +319,6 @@ fn apply_preload_handoff(
         }
     }
     outcome
-}
-
-#[cfg(test)]
-pub(crate) fn promote_queued_track_for_tests(
-    player: &AudioPlayer,
-    queue: &QueueState,
-    sink_pos: f64,
-) -> Result<bool, crate::error::AppError> {
-    promote_queued_track_for_tests_with_history(player, queue, sink_pos, |_| {})
-}
-
-#[cfg(test)]
-pub(crate) fn promote_queued_track_for_tests_with_history(
-    player: &AudioPlayer,
-    queue: &QueueState,
-    sink_pos: f64,
-    record_history: impl FnOnce(&str),
-) -> Result<bool, crate::error::AppError> {
-    let transition = crate::playback::transition::lock_playback_transition()?;
-    assert!(crate::playback::transition::playback_transition_is_locked());
-    let promoted =
-        player.with_inner_for_tests(|inner| -> Result<Option<String>, crate::error::AppError> {
-            let Ok(mut q) = queue.0.lock() else {
-                return Ok(None);
-            };
-            let Ok(mut state) = inner.lock() else {
-                return Ok(None);
-            };
-            let Some((token, candidate)) = q.preload_candidate() else {
-                return Ok(None);
-            };
-            let candidate_id = candidate.id.clone();
-            if state
-                .queued_track
-                .as_ref()
-                .is_none_or(|queued| queued.id != candidate_id)
-            {
-                return Ok(None);
-            }
-            let mut preload_token = Some(token.clone());
-            let outcome = apply_preload_handoff(
-                PreloadHandoff::Commit,
-                token,
-                &mut q,
-                &mut preload_token,
-                &mut state,
-                sink_pos,
-                true,
-            );
-            Ok(outcome.promoted.map(|(track_id, _)| track_id))
-        })?;
-    let Some(track_id) = promoted else {
-        drop(transition);
-        return Ok(false);
-    };
-    finish_gapless_promotion(transition, || record_history(&track_id));
-    Ok(true)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

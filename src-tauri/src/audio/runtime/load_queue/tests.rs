@@ -1,5 +1,5 @@
 use super::*;
-use crate::audio::player::{LoadId, test_track};
+use crate::audio::player::{LoadId, tests::test_track};
 use std::sync::mpsc;
 
 fn load(id: &str) -> LoadTrackRequest {
