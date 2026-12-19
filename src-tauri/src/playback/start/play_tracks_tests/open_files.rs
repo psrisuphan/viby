@@ -21,13 +21,12 @@ fn write_valid_wav(path: &std::path::Path) {
 }
 
 #[test]
-fn open_audio_files_rejects_stale_merged_duplicate_without_overwriting_reconciled_state() {
+fn alias_merge_during_preparation_retries_without_overwriting_reconciled_state() {
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
     use crate::library::path_identity::CanonicalTargetCache;
     use crate::playback::metadata_refresh::test_support::reconcile_playback_tracks_after_commit_for_tests;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::lock_playback_transition;
     use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::sync::Mutex;
 
@@ -66,36 +65,54 @@ fn open_audio_files_rejects_stale_merged_duplicate_without_overwriting_reconcile
     let queue = QueueState(Mutex::new(PlaybackQueue::new()));
     queue.0.lock().expect("queue lock").add(duplicate.clone());
 
-    db.apply_duplicate_alias_reconciliation(&plan)
-        .expect("commit merge");
-    reconcile_playback_tracks_after_commit_for_tests(&player, &queue, &replacements)
-        .expect("reconcile live playback");
-    assert_eq!(
-        player.get_state().current_track.expect("current").id,
-        survivor.id
-    );
-
-    let prepared_source =
-        crate::audio::decoder::open_track(&target.to_string_lossy()).expect("open wav");
-    let transition = lock_playback_transition().expect("transition lock");
     let tickets = PlaybackTransitionTickets::default();
     let ticket = tickets.issue_play();
-    let result = load_prepared_open_audio_locked(
-        &db,
-        &player,
-        &queue,
-        &duplicate.file_path,
-        prepared_source,
-        vec![(duplicate.clone(), true)],
+    let mut prepare_attempts = 0usize;
+    let mut apply_called = false;
+    let result: Result<Option<()>, AppError> = run_latest_prepare_and_apply_with_tickets(
         &tickets,
         ticket,
+        || {
+            prepare_attempts += 1;
+            if prepare_attempts == 1 {
+                db.wait_for_track_rows_idle();
+                let epoch = db.track_rows_epoch();
+                let stale = db
+                    .get_track(&duplicate.id)
+                    .map_err(AppError::from)?
+                    .expect("duplicate row before merge");
+                db.apply_duplicate_alias_reconciliation(&plan)
+                    .map_err(AppError::from)?;
+                reconcile_playback_tracks_after_commit_for_tests(&player, &queue, &replacements)
+                    .expect("reconcile live playback");
+                assert_eq!(
+                    player.get_state().current_track.expect("current").id,
+                    survivor.id
+                );
+                Ok((epoch, stale))
+            } else {
+                let epoch = db.track_rows_epoch();
+                match db.get_track(&duplicate.id).map_err(AppError::from)? {
+                    Some(track) => Ok((epoch, track)),
+                    None => Err(AppError::Other(
+                        "Track changed while audio was being prepared; retry playback".to_string(),
+                    )),
+                }
+            }
+        },
+        |(epoch, _)| db.track_rows_epoch_is_stable(*epoch),
+        |_| {
+            apply_called = true;
+            Ok(())
+        },
     );
-    drop(transition);
 
     assert!(matches!(
         result,
         Err(AppError::Other(message)) if message.contains("retry playback")
     ));
+    assert_eq!(prepare_attempts, 2);
+    assert!(!apply_called);
     let current = player.get_state().current_track.expect("current track");
     assert_eq!(current.id, survivor.id);
     assert_eq!(current.normalization_source.as_deref(), Some("replaygain"));
@@ -110,11 +127,10 @@ fn open_audio_files_rejects_stale_merged_duplicate_without_overwriting_reconcile
 }
 
 #[test]
-fn open_audio_files_revalidates_selected_tracks_under_transition_lock() {
+fn open_audio_files_retries_after_track_rows_change_during_preparation() {
     use crate::audio::player::AudioPlayer;
     use crate::library::database::Database;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::lock_playback_transition;
     use crate::playback::transition::test_support::serialize_playback_transition_test;
     use std::sync::Mutex;
 
@@ -135,8 +151,6 @@ fn open_audio_files_revalidates_selected_tracks_under_transition_lock() {
     fresh.title = "Fresh title".to_string();
     fresh.normalization_source = Some("replaygain".to_string());
     fresh.replaygain_track_gain = Some(-3.0);
-    db.upsert_track(&fresh)
-        .expect("update row during preparation");
 
     let (player, _commands) = AudioPlayer::new_for_test();
     let queue = QueueState(Mutex::new(PlaybackQueue::new()));
@@ -144,25 +158,54 @@ fn open_audio_files_revalidates_selected_tracks_under_transition_lock() {
         let mut q = queue.0.lock().expect("queue lock");
         q.add(prepared.clone());
     }
-    let prepared_path = target.to_string_lossy().into_owned();
-    let prepared_source = crate::audio::decoder::open_track(&prepared_path).expect("open wav");
-    let transition = lock_playback_transition().expect("transition lock");
     let tickets = PlaybackTransitionTickets::default();
     let ticket = tickets.issue_play();
-    let (payload, played_id) = load_prepared_open_audio_locked(
-        &db,
-        &player,
-        &queue,
-        &prepared_path,
-        prepared_source,
-        vec![(prepared, true)],
+    let mut prepare_attempts = 0usize;
+    let mut applied = None;
+    run_latest_prepare_and_apply_with_tickets(
         &tickets,
         ticket,
+        || {
+            prepare_attempts += 1;
+            db.wait_for_track_rows_idle();
+            let epoch = db.track_rows_epoch();
+            let track = db
+                .get_track("track")
+                .map_err(AppError::from)?
+                .expect("seeded track");
+            let prepared_path = track.file_path.clone();
+            let prepared_source =
+                crate::audio::decoder::open_track(&prepared_path).map_err(AppError::Other)?;
+            if prepare_attempts == 1 {
+                db.upsert_track(&fresh)
+                    .expect("update row during preparation");
+            }
+            Ok((epoch, prepared_path, prepared_source, track))
+        },
+        |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+        |(_, prepared_path, prepared_source, track)| {
+            let Some(result) = load_prepared_open_audio_locked(
+                &db,
+                &player,
+                &queue,
+                &prepared_path,
+                prepared_source,
+                vec![(track, true)],
+                &tickets,
+                ticket,
+            )?
+            else {
+                return Ok(());
+            };
+            applied = Some(result);
+            Ok(())
+        },
     )
-    .expect("fresh row is loaded")
+    .expect("transition should complete")
     .expect("current ticket commits");
-    drop(transition);
 
+    assert_eq!(prepare_attempts, 2);
+    let (payload, played_id) = applied.expect("fresh row is applied");
     assert_eq!(played_id.as_deref(), Some("track"));
     assert_eq!(payload.tracks.len(), 1);
     assert_eq!(payload.tracks[0].title, "Fresh title");

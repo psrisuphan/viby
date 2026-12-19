@@ -285,22 +285,39 @@ pub(crate) fn playback_ipc_ingress_ticket(
 pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
     tickets: &PlaybackTransitionTickets,
     ticket: PlaybackTransitionTicket,
-    prepare: impl FnOnce() -> Result<Prepared, AppError>,
-    apply: impl FnOnce(Prepared) -> Result<T, AppError>,
+    mut prepare: impl FnMut() -> Result<Prepared, AppError>,
+    mut still_current: impl FnMut(&Prepared) -> bool,
+    mut apply: impl FnMut(Prepared) -> Result<T, AppError>,
 ) -> Result<Option<T>, AppError> {
-    if !tickets.is_current(ticket) {
-        tickets.abandon_play(ticket);
-        return Ok(None);
-    }
-
-    let prepared = match prepare() {
-        Ok(prepared) => prepared,
-        Err(error) => {
+    loop {
+        if !tickets.is_current(ticket) {
             tickets.abandon_play(ticket);
-            return Err(error);
+            return Ok(None);
         }
-    };
-    run_latest_transition_with_tickets(tickets, ticket, || apply(prepared))
+
+        let prepared = match prepare() {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                tickets.abandon_play(ticket);
+                return Err(error);
+            }
+        };
+
+        let transition = lock_playback_transition()?;
+        if !tickets.is_current(ticket) {
+            drop(transition);
+            tickets.abandon_play(ticket);
+            return Ok(None);
+        }
+        if !still_current(&prepared) {
+            drop(transition);
+            continue;
+        }
+        let result = tickets.apply_if_current(ticket, || apply(prepared));
+        tickets.abandon_play(ticket);
+        drop(transition);
+        return result;
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ fn decoder_preparation_runs_after_database_resolution() {
     let db = database_with_tracks(&["a"]);
     let ids = ["a".to_string()];
 
-    let (path, prepared) = validate_and_prepare_play_tracks(&db, &ids, 0, false, |path| {
+    let (_, path, prepared) = validate_and_prepare_play_tracks(&db, &ids, 0, false, |path| {
         assert!(db.get_track("a").unwrap().is_some());
         Ok(path.to_string())
     })

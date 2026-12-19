@@ -16,7 +16,7 @@ use super::queue_service::{resolve_queue_track, resolve_queue_tracks};
 use super::support::{record_play, track_eq_override_for_play};
 use super::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
-    run_latest_prepare_and_apply_with_tickets, run_latest_transition,
+    run_latest_prepare_and_apply_with_tickets,
 };
 
 struct PreparedPlaybackTrack {
@@ -69,11 +69,11 @@ fn validate_and_prepare_play_tracks<Prepared>(
     start_index: usize,
     shuffle: bool,
     prepare: impl FnOnce(&str) -> Result<Prepared, String>,
-) -> Result<(String, Prepared), AppError> {
+) -> Result<(PlayTracksPlan, String, Prepared), AppError> {
     let plan = validate_play_tracks(db, track_ids, start_index, shuffle)?;
     let track_path = plan.tracks[plan.start_index].file_path.clone();
     let prepared = prepare(&track_path).map_err(AppError::Other)?;
-    Ok((track_path, prepared))
+    Ok((plan, track_path, prepared))
 }
 
 fn replace_queue_for_play_tracks(queue: &mut PlaybackQueue, plan: PlayTracksPlan) {
@@ -161,40 +161,44 @@ pub(crate) async fn play_track_with_ticket(
             let queue = app.state::<QueueState>();
             let db = app.state::<Database>();
 
-            let prepared = prepare_playback_track(&db, &track_id)?;
-            let path = prepared.track.file_path.clone();
-            let prepared_source =
-                crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
-            let _ = run_latest_transition(ticket, || {
-                let track = resolve_queue_track(&db, &track_id)?;
-                if track.file_path != path {
-                    return Err(AppError::Other(
-                        "Track location changed while audio was being prepared; retry playback"
-                            .to_string(),
-                    ));
-                }
-                let track_eq_override = track_eq_override_for_play(&db, &track_id);
-                let queue_payload = handoff_loaded_track(&queue, &track, || {
-                    let loaded = PLAYBACK_TRANSITION_TICKETS
-                        .commit_source_with_load(ticket, || {
-                            player.load_prepared_track(
-                                &path,
-                                track.clone(),
-                                prepared_source,
-                                track_eq_override,
-                                ticket,
-                            )
-                        })
-                        .map_err(AppError::Other)?;
-                    Ok(loaded.is_some())
-                })?;
-                let Some(queue_payload) = queue_payload else {
-                    return Ok(());
-                };
-                emit_queue_payload_changed(&app, &queue_payload);
-                record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_track");
-                Ok(())
-            })?;
+            let _ = run_latest_prepare_and_apply_with_tickets(
+                &PLAYBACK_TRANSITION_TICKETS,
+                ticket,
+                || {
+                    db.wait_for_track_rows_idle();
+                    let epoch = db.track_rows_epoch();
+                    let prepared = prepare_playback_track(&db, &track_id)?;
+                    let path = prepared.track.file_path.clone();
+                    let prepared_source =
+                        crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
+                    Ok((epoch, prepared.track, path, prepared_source))
+                },
+                |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+                |(_, track, path, prepared_source)| {
+                    let track_eq_override = track_eq_override_for_play(&db, &track.id);
+                    let track_id = track.id.clone();
+                    let queue_payload = handoff_loaded_track(&queue, &track, || {
+                        let loaded = PLAYBACK_TRANSITION_TICKETS
+                            .commit_source_with_load(ticket, || {
+                                player.load_prepared_track(
+                                    &path,
+                                    track.clone(),
+                                    prepared_source,
+                                    track_eq_override,
+                                    ticket,
+                                )
+                            })
+                            .map_err(AppError::Other)?;
+                        Ok(loaded.is_some())
+                    })?;
+                    let Some(queue_payload) = queue_payload else {
+                        return Ok(());
+                    };
+                    emit_queue_payload_changed(&app, &queue_payload);
+                    record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_track");
+                    Ok(())
+                },
+            )?;
             Ok(())
         })();
         if outcome.is_err() {
@@ -221,16 +225,19 @@ pub(crate) async fn play_tracks_with_ticket(
             &PLAYBACK_TRANSITION_TICKETS,
             ticket,
             || {
-                validate_and_prepare_play_tracks(
+                db.wait_for_track_rows_idle();
+                let epoch = db.track_rows_epoch();
+                let (plan, prepared_path, prepared_source) = validate_and_prepare_play_tracks(
                     &db,
                     &track_ids,
                     start_index,
                     shuffle,
                     crate::audio::decoder::open_track,
-                )
+                )?;
+                Ok((epoch, plan, prepared_path, prepared_source))
             },
-            |(prepared_path, prepared_source)| {
-                let plan = validate_play_tracks(&db, &track_ids, start_index, shuffle)?;
+            |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+            |(_, plan, prepared_path, prepared_source)| {
                 let selected = &plan.tracks[plan.start_index];
                 if selected.file_path != prepared_path {
                     return Err(AppError::Other(
@@ -294,82 +301,89 @@ fn open_audio_files_inner(
     paths: Vec<PathBuf>,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-        return Ok(());
-    }
-
     let db = app.state::<Database>();
-    let mut seen = HashSet::new();
-    let mut tracks = Vec::new();
+    let player = app.state::<AudioPlayer>();
+    let queue = app.state::<QueueState>();
+    let _ = run_latest_prepare_and_apply_with_tickets(
+        &PLAYBACK_TRANSITION_TICKETS,
+        ticket,
+        || {
+            db.wait_for_track_rows_idle();
+            let epoch = db.track_rows_epoch();
+            let mut seen = HashSet::new();
+            let mut tracks = Vec::new();
 
-    for path in paths {
-        let Ok(path) = path.canonicalize() else {
-            continue;
-        };
-        if !path.is_file() || !scanner::is_audio_file(&path) {
-            continue;
-        }
-        let path = path.to_string_lossy().into_owned();
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-
-        let existing = db.get_track_by_path(&path).map_err(AppError::from)?;
-        let (track, indexed) = if let Some(track) = existing {
-            (track, true)
-        } else {
-            let metadata = match metadata::extract_metadata_no_artwork(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    eprintln!("[Viby] Could not open {path}: {error}");
+            for path in &paths {
+                let Ok(path) = path.canonicalize() else {
+                    continue;
+                };
+                if !path.is_file() || !scanner::is_audio_file(&path) {
                     continue;
                 }
+                let path = path.to_string_lossy().into_owned();
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+
+                let existing = db.get_track_by_path(&path).map_err(AppError::from)?;
+                let (track, indexed) = if let Some(track) = existing {
+                    (track, true)
+                } else {
+                    let metadata = match metadata::extract_metadata_no_artwork(&path) {
+                        Ok(metadata) => metadata,
+                        Err(error) => {
+                            eprintln!("[Viby] Could not open {path}: {error}");
+                            continue;
+                        }
+                    };
+                    (
+                        Track::from_metadata(
+                            metadata,
+                            uuid::Uuid::new_v4().to_string(),
+                            crate::utils::current_timestamp(),
+                        ),
+                        false,
+                    )
+                };
+                tracks.push((track, indexed));
+            }
+
+            let Some((first, _)) = tracks.first().cloned() else {
+                return Err(AppError::Other("No supported audio files to open".into()));
             };
-            (
-                Track::from_metadata(
-                    metadata,
-                    uuid::Uuid::new_v4().to_string(),
-                    crate::utils::current_timestamp(),
-                ),
-                false,
-            )
-        };
-        tracks.push((track, indexed));
-    }
 
-    let Some((first, _)) = tracks.first().cloned() else {
-        return Err(AppError::Other("No supported audio files to open".into()));
-    };
+            let path = first.file_path.clone();
+            let prepared_source =
+                crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
+            Ok((epoch, path, prepared_source, tracks))
+        },
+        |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+        |(_, path, prepared_source, tracks)| {
+            let Some((queue_payload, played_id)) = load_prepared_open_audio_locked(
+                &db,
+                &player,
+                &queue,
+                &path,
+                prepared_source,
+                tracks,
+                &PLAYBACK_TRANSITION_TICKETS,
+                ticket,
+            )?
+            else {
+                return Ok(());
+            };
+            emit_queue_payload_changed(app, &queue_payload);
 
-    let player = app.state::<AudioPlayer>();
-    let path = first.file_path.clone();
-    let prepared_source = crate::audio::decoder::open_track(&path).map_err(AppError::Other)?;
-    let _ = run_latest_transition(ticket, || {
-        let queue = app.state::<QueueState>();
-        let Some((queue_payload, played_id)) = load_prepared_open_audio_locked(
-            db.inner(),
-            &player,
-            &queue,
-            &path,
-            prepared_source,
-            tracks,
-            &PLAYBACK_TRANSITION_TICKETS,
-            ticket,
-        )?
-        else {
-            return Ok(());
-        };
-        emit_queue_payload_changed(app, &queue_payload);
-
-        if let Some(played_id) = played_id {
-            record_play(
-                &app.state::<PlayHistoryWriter>(),
-                &played_id,
-                "open_audio_files",
-            );
-        }
-        Ok(())
-    })?;
+            if let Some(played_id) = played_id {
+                record_play(
+                    &app.state::<PlayHistoryWriter>(),
+                    &played_id,
+                    "open_audio_files",
+                );
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
@@ -388,18 +402,8 @@ fn load_prepared_open_audio_locked(
     let first_is_indexed = prepared_tracks.first().is_some_and(|(_, indexed)| *indexed);
     let tracks = prepared_tracks
         .into_iter()
-        .map(|(track, indexed)| {
-            if indexed {
-                db.get_track(&track.id)?.ok_or_else(|| {
-                    AppError::Other(
-                        "Track changed while audio was being prepared; retry playback".to_string(),
-                    )
-                })
-            } else {
-                Ok(track)
-            }
-        })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .map(|(track, _)| track)
+        .collect::<Vec<_>>();
     let Some(first) = tracks.first().cloned() else {
         return Err(AppError::Other("No supported audio files to open".into()));
     };
