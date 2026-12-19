@@ -1,11 +1,10 @@
 use crate::audio::player::AudioPlayer;
 use crate::library::{database::Database, play_history::PlayHistoryWriter};
-use crate::models::RepeatMode;
 use crate::platform::webview_gpu;
 #[cfg(target_os = "macos")]
 use crate::platform::window_modes::show_main_window;
 use crate::playback::{
-    preferences::PlaybackPreferencesStore,
+    preferences::{PlaybackPreferencesStore, parse_repeat_mode},
     queue::{PlaybackQueue, QueueState},
 };
 use std::{path::Path, sync::Mutex};
@@ -88,7 +87,7 @@ pub(super) fn initialize_playback(
     let player = AudioPlayer::new(app.handle().clone(), preferences);
     let mut queue = PlaybackQueue::new();
     queue.set_shuffle(initial_preferences.shuffle);
-    queue.set_repeat_mode(RepeatMode::from_str(&initial_preferences.repeat_mode));
+    queue.set_repeat_mode(parse_repeat_mode(&initial_preferences.repeat_mode));
 
     app.manage(player);
     app.manage(QueueState(Mutex::new(queue)));
