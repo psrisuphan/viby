@@ -330,6 +330,8 @@ export default function PlayerBar({
               className={`icon-btn shuffle-btn ${shuffle ? "active" : ""}`}
               onClick={handleShuffle}
               title="Shuffle"
+              aria-label="Shuffle"
+              aria-pressed={shuffle}
             >
               <Shuffle size={18} />
             </button>
@@ -337,6 +339,7 @@ export default function PlayerBar({
               type="button"
               className="icon-btn"
               title={`Restart / previous track (${modifierKey}+←)`}
+              aria-label="Previous track"
               onClick={() => {
                 void runActionWithFeedback(
                   async () => {
@@ -368,6 +371,7 @@ export default function PlayerBar({
               type="button"
               className="icon-btn"
               title={`Next track (${modifierKey}+→)`}
+              aria-label="Next track"
               onClick={() => {
                 void runActionWithFeedback(() => nextTrack(true), {
                   failureMessage: "Could not go to the next track.",
@@ -381,6 +385,7 @@ export default function PlayerBar({
               className={`icon-btn repeat-btn ${repeatMode !== "off" ? "active" : ""}`}
               onClick={handleRepeat}
               title={`Repeat: ${repeatMode}`}
+              aria-label={`Repeat: ${repeatMode}`}
             >
               <Repeat size={18} />
               {repeatMode === "one" && (
@@ -406,6 +411,12 @@ export default function PlayerBar({
                 ? "Track EQ override active"
                 : "Track EQ"
             }
+            aria-label={
+              trackEqModal.trackOverride
+                ? "Track EQ override active"
+                : "Track EQ"
+            }
+            aria-pressed={Boolean(trackEqModal.trackOverride)}
           >
             <SlidersHorizontal size={16} />
           </button>
@@ -414,6 +425,8 @@ export default function PlayerBar({
             className={`icon-btn queue-btn ${isQueueOpen ? "active" : ""}`}
             onClick={() => setQueueOpen(!isQueueOpen)}
             title="Queue"
+            aria-label="Play queue"
+            aria-expanded={isQueueOpen}
           >
             <ListMusic size={18} />
           </button>
@@ -424,6 +437,7 @@ export default function PlayerBar({
               className="icon-btn"
               onClick={handleMuteToggle}
               title="Mute"
+              aria-label={displayVolume === 0 ? "Unmute" : "Mute"}
             >
               {displayVolume === 0 ? (
                 <VolumeX size={18} />
@@ -479,6 +493,7 @@ export default function PlayerBar({
               className="icon-btn"
               onClick={onMiniPlayer}
               title="Mini Player"
+              aria-label="Mini Player"
             >
               <Minimize2 size={18} />
             </button>
@@ -491,6 +506,7 @@ export default function PlayerBar({
               else void showTheaterMode();
             }}
             title="Theater Mode"
+            aria-label="Theater Mode"
           >
             <Maximize2 size={18} />
           </button>

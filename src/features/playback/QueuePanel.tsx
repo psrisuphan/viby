@@ -133,6 +133,7 @@ function QueueItemRow({
             className="icon-btn--sm queue-item-remove"
             onClick={onRemove}
             title="Remove from queue"
+            aria-label={`Remove ${track.title} from queue`}
           >
             <X size={14} />
           </button>
@@ -382,6 +383,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                     handleClearHistory();
                   }}
                   title="Clear history"
+                  aria-label="Clear history"
                 >
                   <Trash2 size={14} />
                 </button>
@@ -463,6 +465,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                   className="icon-btn--sm"
                   onClick={handleClearUpNext}
                   title="Clear up next"
+                  aria-label="Clear up next"
                 >
                   <Trash2 size={14} />
                 </button>

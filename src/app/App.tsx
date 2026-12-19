@@ -185,6 +185,7 @@ function WindowResizeHandles() {
           className={`window-resize-handle window-resize-handle--${direction.toLowerCase()}`}
           onPointerDown={handlePointerDown(direction)}
           tabIndex={-1}
+          aria-hidden="true"
         />
       ))}
     </>
