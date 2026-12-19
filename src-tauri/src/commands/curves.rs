@@ -198,6 +198,105 @@ fn is_curve_file(path: &std::path::Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("csv"))
 }
 
+fn ensure_curve_name_available(
+    dir: &std::path::Path,
+    name: &str,
+    kind: &str,
+) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|error| format!("Failed to inspect curve folder: {error}"))?;
+    let conflicts = entries.flatten().any(|entry| {
+        let path = entry.path();
+        is_curve_file(&path)
+            && path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+    });
+    if conflicts {
+        return Err(format!("A {kind} named \"{name}\" already exists"));
+    }
+    Ok(())
+}
+
+fn copy_curve_file_without_overwrite(
+    src_path: &std::path::Path,
+    dest_dir: &std::path::Path,
+    name: &str,
+    kind: &str,
+) -> Result<(), String> {
+    use std::fs;
+
+    let file_name = src_path
+        .file_name()
+        .ok_or_else(|| "Invalid file name".to_string())?;
+    ensure_curve_name_available(dest_dir, name, kind)?;
+    let dest_path = dest_dir.join(file_name);
+    let mut source =
+        fs::File::open(src_path).map_err(|error| format!("Failed to copy file: {error}"))?;
+    let mut dest = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest_path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!("A {kind} named \"{name}\" already exists"));
+        }
+        Err(error) => return Err(format!("Failed to copy file: {error}")),
+    };
+    if let Err(error) = std::io::copy(&mut source, &mut dest) {
+        let _ = fs::remove_file(&dest_path);
+        return Err(format!("Failed to copy file: {error}"));
+    }
+    Ok(())
+}
+
+fn delete_curve_files(
+    dir: &std::path::Path,
+    name: &str,
+    missing_message: &str,
+) -> Result<(), String> {
+    use std::fs;
+
+    let name = validate_file_stem(name)?;
+    let txt_path = dir.join(format!("{name}.txt"));
+    let csv_path = dir.join(format!("{name}.csv"));
+
+    let mut removed = false;
+    for path in [txt_path, csv_path] {
+        if path.exists() {
+            fs::remove_file(&path).map_err(|error| format!("Failed to delete file: {error}"))?;
+            removed = true;
+        }
+    }
+    if !removed {
+        return Err(missing_message.to_string());
+    }
+    Ok(())
+}
+
+fn debug_headphone_measurement_dirs(
+    current_dir: Option<&std::path::Path>,
+    debug_build: bool,
+) -> Vec<std::path::PathBuf> {
+    if !debug_build {
+        return Vec::new();
+    }
+    let Some(current_dir) = current_dir else {
+        return Vec::new();
+    };
+    vec![
+        // CWD (dev mode)
+        current_dir.join("headphone-measurements"),
+        // Parent directory (dev mode)
+        current_dir.join("../headphone-measurements"),
+    ]
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_target_curves(app: tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
@@ -305,13 +404,8 @@ fn import_target_curve_file(
             .map_err(|e| format!("Failed to create target-reference directory: {}", e))?;
     }
 
-    // 3. Save file to destination directory
-    let file_name = src_path
-        .file_name()
-        .ok_or_else(|| "Invalid file name".to_string())?;
-
-    let dest_path = target_dir.join(file_name);
-    fs::copy(&src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    // 3. Save file to destination directory without overwriting existing curves
+    copy_curve_file_without_overwrite(&src_path, &target_dir, &name, "target curve")?;
 
     Ok(TargetCurve { name, points })
 }
@@ -326,8 +420,6 @@ pub async fn delete_target_curve(name: String, app: tauri::AppHandle) -> Result<
 }
 
 fn delete_target_curve_file(name: &str, app: &tauri::AppHandle) -> Result<(), String> {
-    use std::fs;
-
     // Resolve target-reference folder in AppData directory
     let target_dir = app
         .path()
@@ -339,21 +431,7 @@ fn delete_target_curve_file(name: &str, app: &tauri::AppHandle) -> Result<(), St
         return Err("Target reference folder not found".to_string());
     }
 
-    let name = validate_file_stem(name)?;
-
-    // Find the file with the matching stem
-    let txt_path = target_dir.join(format!("{}.txt", name));
-    let csv_path = target_dir.join(format!("{}.csv", name));
-
-    if txt_path.exists() {
-        fs::remove_file(txt_path).map_err(|e| format!("Failed to delete file: {}", e))?;
-    } else if csv_path.exists() {
-        fs::remove_file(csv_path).map_err(|e| format!("Failed to delete file: {}", e))?;
-    } else {
-        return Err("Curve file not found".to_string());
-    }
-
-    Ok(())
+    delete_curve_files(&target_dir, name, "Curve file not found")
 }
 
 #[tauri::command]
@@ -368,26 +446,22 @@ pub async fn get_headphone_measurements(app: tauri::AppHandle) -> Result<Vec<Tar
 fn load_headphone_measurements_for_app(app: &tauri::AppHandle) -> Result<Vec<TargetCurve>, String> {
     use std::path::PathBuf;
 
-    #[allow(unused_mut)]
-    let mut candidates: Vec<PathBuf> = vec![
-        // User-managed files always live in application data.
-        headphone_measurements_dir(app)?,
-        // CWD (dev mode)
-        std::env::current_dir()
-            .map(|p| p.join("headphone-measurements"))
-            .unwrap_or_default(),
-        // Parent directory (dev mode)
-        std::env::current_dir()
-            .map(|p| p.join("../headphone-measurements"))
-            .unwrap_or_default(),
-        // Tauri bundled resources
-        app.path()
-            .resolve(
-                "headphone-measurements",
-                tauri::path::BaseDirectory::Resource,
-            )
-            .unwrap_or_default(),
-    ];
+    // User-managed files always live in application data.
+    let mut candidates: Vec<PathBuf> = vec![headphone_measurements_dir(app)?];
+    // CWD-relative development directories must not be scanned by packaged
+    // builds, where the process working directory is arbitrary launch context.
+    let current_dir = std::env::current_dir().ok();
+    candidates.extend(debug_headphone_measurement_dirs(
+        current_dir.as_deref(),
+        cfg!(debug_assertions),
+    ));
+    // Tauri bundled resources
+    if let Ok(resource_dir) = app.path().resolve(
+        "headphone-measurements",
+        tauri::path::BaseDirectory::Resource,
+    ) {
+        candidates.push(resource_dir);
+    }
     // Linux package fallback (set by PKGBUILD package()). Bundled resources
     // and app data remain the primary cross-platform paths.
     #[cfg(target_os = "linux")]
@@ -428,13 +502,13 @@ fn import_headphone_measurement_file(
             .map_err(|e| format!("Failed to create headphone-measurements directory: {}", e))?;
     }
 
-    // 3. Save file to destination directory
-    let file_name = src_path
-        .file_name()
-        .ok_or_else(|| "Invalid file name".to_string())?;
-
-    let dest_path = measurements_dir.join(file_name);
-    fs::copy(&src_path, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    // 3. Save file to destination directory without overwriting existing curves
+    copy_curve_file_without_overwrite(
+        &src_path,
+        &measurements_dir,
+        &name,
+        "headphone measurement",
+    )?;
 
     Ok(TargetCurve { name, points })
 }
@@ -452,27 +526,13 @@ pub async fn delete_headphone_measurement(
 }
 
 fn delete_headphone_measurement_file(name: &str, app: &tauri::AppHandle) -> Result<(), String> {
-    use std::fs;
-
     let measurements_dir = headphone_measurements_dir(app)?;
 
     if !measurements_dir.exists() {
         return Err("Headphone measurements folder not found".to_string());
     }
 
-    let name = validate_file_stem(name)?;
-    let txt_path = measurements_dir.join(format!("{}.txt", name));
-    let csv_path = measurements_dir.join(format!("{}.csv", name));
-
-    if txt_path.exists() {
-        fs::remove_file(txt_path).map_err(|e| format!("Failed to delete file: {}", e))?;
-    } else if csv_path.exists() {
-        fs::remove_file(csv_path).map_err(|e| format!("Failed to delete file: {}", e))?;
-    } else {
-        return Err("Measurement file not found".to_string());
-    }
-
-    Ok(())
+    delete_curve_files(&measurements_dir, name, "Measurement file not found")
 }
 
 #[tauri::command]
@@ -493,16 +553,22 @@ fn add_headphone_measurement_file(
     points: BoundedCurvePoints,
     app: &tauri::AppHandle,
 ) -> Result<TargetCurve, String> {
+    let measurements_dir = headphone_measurements_dir(app)?;
+    save_headphone_measurement(&measurements_dir, &name, points.0)
+}
+
+fn save_headphone_measurement(
+    measurements_dir: &std::path::Path,
+    name: &str,
+    points: Vec<(f32, f32)>,
+) -> Result<TargetCurve, String> {
     use std::fs;
 
-    let points = points.0;
     let name = name.trim();
     validate_measurement_input(name, &points)?;
 
-    let measurements_dir = headphone_measurements_dir(app)?;
-
     if !measurements_dir.exists() {
-        fs::create_dir_all(&measurements_dir)
+        fs::create_dir_all(measurements_dir)
             .map_err(|e| format!("Failed to create headphone-measurements directory: {}", e))?;
     }
 
@@ -510,6 +576,7 @@ fn add_headphone_measurement_file(
         |c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != ' ',
         "_",
     );
+    ensure_curve_name_available(measurements_dir, &safe_name, "headphone measurement")?;
     let file_name = format!("{}.txt", safe_name);
     let dest_path = measurements_dir.join(file_name);
 
@@ -519,8 +586,24 @@ fn add_headphone_measurement_file(
         .collect::<Vec<String>>()
         .join("\n");
 
-    fs::write(&dest_path, content)
-        .map_err(|e| format!("Failed to write measurement file: {}", e))?;
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest_path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "A headphone measurement named \"{safe_name}\" already exists"
+            ));
+        }
+        Err(error) => return Err(format!("Failed to write measurement file: {error}")),
+    };
+    if let Err(error) = std::io::Write::write_all(&mut file, content.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&dest_path);
+        return Err(format!("Failed to write measurement file: {error}"));
+    }
 
     Ok(TargetCurve {
         name: safe_name,
