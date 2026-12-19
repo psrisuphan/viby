@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -59,6 +60,24 @@ const searchResults: SearchResults = {
   albums: [album],
   artists: [],
 };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function resultsFor(title: string): SearchResults {
+  return {
+    tracks: [{ ...track, id: `track-${title}`, title }],
+    albums: [],
+    artists: [],
+  };
+}
 
 async function renderSearchResults() {
   render(<SearchModal />);
@@ -171,5 +190,107 @@ describe("SearchModal keyboard context menus", () => {
     expect(
       screen.getByRole("dialog", { name: "Search songs, albums, and artists" }),
     ).toBeTruthy();
+  });
+});
+
+describe("SearchModal stale responses", () => {
+  it("ignores an older result after the query changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = deferred<SearchResults>();
+      const second = deferred<SearchResults>();
+      vi.mocked(searchLibrary)
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      render(<SearchModal />);
+      const input = screen.getByRole("textbox", {
+        name: "Search all songs, albums, and artists",
+      });
+
+      fireEvent.change(input, { target: { value: "first" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(searchLibrary).toHaveBeenCalledWith("first");
+
+      fireEvent.change(input, { target: { value: "second" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(searchLibrary).toHaveBeenCalledWith("second");
+
+      await act(async () => {
+        second.resolve(resultsFor("Fresh Song"));
+      });
+      expect(screen.getByText("Fresh Song")).toBeTruthy();
+
+      await act(async () => {
+        first.resolve(resultsFor("Stale Song"));
+      });
+      expect(screen.queryByText("Stale Song")).toBeNull();
+      expect(screen.getByText("Fresh Song")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the search when the query is emptied and ignores the old response", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = deferred<SearchResults>();
+      vi.mocked(searchLibrary).mockReturnValueOnce(first.promise);
+      render(<SearchModal />);
+      const input = screen.getByRole("textbox", {
+        name: "Search all songs, albums, and artists",
+      });
+
+      fireEvent.change(input, { target: { value: "first" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(searchLibrary).toHaveBeenCalledWith("first");
+      expect(screen.getByText("Searching...")).toBeTruthy();
+
+      fireEvent.change(input, { target: { value: "" } });
+      expect(screen.queryByText("Searching...")).toBeNull();
+
+      await act(async () => {
+        first.resolve(resultsFor("Stale Song"));
+      });
+      expect(screen.queryByText("Stale Song")).toBeNull();
+      expect(screen.queryByText("Searching...")).toBeNull();
+      expect(
+        screen.getByText(/Search all songs, albums, and artists here/),
+      ).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a response that resolves after unmount", async () => {
+    vi.useFakeTimers();
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      const first = deferred<SearchResults>();
+      vi.mocked(searchLibrary).mockReturnValueOnce(first.promise);
+      const view = render(<SearchModal />);
+      const input = screen.getByRole("textbox", {
+        name: "Search all songs, albums, and artists",
+      });
+
+      fireEvent.change(input, { target: { value: "first" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      view.unmount();
+      await act(async () => {
+        first.reject(new Error("late failure"));
+      });
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
