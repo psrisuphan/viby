@@ -7,6 +7,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
+
+#[cfg(test)]
+mod test_support;
 use tauri::{Emitter, Manager};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,25 +136,8 @@ impl PresenceLifecycle {
 impl PresenceState {
     fn lock(&self) -> MutexGuard<'_, PresenceLifecycle> {
         #[cfg(test)]
-        {
-            let hook = self
-                .1
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            if let Some(hook) = hook {
-                match self.0.try_lock() {
-                    Ok(guard) => {
-                        hook(false);
-                        return guard;
-                    }
-                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                        hook(false);
-                        return poisoned.into_inner();
-                    }
-                    Err(std::sync::TryLockError::WouldBlock) => hook(true),
-                }
-            }
+        if let Some(guard) = test_support::lock_with_hook(self) {
+            return guard;
         }
         self.0
             .lock()

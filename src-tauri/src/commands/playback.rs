@@ -67,27 +67,6 @@ pub(crate) fn validate_graphic_eq(preamp: f32, gains: &[f32]) -> Result<(), Stri
         .try_for_each(|gain| validate_gain(*gain, "gain"))
 }
 
-#[cfg(test)]
-thread_local! {
-    static BEFORE_TRACK_EQ_RUNTIME_APPLY_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn set_before_track_eq_runtime_apply_hook_for_test(hook: Box<dyn FnOnce()>) {
-    BEFORE_TRACK_EQ_RUNTIME_APPLY_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
-}
-
-#[cfg(test)]
-fn run_before_track_eq_runtime_apply_hook() {
-    if let Some(hook) = BEFORE_TRACK_EQ_RUNTIME_APPLY_HOOK.with(|slot| slot.borrow_mut().take()) {
-        hook();
-    }
-}
-
-#[cfg(not(test))]
-fn run_before_track_eq_runtime_apply_hook() {}
-
 fn persist_track_eq_override(
     db: &Mutex<Database>,
     player: &AudioPlayer,
@@ -98,7 +77,8 @@ fn persist_track_eq_override(
     let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
     db.save_track_eq_override(override_)
         .map_err(AppError::from)?;
-    run_before_track_eq_runtime_apply_hook();
+    #[cfg(test)]
+    test_support::run_before_track_eq_runtime_apply_hook();
     player.apply_track_eq_profile(
         &override_.track_id,
         Some(TrackEqProfile::from_slice(
@@ -120,7 +100,8 @@ fn remove_track_eq_override(
     let db = db.lock().map_err(|e| AppError::Other(e.to_string()))?;
     db.delete_track_eq_override(track_id)
         .map_err(AppError::from)?;
-    run_before_track_eq_runtime_apply_hook();
+    #[cfg(test)]
+    test_support::run_before_track_eq_runtime_apply_hook();
     player.apply_track_eq_profile(track_id, None)?;
     Ok(())
 }
@@ -841,6 +822,9 @@ pub fn get_gpu_acceleration(app: tauri::AppHandle) -> Result<bool, String> {
     }
     Ok(!cfg!(target_os = "linux"))
 }
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod track_eq_command_tests;

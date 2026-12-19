@@ -1,11 +1,11 @@
 use super::{
     AliasRemap, AliasRemapHook, FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, OwnedScanGuard,
-    STANDARD_ARTWORK_SIZE, ScanGuard, ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE,
+    STANDARD_ARTWORK_SIZE, ScanEvent, ScanGuard, ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE,
     artwork_size_from_query, artwork_source_key, build_reveal_command, fetch_raw_artwork,
     fetch_sized_artwork, finish_scan, normalize_windows_explorer_path, prune_scanned_roots,
     read_bounded_artwork, register_library_folders, resize_artwork, resolve_track_path_to_reveal,
     run_bounded_scan_tasks, run_clear_play_history_blocking, run_guarded_library_scan_with,
-    run_guarded_worker, scan_folders, scan_library_inner, scan_library_inner_with_folders,
+    run_guarded_worker, scan_folders, scan_library_inner_guarded,
     scan_library_inner_with_folders_guarded, scan_worker_count, unregister_library_folder,
     windows_explorer_raw_arg,
 };
@@ -23,6 +23,38 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+async fn scan_library_inner<F>(
+    db: &Database,
+    summary: &mut ScanSummary,
+    emit_progress: F,
+) -> Result<(), AppError>
+where
+    F: FnMut(&ScanSummary, ScanStatus) + Send,
+{
+    scan_library_inner_guarded(db, summary, None, None, emit_progress).await
+}
+
+async fn scan_library_inner_with_folders<F>(
+    db: &Database,
+    summary: &mut ScanSummary,
+    folders: Vec<String>,
+    emit_progress: F,
+) -> Result<(), AppError>
+where
+    F: FnMut(&ScanSummary, ScanStatus) + Send,
+{
+    scan_library_inner_with_folders_guarded(db, summary, folders, None, None, emit_progress).await
+}
+
+impl ScanEvent {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Progress => "scan-progress",
+            Self::Complete => "scan-complete",
+        }
+    }
+}
 
 fn write_valid_wav(path: &Path) {
     let sample_rate = 8_000u32;

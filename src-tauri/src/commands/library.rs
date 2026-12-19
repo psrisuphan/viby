@@ -740,16 +740,6 @@ enum ScanEvent {
     Complete,
 }
 
-#[cfg(test)]
-impl ScanEvent {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Progress => "scan-progress",
-            Self::Complete => "scan-complete",
-        }
-    }
-}
-
 fn finish_scan<F>(
     summary: &ScanSummary,
     outcome: Result<(), AppError>,
@@ -978,18 +968,6 @@ where
     result
 }
 
-#[cfg(test)]
-async fn scan_library_inner<F>(
-    db: &Database,
-    summary: &mut ScanSummary,
-    emit_progress: F,
-) -> Result<(), AppError>
-where
-    F: FnMut(&ScanSummary, ScanStatus) + Send,
-{
-    scan_library_inner_guarded(db, summary, None, None, emit_progress).await
-}
-
 async fn scan_library_inner_guarded<F>(
     db: &Database,
     summary: &mut ScanSummary,
@@ -1007,19 +985,6 @@ where
     .await??;
     scan_library_inner_with_folders_guarded(db, summary, folders, guard, alias_hook, emit_progress)
         .await
-}
-
-#[cfg(test)]
-async fn scan_library_inner_with_folders<F>(
-    db: &Database,
-    summary: &mut ScanSummary,
-    folders: Vec<String>,
-    emit_progress: F,
-) -> Result<(), AppError>
-where
-    F: FnMut(&ScanSummary, ScanStatus) + Send,
-{
-    scan_library_inner_with_folders_guarded(db, summary, folders, None, None, emit_progress).await
 }
 
 async fn scan_library_inner_with_folders_guarded<F>(

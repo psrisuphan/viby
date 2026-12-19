@@ -124,7 +124,9 @@ impl NormalizationAnalysisLock {
 #[derive(Default)]
 pub struct PresenceState(
     pub(crate) std::sync::Mutex<super::presence::PresenceLifecycle>,
-    #[cfg(test)] pub(crate) std::sync::Mutex<Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>>,
+    /// Test-only hook slot that injects lock contention into lifecycle tests.
+    #[cfg(test)]
+    pub(crate) std::sync::Mutex<Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>>,
 );
 
 pub struct DiscordRpcQualityEnabled(pub AtomicBool);

@@ -1,7 +1,5 @@
-use super::{
-    persist_track_eq_override, remove_track_eq_override,
-    set_before_track_eq_runtime_apply_hook_for_test,
-};
+use super::test_support::set_before_track_eq_runtime_apply_hook_for_test;
+use super::{persist_track_eq_override, remove_track_eq_override};
 use crate::audio::eq::{BAND_COUNT, EqParams};
 use crate::audio::player::AudioPlayer;
 use crate::library::database::Database;
