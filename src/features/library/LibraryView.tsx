@@ -27,6 +27,7 @@ import { playTracks } from "../../infrastructure/ipc/tauri";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { isModalDialogOpen } from "../../shared/components/dialogManager";
 import { useToastStore } from "../../shared/state/toastStore";
+import { randomIndex } from "../../shared/utils/randomize";
 import { filterTracks } from "./filterTracks";
 import { useLibraryStore } from "./libraryStore";
 import "./LibraryView.css";
@@ -312,7 +313,7 @@ export default function LibraryView() {
   const handleShuffleAllSongs = async () => {
     if (filteredTracks.length === 0) return;
     try {
-      const startIndex = Math.floor(Math.random() * filteredTracks.length);
+      const startIndex = randomIndex(filteredTracks.length);
       await playTracks(
         filteredTracks.map(({ id }) => id),
         startIndex,

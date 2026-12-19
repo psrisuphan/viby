@@ -11,6 +11,7 @@ import {
   notifyActionFailure,
   runActionWithFeedback,
 } from "../../shared/utils/actionFeedback";
+import { randomIndex } from "../../shared/utils/randomize";
 import { useLibraryStore } from "./libraryStore";
 import SongTable from "./SongTable";
 import "./AlbumDetails.css";
@@ -106,7 +107,7 @@ export default function AlbumDetails({
     runActionWithFeedback(
       async () => {
         if (!canPlayAlbum) return;
-        const startIndex = Math.floor(Math.random() * albumTracks.length);
+        const startIndex = randomIndex(albumTracks.length);
         await playTracksAtomic(
           albumTracks.map(({ id }) => id),
           startIndex,
