@@ -68,8 +68,9 @@ export function useEqualizerEngine() {
   const [targetCurveLoadError, setTargetCurveLoadError] = useState<
     string | null
   >(null);
-  const [measurementCurveLoadError, setMeasurementCurveLoadError] =
-    useState<string | null>(null);
+  const [measurementCurveLoadError, setMeasurementCurveLoadError] = useState<
+    string | null
+  >(null);
   const curveLoadError = targetCurveLoadError ?? measurementCurveLoadError;
 
   const loadTargetCurves = useCallback(async () => {

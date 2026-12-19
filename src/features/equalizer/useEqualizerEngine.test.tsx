@@ -202,8 +202,7 @@ describe("useEqualizerEngine", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.pickEqFilterFile.mockResolvedValue({
       name: "filters.txt",
-      content:
-        "Preamp: -2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.4",
+      content: "Preamp: -2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.4",
     });
     mocks.setPeq.mockRejectedValue(new Error("backend down"));
     const { result } = renderHook(() => useEqualizerEngine());

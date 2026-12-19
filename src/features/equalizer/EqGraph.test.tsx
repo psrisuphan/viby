@@ -16,9 +16,7 @@ const RESPONSE_LENGTH = 360;
 const goodResponse = () => Array.from({ length: RESPONSE_LENGTH }, () => 1);
 
 function renderGraph(gains: number[]) {
-  return render(
-    <EqGraph mode="graphic" enabled preamp={0} gains={gains} />,
-  );
+  return render(<EqGraph mode="graphic" enabled preamp={0} gains={gains} />);
 }
 
 beforeEach(() => {
@@ -53,16 +51,12 @@ describe("EqGraph response calculation failures", () => {
     );
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 
-    view.rerender(
-      <EqGraph mode="graphic" enabled preamp={0} gains={[2, 0]} />,
-    );
+    view.rerender(<EqGraph mode="graphic" enabled preamp={0} gains={[2, 0]} />);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("showing previous curve");
 
     // The indicator clears on the next successful calculation.
-    view.rerender(
-      <EqGraph mode="graphic" enabled preamp={0} gains={[3, 0]} />,
-    );
+    view.rerender(<EqGraph mode="graphic" enabled preamp={0} gains={[3, 0]} />);
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
