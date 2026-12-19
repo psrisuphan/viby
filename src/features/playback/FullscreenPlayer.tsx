@@ -58,8 +58,8 @@ import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
-import { useVolumeInteraction } from "./useVolumeInteraction";
 import { useTransportControls } from "./useTransportControls";
+import { useVolumeInteraction } from "./useVolumeInteraction";
 import VisualizerSeekBar from "./VisualizerSeekBar";
 import "./FullscreenPlayer.css";
 
