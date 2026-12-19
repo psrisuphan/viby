@@ -1,4 +1,8 @@
-import type { ScanProgress, ScanRootOutcome } from "../../shared/types";
+import type {
+  ScanPayload,
+  ScanProgress,
+  ScanRootOutcome,
+} from "../../shared/types";
 
 export interface ScanProgressPresentation {
   percent: number;
@@ -123,6 +127,19 @@ export function presentScanProgress(
       (progress.status === "complete" || progress.status === "error") &&
       hasChanges,
   };
+}
+
+export function isCleanScanCompletion(result: ScanPayload): boolean {
+  return (
+    result.status === "complete" &&
+    result.partial_success !== true &&
+    (result.skipped_files ?? 0) === 0 &&
+    (result.failed_folders ?? 0) === 0 &&
+    (result.folder_errors?.length ?? 0) === 0 &&
+    (result.file_errors?.length ?? 0) === 0 &&
+    (result.root_outcomes ?? []).every((root) => root.status === "complete") &&
+    !result.message?.trim()
+  );
 }
 
 function countSkippedFiles(total: number, root: ScanRootOutcome): number {

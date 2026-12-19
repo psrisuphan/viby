@@ -1,16 +1,12 @@
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useLibraryStore } from "../features/library/libraryStore";
 import { refreshLibrary } from "../features/library/refreshLibrary";
 import { isAutoScanDue } from "../features/library/scanCadence";
-import { presentScanProgress } from "../features/library/scanOutcome";
+import {
+  isCleanScanCompletion,
+  presentScanProgress,
+} from "../features/library/scanOutcome";
 import { usePlaybackProgressStore } from "../features/playback/playbackProgressStore";
 import { usePlayerStore } from "../features/playback/playerStore";
 import { useQueueStore } from "../features/playback/queueStore";
@@ -38,10 +34,7 @@ import {
   readAutoScanTimestamp,
   writeAutoScanTimestamp,
 } from "../infrastructure/storage/autoScanTimestamp";
-import {
-  notifyActionFailure,
-  runActionWithFeedback,
-} from "../shared/utils/actionFeedback";
+import { notifyActionFailure } from "../shared/utils/actionFeedback";
 import {
   isPlaybackDebugEnabled,
   logPlaybackDebug,
@@ -51,6 +44,7 @@ import { restoreBackendState } from "./initialization/initializeBackend";
 import { applyThemeRuntimeIcon } from "./lifecycle/runtimeIcon";
 import { useFrontendVisibility } from "./lifecycle/useFrontendVisibility";
 import { useGlobalShortcuts } from "./lifecycle/useGlobalShortcuts";
+import { useModeTransition } from "./lifecycle/useModeTransition";
 import { useUnhandledActionRejection } from "./lifecycle/useUnhandledActionRejection";
 import { useUiStore } from "./state/uiStore";
 
@@ -219,9 +213,14 @@ function App() {
   const showWindowResizeHandles = !touchLikePointer && !isLinux;
   const [hasNativeLinuxDecorations, setHasNativeLinuxDecorations] =
     useState(isLinux);
-  const [isTransitioningToMini, setIsTransitioningToMini] = useState(false);
-  const [isTransitioningToTheater, setIsTransitioningToTheater] =
-    useState(false);
+  const [isTransitioningToMini, startEnterMiniPlayer] = useModeTransition(
+    showMiniPlayer,
+    "Couldn't open the mini player.",
+  );
+  const [isTransitioningToTheater, startEnterTheaterMode] = useModeTransition(
+    showTheaterMode,
+    "Couldn't open theater mode.",
+  );
   const isLibraryLoaded = useLibraryStore((s) => s.isLoaded);
   const isLibraryLoading = useLibraryStore((s) => s.isLoading);
   const libraryLoadError = useLibraryStore((s) => s.libraryLoadError);
@@ -230,24 +229,6 @@ function App() {
   const scanStatusText = useLibraryStore((s) => s.scanStatusText);
   const scanError = useLibraryStore((s) => s.scanError);
   const scanNotice = useLibraryStore((s) => s.scanNotice);
-
-  const handleEnterMiniPlayer = useCallback(() => {
-    setIsTransitioningToMini(true);
-    setTimeout(() => {
-      void runActionWithFeedback(() => showMiniPlayer(), {
-        failureMessage: "Couldn't open the mini player.",
-      }).finally(() => setIsTransitioningToMini(false));
-    }, 180);
-  }, []);
-
-  const handleEnterTheaterMode = useCallback(() => {
-    setIsTransitioningToTheater(true);
-    setTimeout(() => {
-      void runActionWithFeedback(() => showTheaterMode(), {
-        failureMessage: "Couldn't open theater mode.",
-      }).finally(() => setIsTransitioningToTheater(false));
-    }, 180);
-  }, []);
 
   useEffect(() => {
     if (!isLinux) return;
@@ -449,7 +430,11 @@ function App() {
         writeAutoScanTimestamp(Date.now());
       } else if (isAutoScanDue(Number(savedAutoScan))) {
         void scanLibrary()
-          .then(() => writeAutoScanTimestamp(Date.now()))
+          .then((result) => {
+            if (isCleanScanCompletion(result)) {
+              writeAutoScanTimestamp(Date.now());
+            }
+          })
           .catch((err) => {
             notifyActionFailure(err, "Couldn't scan your library.");
             console.error("Auto-scan failed:", err);
@@ -582,8 +567,8 @@ function App() {
           </div>
           {currentTrack && (
             <PlayerBar
-              onMiniPlayer={handleEnterMiniPlayer}
-              onTheaterMode={handleEnterTheaterMode}
+              onMiniPlayer={startEnterMiniPlayer}
+              onTheaterMode={startEnterTheaterMode}
             />
           )}
         </div>
