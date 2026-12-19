@@ -4,7 +4,7 @@ use super::*;
 /// lock after a duplicate merge commits. Any playback action that slipped into
 /// the rekey/commit window may have installed a pre-commit duplicate row or a
 /// survivor row with pre-merge metadata.
-pub(crate) fn reconcile_playback_tracks_after_commit(
+pub(super) fn reconcile_playback_tracks_after_commit(
     player: &AudioPlayer,
     queue: &QueueState,
     replacements: &HashMap<String, Track>,
@@ -21,7 +21,7 @@ pub(crate) fn reconcile_playback_tracks_after_commit_for_tests(
     reconcile_playback_tracks_after_commit(player, queue, replacements).map(|_| ())
 }
 
-pub(crate) fn reconcile_committed_playback_tracks_with_publish(
+pub(super) fn reconcile_committed_playback_tracks_with_publish(
     player: &AudioPlayer,
     queue: &QueueState,
     replacements: &HashMap<String, Track>,
@@ -48,7 +48,7 @@ pub(crate) fn reconcile_committed_playback_tracks_for_tests(
     reconcile_committed_playback_tracks_with_publish(player, queue, replacements, |_| publish())
 }
 
-pub(crate) fn apply_playback_alias_merge<T>(
+pub(super) fn apply_playback_alias_merge<T>(
     player: &AudioPlayer,
     queue: &QueueState,
     replacements: &HashMap<String, Track>,
