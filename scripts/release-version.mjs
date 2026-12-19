@@ -38,8 +38,7 @@ function readXmlAttribute(attributes, name) {
 // AppStream lists the current release first. Only its version and date are
 // part of the release guard; older release entries may remain in the file.
 function releaseMetadata(content) {
-  const withoutComments = content.replace(/<!--[\s\S]*?-->/g, "");
-  const releases = withoutComments.match(
+  const releases = content.match(
     /<releases(?:\s[^>]*)?>([\s\S]*?)<\/releases>/,
   );
   if (!releases) throw new Error("missing <releases> element");
