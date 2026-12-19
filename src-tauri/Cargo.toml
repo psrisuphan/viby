@@ -53,7 +53,7 @@ symphonia = { version = "0.5.4", default-features = false, features = [
   "vorbis",
   "wav",
 ] }
-cpal = "0.15.3"
+cpal = "0.17.1"
 
 # Audio metadata/tag reading — unified API for ID3, Vorbis, MP4, etc.
 lofty = "0.22"
