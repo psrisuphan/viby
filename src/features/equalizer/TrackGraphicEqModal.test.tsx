@@ -30,6 +30,7 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
 }));
 
 import { useUiStore } from "../../app/state/uiStore";
+import { useToastStore } from "../../shared/state/toastStore";
 import { usePlayerStore } from "../playback/playerStore";
 import TrackGraphicEqModal from "./TrackGraphicEqModal";
 
@@ -93,6 +94,11 @@ beforeEach(() => {
   mocks.save.mockReset();
   useUiStore.setState({ isSettingsOpen: false, settingsInitialTab: "general" });
   usePlayerStore.setState({ currentTrack: track });
+  useToastStore.setState({
+    toasts: [],
+    currentAnnouncement: null,
+    pendingAnnouncements: [],
+  });
 });
 
 afterEach(() => {
@@ -114,6 +120,49 @@ describe("TrackGraphicEqModal preview semantics", () => {
       ),
     );
     expect(mocks.clear).not.toHaveBeenCalled();
+  });
+
+  it("shows user-visible feedback when the preview fails during editing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.preview.mockRejectedValue(new Error("backend down"));
+    renderModal(savedOverride(true));
+
+    await waitFor(() =>
+      expect(
+        useToastStore
+          .getState()
+          .toasts.some(
+            (toast) =>
+              toast.type === "error" &&
+              toast.message.includes("Couldn't preview track EQ settings."),
+          ),
+      ).toBe(true),
+    );
+  });
+
+  it("shows user-visible feedback when restoring global EQ fails after toggling off", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    renderModal(savedOverride(true));
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+    mocks.clear.mockRejectedValue(new Error("backend down"));
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        useToastStore
+          .getState()
+          .toasts.some(
+            (toast) =>
+              toast.type === "error" &&
+              toast.message.includes(
+                "Couldn't restore global EQ for this track.",
+              ),
+          ),
+      ).toBe(true),
+    );
   });
 
   it("clears the track override when the user toggles override off", async () => {

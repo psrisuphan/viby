@@ -12,7 +12,10 @@ import {
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Track, TrackEqOverride } from "../../shared/types";
-import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import {
+  notifyActionFailure,
+  runActionWithFeedback,
+} from "../../shared/utils/actionFeedback";
 import {
   isCurrentTrack,
   type TrackEqOverrideLoadState,
@@ -165,10 +168,19 @@ export default function TrackGraphicEqModal({
             trackOverride.preamp_db,
             trackOverride.gains,
           ),
-        ).catch((err) => console.error("Failed to preview track EQ:", err));
+        ).catch((err) => {
+          console.error("Failed to preview track EQ:", err);
+          notifyActionFailure(err, "Couldn't preview track EQ settings.");
+        });
       } else {
         enqueueTrackEqOperation(() => clearTrackEqOverride(track.id)).catch(
-          (err) => console.error("Failed to restore global EQ:", err),
+          (err) => {
+            console.error("Failed to restore global EQ:", err);
+            notifyActionFailure(
+              err,
+              "Couldn't restore global EQ for this track.",
+            );
+          },
         );
       }
       return;
@@ -176,7 +188,10 @@ export default function TrackGraphicEqModal({
 
     enqueueTrackEqOperation(() =>
       previewTrackEqOverride(track.id, enabled, preamp, gains),
-    ).catch((err) => console.error("Failed to preview track EQ:", err));
+    ).catch((err) => {
+      console.error("Failed to preview track EQ:", err);
+      notifyActionFailure(err, "Couldn't preview track EQ settings.");
+    });
   }, [
     track.id,
     enabled,

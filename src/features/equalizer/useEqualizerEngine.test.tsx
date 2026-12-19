@@ -142,6 +142,92 @@ describe("useEqualizerEngine", () => {
     ]);
   });
 
+  it("surfaces a curve load failure and clears it after a successful reload", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.getTargetCurves.mockRejectedValueOnce(new Error("backend down"));
+    const { result } = renderHook(() => useEqualizerEngine());
+
+    await waitFor(() =>
+      expect(result.current.curveLoadError).toContain("target curves"),
+    );
+    expect(
+      useToastStore
+        .getState()
+        .toasts.some(
+          (toast) =>
+            toast.type === "error" &&
+            toast.message.includes("Couldn't load target curves."),
+        ),
+    ).toBe(true);
+
+    await act(async () => {
+      await result.current.reloadCurves();
+    });
+
+    expect(result.current.curveLoadError).toBeNull();
+    expect(result.current.targets).toHaveLength(1);
+  });
+
+  it("does not report AutoEQ success when applying the EQ fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.runAutoEqBackend.mockResolvedValue({
+      preamp: -3,
+      bands: [band(400, 4)],
+    });
+    mocks.setPeq.mockRejectedValue(new Error("backend down"));
+    const { result } = renderHook(() => useEqualizerEngine());
+
+    await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+    await act(async () => {
+      await result.current.handleAutoEq();
+    });
+
+    const toasts = useToastStore.getState().toasts;
+    expect(
+      toasts.some(
+        (toast) =>
+          toast.type === "success" && toast.message.includes("AutoEQ: Matched"),
+      ),
+    ).toBe(false);
+    expect(
+      toasts.some(
+        (toast) =>
+          toast.type === "error" &&
+          toast.message.includes("Couldn't apply EQ settings."),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not report an EQ import success when applying the EQ fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.pickEqFilterFile.mockResolvedValue({
+      name: "filters.txt",
+      content: "Preamp: -2 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.4",
+    });
+    mocks.setPeq.mockRejectedValue(new Error("backend down"));
+    const { result } = renderHook(() => useEqualizerEngine());
+
+    await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+    await act(async () => {
+      await result.current.handleImportEq();
+    });
+
+    const toasts = useToastStore.getState().toasts;
+    expect(
+      toasts.some(
+        (toast) =>
+          toast.type === "success" && toast.message.includes("Imported"),
+      ),
+    ).toBe(false);
+    expect(
+      toasts.some(
+        (toast) =>
+          toast.type === "error" &&
+          toast.message.includes("Couldn't apply EQ settings."),
+      ),
+    ).toBe(true);
+  });
+
   it("ignores a pending AutoEQ result after the optimizer config changes", async () => {
     const request = deferred<{ preamp: number; bands: PeqBand[] }>();
     mocks.runAutoEqBackend.mockReturnValueOnce(request.promise);

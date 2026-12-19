@@ -81,6 +81,8 @@ export default function EqualizerTab({
     targets,
     measurements,
     loadHeadphoneMeasurements,
+    curveLoadError,
+    reloadCurves,
     selectedTargetCurves,
     selectedMeasurementCurves,
     canAutoEq,
@@ -356,6 +358,19 @@ export default function EqualizerTab({
                   <span>Import</span>
                 </button>
               </div>
+
+              {curveLoadError && (
+                <div className="eq-curve-load-error" role="alert">
+                  <span>{curveLoadError}</span>
+                  <button
+                    type="button"
+                    className="eq-pill"
+                    onClick={() => void reloadCurves()}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
 
               <div className="eq-peq-measurements-list-wrapper scrollbar-host">
                 <div

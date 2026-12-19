@@ -65,36 +65,53 @@ export function useEqualizerEngine() {
   const [draftName, setDraftName] = useState("");
   const [targets, setTargets] = useState<TargetCurve[]>([]);
   const [measurements, setMeasurements] = useState<TargetCurve[]>([]);
+  const [targetCurveLoadError, setTargetCurveLoadError] = useState<
+    string | null
+  >(null);
+  const [measurementCurveLoadError, setMeasurementCurveLoadError] = useState<
+    string | null
+  >(null);
+  const curveLoadError = targetCurveLoadError ?? measurementCurveLoadError;
 
-  const loadHeadphoneMeasurements = useCallback(() => {
-    getHeadphoneMeasurements()
-      .then((res) => {
-        const normalized = res.map((c) => ({
-          name: c.name,
-          points: normalizeEqCurveAt1k(c.points),
-        }));
-        setMeasurements(normalized);
-      })
-      .catch((err) =>
-        console.error("Failed to load headphone measurements:", err),
-      );
+  const loadTargetCurves = useCallback(async () => {
+    try {
+      const res = await getTargetCurves();
+      const normalized = res.map((c) => ({
+        name: c.name,
+        points: normalizeEqCurveAt1k(c.points),
+      }));
+      setTargets(normalized);
+      setTargetCurveLoadError(null);
+    } catch (err) {
+      console.error("Failed to load target curves:", err);
+      setTargetCurveLoadError("Couldn't load target curves.");
+      notifyActionFailure(err, "Couldn't load target curves.");
+    }
   }, []);
 
-  useEffect(() => {
-    // 1. Load built-in Reference Targets
-    getTargetCurves()
-      .then((res) => {
-        const normalized = res.map((c) => ({
-          name: c.name,
-          points: normalizeEqCurveAt1k(c.points),
-        }));
-        setTargets(normalized);
-      })
-      .catch((err) => console.error("Failed to load target curves:", err));
+  const loadHeadphoneMeasurements = useCallback(async () => {
+    try {
+      const res = await getHeadphoneMeasurements();
+      const normalized = res.map((c) => ({
+        name: c.name,
+        points: normalizeEqCurveAt1k(c.points),
+      }));
+      setMeasurements(normalized);
+      setMeasurementCurveLoadError(null);
+    } catch (err) {
+      console.error("Failed to load headphone measurements:", err);
+      setMeasurementCurveLoadError("Couldn't load headphone measurements.");
+      notifyActionFailure(err, "Couldn't load headphone measurements.");
+    }
+  }, []);
 
-    // 2. Load Headphone Measurements
-    loadHeadphoneMeasurements();
-  }, [loadHeadphoneMeasurements]);
+  const reloadCurves = useCallback(async () => {
+    await Promise.all([loadTargetCurves(), loadHeadphoneMeasurements()]);
+  }, [loadTargetCurves, loadHeadphoneMeasurements]);
+
+  useEffect(() => {
+    void reloadCurves();
+  }, [reloadCurves]);
 
   const toggleTarget = (name: string) => {
     setSelectedTargets((prev) =>
@@ -307,7 +324,12 @@ export function useEqualizerEngine() {
 
       const bands = setPeqBands(result.bands);
       setEqPreamp(result.preamp);
-      pushPeq({ bands, preamp: result.preamp });
+      try {
+        await pushPeq({ bands, preamp: result.preamp });
+      } catch {
+        // pushPeq already reported the apply failure; don't claim success.
+        return;
+      }
 
       useToastStore
         .getState()
@@ -340,7 +362,12 @@ export function useEqualizerEngine() {
 
       const bands = setPeqBands(parsed.bands);
       setEqPreamp(parsed.preamp);
-      pushPeq({ bands, preamp: parsed.preamp });
+      try {
+        await pushPeq({ bands, preamp: parsed.preamp });
+      } catch {
+        // pushPeq already reported the apply failure; don't claim success.
+        return;
+      }
 
       useToastStore
         .getState()
@@ -356,11 +383,19 @@ export function useEqualizerEngine() {
 
   const pushGeq = useCallback(
     (o?: Partial<{ enabled: boolean; preamp: number; gains: number[] }>) => {
-      setEq(
-        o?.enabled ?? eqEnabled,
-        o?.preamp ?? eqPreamp,
-        o?.gains ?? eqGains,
+      const result = Promise.resolve(
+        setEq(
+          o?.enabled ?? eqEnabled,
+          o?.preamp ?? eqPreamp,
+          o?.gains ?? eqGains,
+        ),
       );
+      // Fire-and-forget callers (drag/slider) rely on this catch; discrete
+      // callers awaiting the returned promise still see the rejection.
+      result.catch((err) =>
+        notifyActionFailure(err, "Couldn't apply EQ settings."),
+      );
+      return result;
     },
     [eqEnabled, eqPreamp, eqGains],
   );
@@ -368,17 +403,23 @@ export function useEqualizerEngine() {
   const pushPeq = useCallback(
     (o?: Partial<{ enabled: boolean; preamp: number; bands: PeqBand[] }>) => {
       const bands = o?.bands ?? peqBands;
-      setPeq(
-        o?.enabled ?? eqEnabled,
-        o?.preamp ?? eqPreamp,
-        bands.map((b) => ({
-          enabled: b.enabled,
-          filter_type: b.filterType,
-          freq: b.freq,
-          gain: b.gain,
-          q: b.q,
-        })),
+      const result = Promise.resolve(
+        setPeq(
+          o?.enabled ?? eqEnabled,
+          o?.preamp ?? eqPreamp,
+          bands.map((b) => ({
+            enabled: b.enabled,
+            filter_type: b.filterType,
+            freq: b.freq,
+            gain: b.gain,
+            q: b.q,
+          })),
+        ),
       );
+      result.catch((err) =>
+        notifyActionFailure(err, "Couldn't apply EQ settings."),
+      );
+      return result;
     },
     [eqEnabled, eqPreamp, peqBands],
   );
@@ -503,6 +544,9 @@ export function useEqualizerEngine() {
     targets,
     measurements,
     loadHeadphoneMeasurements,
+    loadTargetCurves,
+    curveLoadError,
+    reloadCurves,
     selectedTargetCurves,
     selectedMeasurementCurves,
     canAutoEq,

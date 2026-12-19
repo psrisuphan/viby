@@ -267,6 +267,43 @@ describe("SearchModal stale responses", () => {
     }
   });
 
+  it("shows an alert and retries the same query after a search failure", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(searchLibrary)
+        .mockRejectedValueOnce(new Error("backend unavailable"))
+        .mockResolvedValueOnce(searchResults);
+      render(<SearchModal />);
+      const input = screen.getByRole("textbox", {
+        name: "Search all songs, albums, and artists",
+      });
+
+      fireEvent.change(input, { target: { value: "Quiet River" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(searchLibrary).toHaveBeenCalledTimes(1);
+
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain('Search failed for "Quiet River"');
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+
+      expect(searchLibrary).toHaveBeenCalledTimes(2);
+      expect(searchLibrary).toHaveBeenLastCalledWith("Quiet River");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Play River Song" }),
+      ).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores a response that resolves after unmount", async () => {
     vi.useFakeTimers();
     const consoleError = vi
