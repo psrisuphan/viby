@@ -348,3 +348,69 @@ fn track_override_publishes_profile_before_single_generation_bump() {
     assert_eq!(inherited.preamp_db, 1.0);
     assert_eq!(inherited.gains_db, [2.0; BAND_COUNT]);
 }
+
+#[test]
+fn oversampling_applies_filters_at_upsampled_rate() {
+    let sr = 44_100u32;
+    let n = sr as usize * 2;
+    let samples: Vec<f32> = (0..n)
+        .map(|i| (2.0 * std::f32::consts::PI * 10_000.0 * i as f32 / sr as f32).sin() * 0.25)
+        .collect();
+    let rms_with_oversampling = |oversampling: u8| -> f32 {
+        let params = Arc::new(EqParams::new());
+        params.set_oversampling(oversampling);
+        let mut bands = std::array::from_fn(|_| (false, 0u8, 1000f32, 0f32, 1f32));
+        bands[3] = (true, 0, 16_000.0, 12.0, 1.0);
+        params.set_peq(true, 0.0, bands);
+        let eq = EqSource::new(
+            TestSource {
+                data: samples.clone().into_iter(),
+                sr,
+            },
+            params,
+        );
+        let out: Vec<f32> = eq.skip(16_384).collect();
+        (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt()
+    };
+
+    let rms_1x = rms_with_oversampling(1);
+    let rms_4x = rms_with_oversampling(4);
+    assert!(
+        rms_4x > rms_1x * 1.35,
+        "4x oversampling should apply the 16 kHz PEQ at 176.4 kHz: 1x={rms_1x}, 4x={rms_4x}"
+    );
+}
+
+#[test]
+fn live_param_change_is_picked_up_with_oversampling() {
+    let sr = 44_100u32;
+    let params = Arc::new(EqParams::new());
+    params.set_oversampling(4);
+    params.set(true, 0.0, [0f32; BAND_COUNT]);
+
+    let samples: Vec<f32> = (0..sr as usize * 2)
+        .map(|i| (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin() * 0.5)
+        .collect();
+    let mut eq = EqSource::new(
+        TestSource {
+            data: samples.into_iter(),
+            sr,
+        },
+        Arc::clone(&params),
+    );
+
+    for _ in 0..sr as usize / 2 {
+        eq.next();
+    }
+
+    let mut gains = [0f32; BAND_COUNT];
+    gains[5] = 12.0;
+    params.set(true, 0.0, gains);
+
+    for _ in 0..sr as usize / 2 {
+        eq.next();
+    }
+    let out: Vec<f32> = (0..sr as usize / 2).filter_map(|_| eq.next()).collect();
+    let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
+    assert!(rms > 0.8, "live oversampled change not applied, rms={rms}");
+}
