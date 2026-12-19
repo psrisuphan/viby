@@ -209,6 +209,28 @@ pub(crate) fn clamp_window_axis(position: i32, size: u32, area_start: i32, area_
     position.clamp(min_position, max_position) as i32
 }
 
+/// Persist a webview window's geometry. Used to flush the main window's
+/// geometry when a secondary (mini/theater) window is the one closing and
+/// the app is exiting: `Manager::get_window` is behind Tauri's `unstable`
+/// feature, while the main window is reachable as a webview window.
+pub(crate) fn persist_webview_window_state<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    force: bool,
+) {
+    let Some(state) = capture_webview_window_state(window) else {
+        return;
+    };
+    if window
+        .app_handle()
+        .try_state::<WindowStateWriteThrottle>()
+        .map(|throttle| throttle.allow(force))
+        .unwrap_or(force)
+        && let Err(error) = save_window_state(state)
+    {
+        eprintln!("[Viby] Failed to persist window state: {error}");
+    }
+}
+
 pub(crate) fn persist_window_state<R: tauri::Runtime>(window: &tauri::Window<R>, force: bool) {
     if window.is_maximized().unwrap_or(false)
         || window.is_fullscreen().unwrap_or(false)

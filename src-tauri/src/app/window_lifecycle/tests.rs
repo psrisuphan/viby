@@ -32,6 +32,27 @@ fn rejects_window_state_below_minimum_dimensions() {
 }
 
 #[test]
+fn main_close_with_close_to_tray_off_exits_app() {
+    assert_eq!(close_action("main", false), CloseAction::ExitApp);
+}
+
+#[test]
+fn secondary_close_with_close_to_tray_off_exits_app() {
+    assert_eq!(close_action("mini", false), CloseAction::ExitApp);
+    assert_eq!(close_action("theater", false), CloseAction::ExitApp);
+}
+
+#[test]
+fn close_with_close_to_tray_on_hides_without_exiting() {
+    assert_eq!(close_action("main", true), CloseAction::HideMainToTray);
+    assert_eq!(close_action("mini", true), CloseAction::HideSecondaryWindow);
+    assert_eq!(
+        close_action("theater", true),
+        CloseAction::HideSecondaryWindow
+    );
+}
+
+#[test]
 fn throttles_resize_writes_but_allows_close_flush() {
     let throttle = WindowStateWriteThrottle::default();
 
