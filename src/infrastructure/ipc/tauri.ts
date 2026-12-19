@@ -20,6 +20,7 @@ import type {
   ArtworkPayload,
   AutoEqResult,
   BackgroundAppStatus,
+  DiagnosticsSnapshot,
   NativeWindowTheme,
   NormalizationAnalysisStatus,
   PeqBandParam,
@@ -285,6 +286,14 @@ export async function setDiscordRpcQualityEnabled(
   enabled: boolean,
 ): Promise<void> {
   return commands.setDiscordRpcQualityEnabled(enabled);
+}
+
+export async function setDiagnosticsEnabled(enabled: boolean): Promise<void> {
+  return discardResult(commands.setDiagnosticsEnabled(enabled));
+}
+
+export async function getDiagnosticsSnapshot(): Promise<DiagnosticsSnapshot> {
+  return commands.getDiagnosticsSnapshot();
 }
 
 export async function getBackgroundAppStatus(): Promise<BackgroundAppStatus> {

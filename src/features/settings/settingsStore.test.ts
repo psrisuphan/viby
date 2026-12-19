@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   analyzeMissingNormalization: vi.fn(),
   setBackgroundAppEnabled: vi.fn(),
+  setDiagnosticsEnabled: vi.fn(),
   setDiscordRpcEnabled: vi.fn(),
   setDiscordRpcQualityEnabled: vi.fn(),
   setGpuAcceleration: vi.fn(),
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../infrastructure/ipc/tauri", () => ({
   analyzeMissingNormalization: mocks.analyzeMissingNormalization,
   setBackgroundAppEnabled: mocks.setBackgroundAppEnabled,
+  setDiagnosticsEnabled: mocks.setDiagnosticsEnabled,
   setDiscordRpcEnabled: mocks.setDiscordRpcEnabled,
   setDiscordRpcQualityEnabled: mocks.setDiscordRpcQualityEnabled,
   setGpuAcceleration: mocks.setGpuAcceleration,
@@ -36,6 +38,7 @@ describe("SETTINGS_STORAGE_KEY", () => {
 const backendMocks = [
   mocks.analyzeMissingNormalization,
   mocks.setBackgroundAppEnabled,
+  mocks.setDiagnosticsEnabled,
   mocks.setDiscordRpcEnabled,
   mocks.setDiscordRpcQualityEnabled,
   mocks.setGpuAcceleration,
@@ -68,6 +71,7 @@ beforeEach(() => {
     discordRpcEnabled: false,
     discordRpcQualityEnabled: false,
     rendererSuspensionEnabled: false,
+    diagnosticsEnabled: false,
   });
 });
 
@@ -136,6 +140,15 @@ const rollbackCases = [
     previous: false,
     next: true,
     failureMessage: "Could not change background renderer suspension.",
+  },
+  {
+    name: "diagnostics sharing",
+    mock: mocks.setDiagnosticsEnabled,
+    trigger: () => useSettingsStore.getState().setDiagnosticsEnabled(true),
+    read: () => useSettingsStore.getState().diagnosticsEnabled,
+    previous: false,
+    next: true,
+    failureMessage: "Could not change diagnostics sharing.",
   },
 ];
 
