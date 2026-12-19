@@ -1,14 +1,14 @@
 import { Check, ChevronDown } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
-  useEffect,
-  useLayoutEffect,
+  useCallback,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { useDialogPortalOwner } from "./AccessibleDialog";
 import { handleMenuNavigation } from "./menuKeyboard";
+import { useAnchoredMenu } from "./useAnchoredMenu";
 import "./Dropdown.css";
 
 export interface DropdownOption {
@@ -25,14 +25,6 @@ interface DropdownProps {
   className?: string;
 }
 
-const OFFSCREEN: React.CSSProperties = {
-  position: "fixed",
-  top: -9999,
-  left: -9999,
-  pointerEvents: "none",
-  zIndex: 9999,
-};
-
 export default function Dropdown({
   value,
   options,
@@ -43,16 +35,23 @@ export default function Dropdown({
 }: DropdownProps) {
   const dialogOwner = useDialogPortalOwner();
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const closeMenu = useCallback(() => setOpen(false), []);
+  const {
+    rootRef: ref,
+    triggerRef,
+    menuRef,
+    menuStyle,
+  } = useAnchoredMenu({
+    open,
+    onClose: closeMenu,
+    matchTriggerWidth: true,
+  });
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const selected = options.find((o) => o.value === value);
   const selectedIndex = Math.max(
     0,
     options.findIndex((option) => option.value === value),
   );
-  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>(OFFSCREEN);
 
   const focusOption = (index: number) => {
     optionRefs.current[index]?.focus();
@@ -62,77 +61,6 @@ export default function Dropdown({
     setOpen(true);
     requestAnimationFrame(() => focusOption(index));
   };
-
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !menuRef.current) {
-      setMenuStyle(OFFSCREEN);
-      return;
-    }
-
-    const MENU_GAP = 6;
-
-    const updatePosition = () => {
-      if (!triggerRef.current || !menuRef.current) return;
-      const triggerRect = triggerRef.current.getBoundingClientRect();
-      const menuRect = menuRef.current.getBoundingClientRect();
-
-      const spaceBelow = window.innerHeight - triggerRect.bottom;
-      const spaceAbove = triggerRect.top;
-      const openUp =
-        spaceBelow < menuRect.height + MENU_GAP && spaceAbove > spaceBelow;
-
-      const menuTop = openUp
-        ? triggerRect.top - menuRect.height - MENU_GAP
-        : triggerRect.bottom + MENU_GAP;
-
-      const maxLeft = window.innerWidth - menuRect.width;
-      const menuLeft = Math.min(triggerRect.left, Math.max(0, maxLeft));
-
-      setMenuStyle({
-        position: "fixed",
-        top: menuTop,
-        left: menuLeft,
-        width: triggerRect.width,
-        pointerEvents: "none",
-        zIndex: 9999,
-      });
-    };
-
-    updatePosition();
-
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-    };
-  }, [open, options.length]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      const clickedTriggerOrContainer =
-        ref.current && ref.current.contains(e.target as Node);
-      const clickedMenu =
-        menuRef.current && menuRef.current.contains(e.target as Node);
-      if (!clickedTriggerOrContainer && !clickedMenu) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
 
   const handleTriggerKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
