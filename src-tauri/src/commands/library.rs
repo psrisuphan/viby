@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -704,17 +703,11 @@ fn collect_scan_candidates(
             continue;
         }
         let path = Path::new(file_path);
-        let file_meta = std::fs::metadata(path).ok();
-        let file_size = file_meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-        let file_modified_unix = file_meta
-            .and_then(|m| m.modified().ok())
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs() as i64);
+        let fingerprint = metadata::FileFingerprint::for_path(path);
 
         match existing {
             Some(existing)
-                if existing.file_size == file_size
-                    && existing.file_modified_unix == file_modified_unix => {}
+                if fingerprint.matches_stored(existing.file_size, existing.file_modified_unix) => {}
             Some(existing) => candidates.push(ScanCandidate {
                 path: file_path.clone(),
                 id: existing.id.clone(),

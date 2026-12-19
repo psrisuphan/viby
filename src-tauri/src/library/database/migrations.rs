@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Result as SqlResult};
 use std::path::{Path, PathBuf};
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 pub(super) fn schema_version(conn: &Connection) -> SqlResult<u32> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -471,6 +471,35 @@ where
             }),
             version,
             7,
+            backup_path.as_deref(),
+        )?;
+        version = 7;
+    }
+
+    if version < 8 {
+        // file_modified_unix changes unit from whole seconds to nanoseconds
+        // so a same-size edit within one second is detected by the scan
+        // fingerprint. Scaling preserves each row's second; the first scan
+        // after upgrading re-reads files whose real mtime has a sub-second
+        // part (one-time), after which the stored nanosecond value is exact.
+        // Out-of-range values become NULL so they are re-read instead of
+        // overflowing.
+        with_migration_context(
+            apply_migration(conn, 8, |tx| {
+                tx.execute_batch(
+                    "
+                UPDATE tracks
+                SET file_modified_unix = CASE
+                    WHEN file_modified_unix BETWEEN -9223372036 AND 9223372036
+                    THEN file_modified_unix * 1000000000
+                    ELSE NULL
+                END
+                WHERE file_modified_unix IS NOT NULL;
+                ",
+                )
+            }),
+            version,
+            8,
             backup_path.as_deref(),
         )?;
     }
