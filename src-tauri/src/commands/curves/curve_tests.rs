@@ -226,3 +226,109 @@ fn dev_measurement_directories_are_disabled_in_packaged_builds() {
         ]
     );
 }
+
+#[test]
+fn pass2_measurement_save_must_round_trip() {
+    let dir = temp_curve_dir("roundtrip");
+    let points = (0..super::MAX_CURVE_POINTS)
+        .map(|i| (10000.125 + i as f32 / 32.0, -0.012345678_f32))
+        .collect();
+    let saved = super::save_headphone_measurement(&dir, "Curve", points);
+    let file = dir.join("Curve.txt");
+    let len = std::fs::metadata(&file)
+        .map(|m| m.len())
+        .unwrap_or_default();
+    let loaded = read_curve_file(&file);
+    if file.exists() {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+    if saved.is_ok() {
+        assert!(
+            loaded.is_ok(),
+            "saved {len} bytes, load error {:?}",
+            loaded.err()
+        );
+    }
+}
+
+#[test]
+fn measurement_at_exact_file_size_limit_round_trips() {
+    // 91,181 copies of the 22-byte line "10000.125 -0.012345678" joined by
+    // newlines total MAX_CURVE_FILE_BYTES + 10; the final gain "10" is
+    // 10 bytes shorter than "-0.012345678", landing exactly on the limit.
+    let mut points = vec![(10000.125_f32, -0.012345678_f32); 91_181];
+    *points.last_mut().unwrap() = (10000.125, 10.0);
+    assert_eq!(
+        super::serialize_curve_points(&points).len() as u64,
+        super::MAX_CURVE_FILE_BYTES
+    );
+
+    let dir = temp_curve_dir("exact-limit");
+    let saved = super::save_headphone_measurement(&dir, "Exact", points);
+    let file = dir.join("Exact.txt");
+    let len = std::fs::metadata(&file)
+        .map(|m| m.len())
+        .unwrap_or_default();
+    let loaded = read_curve_file(&file);
+    if file.exists() {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+
+    if let Err(error) = &saved {
+        panic!("measurement at the limit should save: {error}");
+    }
+    assert_eq!(len, super::MAX_CURVE_FILE_BYTES);
+    let (_, loaded_points) = loaded.unwrap();
+    assert_eq!(loaded_points.len(), 91_181);
+    assert_eq!(loaded_points[0], (10000.125, -0.012345678));
+    assert_eq!(loaded_points[91_180], (10000.125, 10.0));
+}
+
+#[test]
+fn measurement_one_byte_over_file_size_limit_is_rejected_without_file() {
+    // Same construction as the exact-limit case, but the final gain "0.1"
+    // is only 9 bytes shorter, leaving the serialized curve one byte over.
+    let mut points = vec![(10000.125_f32, -0.012345678_f32); 91_181];
+    *points.last_mut().unwrap() = (10000.125, 0.1);
+    assert_eq!(
+        super::serialize_curve_points(&points).len() as u64,
+        super::MAX_CURVE_FILE_BYTES + 1
+    );
+
+    let dir = temp_curve_dir("over-limit");
+    let error = super::save_headphone_measurement(&dir, "Over", points)
+        .err()
+        .expect("over-limit measurement should be rejected");
+    let file = dir.join("Over.txt");
+    let file_exists = file.exists();
+    let entry_count = std::fs::read_dir(&dir).unwrap().count();
+    std::fs::remove_dir(dir).unwrap();
+
+    assert!(error.contains("2 MB"), "{error}");
+    assert!(!file_exists);
+    assert_eq!(entry_count, 0);
+}
+
+#[test]
+fn copy_rejects_oversized_curve_file_without_creating_destination() {
+    let root = temp_curve_dir("copy-oversized");
+    let source_dir = root.join("source");
+    let dest_dir = root.join("dest");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::create_dir_all(&dest_dir).unwrap();
+    let source = source_dir.join("Oversized.txt");
+    let file = std::fs::File::create(&source).unwrap();
+    file.set_len(super::MAX_CURVE_FILE_BYTES + 1).unwrap();
+    drop(file);
+
+    let error =
+        super::copy_curve_file_without_overwrite(&source, &dest_dir, "Oversized", "target curve")
+            .unwrap_err();
+    let dest_exists = dest_dir.join("Oversized.txt").exists();
+    std::fs::remove_dir_all(root).unwrap();
+
+    assert!(error.contains("2 MB"), "{error}");
+    assert!(!dest_exists);
+}

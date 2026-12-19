@@ -46,11 +46,16 @@ fn load_headphone_measurements(
                 .is_some_and(|ext| {
                     ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("csv")
                 });
-            if path.is_file()
-                && supported
-                && let Ok((name, points)) = read_curve_file(&path)
-            {
-                curves.entry(name).or_insert(points);
+            if path.is_file() && supported {
+                match read_curve_file(&path) {
+                    Ok((name, points)) => {
+                        curves.entry(name).or_insert(points);
+                    }
+                    Err(error) => eprintln!(
+                        "[Curves] Skipping unreadable curve file {}: {error}",
+                        path.display()
+                    ),
+                }
             }
         }
     }
@@ -63,6 +68,28 @@ fn load_headphone_measurements(
 const MAX_CURVE_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CURVE_POINTS: usize = 100_000;
 const MAX_CURVE_NAME_CHARS: usize = 120;
+
+fn curve_file_size_error(byte_len: u64) -> String {
+    format!(
+        "Curve must be a file no larger than 2 MB ({MAX_CURVE_FILE_BYTES} bytes; got {byte_len} bytes)"
+    )
+}
+
+fn ensure_curve_bytes_within_limit(byte_len: u64) -> Result<(), String> {
+    if byte_len > MAX_CURVE_FILE_BYTES {
+        Err(curve_file_size_error(byte_len))
+    } else {
+        Ok(())
+    }
+}
+
+fn serialize_curve_points(points: &[(f32, f32)]) -> String {
+    points
+        .iter()
+        .map(|(frequency, gain)| format!("{frequency} {gain}"))
+        .collect::<Vec<String>>()
+        .join("\n")
+}
 
 #[derive(serde::Serialize, specta::Type)]
 #[serde(transparent)]
@@ -155,9 +182,7 @@ fn read_curve_file(path: &std::path::Path) -> Result<(String, Vec<(f32, f32)>), 
     file.take(MAX_CURVE_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read file: {e}"))?;
-    if bytes.len() as u64 > MAX_CURVE_FILE_BYTES {
-        return Err("Curve must be a file no larger than 2 MB".to_string());
-    }
+    ensure_curve_bytes_within_limit(bytes.len() as u64)?;
     let content = String::from_utf8(bytes).map_err(|_| "Curve must be valid UTF-8".to_string())?;
     let points = parse_curve_points(&content);
     if points.is_empty() {
@@ -233,9 +258,13 @@ fn copy_curve_file_without_overwrite(
     let file_name = src_path
         .file_name()
         .ok_or_else(|| "Invalid file name".to_string())?;
+    let source_len = fs::metadata(src_path)
+        .map_err(|error| format!("Failed to copy file: {error}"))?
+        .len();
+    ensure_curve_bytes_within_limit(source_len)?;
     ensure_curve_name_available(dest_dir, name, kind)?;
     let dest_path = dest_dir.join(file_name);
-    let mut source =
+    let source =
         fs::File::open(src_path).map_err(|error| format!("Failed to copy file: {error}"))?;
     let mut dest = match fs::OpenOptions::new()
         .write(true)
@@ -248,9 +277,19 @@ fn copy_curve_file_without_overwrite(
         }
         Err(error) => return Err(format!("Failed to copy file: {error}")),
     };
-    if let Err(error) = std::io::copy(&mut source, &mut dest) {
-        let _ = fs::remove_file(&dest_path);
-        return Err(format!("Failed to copy file: {error}"));
+    use std::io::Read as _;
+
+    match std::io::copy(&mut source.take(MAX_CURVE_FILE_BYTES + 1), &mut dest) {
+        Ok(copied) => {
+            if let Err(error) = ensure_curve_bytes_within_limit(copied) {
+                let _ = fs::remove_file(&dest_path);
+                return Err(error);
+            }
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&dest_path);
+            return Err(format!("Failed to copy file: {error}"));
+        }
     }
     Ok(())
 }
@@ -331,8 +370,12 @@ fn load_target_curves(app: &tauri::AppHandle) -> Result<Vec<TargetCurve>, String
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Unknown".to_string());
 
-            if let Ok((_, points)) = read_curve_file(&path) {
-                imported.push(TargetCurve { name, points });
+            match read_curve_file(&path) {
+                Ok((_, points)) => imported.push(TargetCurve { name, points }),
+                Err(error) => eprintln!(
+                    "[Curves] Skipping unreadable curve file {}: {error}",
+                    path.display()
+                ),
             }
         }
     }
@@ -566,6 +609,8 @@ fn save_headphone_measurement(
 
     let name = name.trim();
     validate_measurement_input(name, &points)?;
+    let content = serialize_curve_points(&points);
+    ensure_curve_bytes_within_limit(content.len() as u64)?;
 
     if !measurements_dir.exists() {
         fs::create_dir_all(measurements_dir)
@@ -579,12 +624,6 @@ fn save_headphone_measurement(
     ensure_curve_name_available(measurements_dir, &safe_name, "headphone measurement")?;
     let file_name = format!("{}.txt", safe_name);
     let dest_path = measurements_dir.join(file_name);
-
-    let content = points
-        .iter()
-        .map(|(f, db)| format!("{} {}", f, db))
-        .collect::<Vec<String>>()
-        .join("\n");
 
     let mut file = match fs::OpenOptions::new()
         .write(true)
