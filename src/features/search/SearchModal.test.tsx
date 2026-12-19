@@ -269,9 +269,7 @@ describe("SearchModal stale responses", () => {
 
   it("shows an alert and retries the same query after a search failure", async () => {
     vi.useFakeTimers();
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       vi.mocked(searchLibrary)
         .mockRejectedValueOnce(new Error("backend unavailable"))
