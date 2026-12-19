@@ -1,22 +1,13 @@
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
-/// <reference types="vitest" />
-
-// @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 const browserTest = process.env.VIBY_BROWSER_TEST === "1";
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [
-    react({
-      babel: {
-        plugins: ["babel-plugin-react-compiler"],
-      },
-    }),
-  ],
+  plugins: [react()],
   resolve: browserTest
     ? {
         alias: {
