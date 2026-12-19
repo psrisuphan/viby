@@ -9,8 +9,10 @@ Release Drafter prepares notes, not approval to distribute.
    the last release. Move the approved entries under the new version and date.
 2. Set the same stable `X.Y.Z` in `package.json`, both root version fields in
    `package-lock.json`, `src-tauri/Cargo.toml`, the Viby package in
-   `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. Regenerate lockfiles
-   with their package managers and review the diff.
+   `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. Update the newest
+   `<release>` in `desktop/com.viby.app.metainfo.xml` to the same version and
+   the release date (`YYYY-MM-DD`), matching the changelog. Regenerate
+   lockfiles with their package managers and review the diff.
 3. Run `node scripts/release-version.mjs vX.Y.Z` with the proposed tag.
    Request the full matrix with the `release-bundle` PR label. Wait for
    applicable checks and automation; reviews are optional, but address any

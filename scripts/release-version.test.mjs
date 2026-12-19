@@ -16,12 +16,25 @@ const manifest = `[package]\nversion = "${version}" # release\nname = "viby"\n[d
 const vibyEntry = `[[package]]\nname = "viby"\nversion = "${version}"\n`;
 const cargoLock = `version = 4\n\n[[package]]\nname = "other"\nversion = "9.0.0"\n\n${vibyEntry}`;
 const npmLock = { version, packages: { "": { version } } };
+const metainfo = `<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.viby.app</id>
+  <releases>
+    <release version="${version}" date="2026-07-27">
+      <description>
+        <p>Current release.</p>
+      </description>
+    </release>
+  </releases>
+</component>
+`;
 const defaults = {
   "package.json": JSON.stringify({ version }),
   "package-lock.json": JSON.stringify(npmLock),
   "src-tauri/Cargo.toml": manifest,
   "src-tauri/Cargo.lock": cargoLock,
   "src-tauri/tauri.conf.json": JSON.stringify({ version }),
+  "desktop/com.viby.app.metainfo.xml": metainfo,
 };
 
 function fixture(t, overrides = {}) {
@@ -29,6 +42,7 @@ function fixture(t, overrides = {}) {
   t.after(() => rmSync(root, { force: true, recursive: true }));
   mkdirSync(join(root, "scripts"));
   mkdirSync(join(root, "src-tauri"));
+  mkdirSync(join(root, "desktop"));
   const script = join(root, "scripts", "release-version.mjs");
   copyFileSync(new URL("./release-version.mjs", import.meta.url), script);
   for (const [path, content] of Object.entries({ ...defaults, ...overrides })) {
@@ -66,6 +80,29 @@ test("rejects a different release tag and extra arguments", (t) => {
   const run = fixture(t);
   rejects(run("v1.2.4"), /does not match v1\.2\.3/);
   rejects(run("v1.2.3", "extra"), /Usage:/);
+});
+
+test("accepts AppStream release entries after the current release", (t) => {
+  const older = metainfo.replace(
+    "</releases>",
+    '    <release version="1.0.0" date="2025-01-01"></release>\n  </releases>',
+  );
+  const result = fixture(t, {
+    "desktop/com.viby.app.metainfo.xml": older,
+  })("v1.2.3");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1\.2\.3/);
+  assert.equal(result.stderr, "");
+});
+
+test("accepts a leap-day AppStream release date", (t) => {
+  const result = fixture(t, {
+    "desktop/com.viby.app.metainfo.xml": metainfo.replace(
+      "2026-07-27",
+      "2024-02-29",
+    ),
+  })();
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("rejects tags outside the exact vX.Y.Z form", (t) => {
@@ -115,6 +152,11 @@ const mismatches = [
     JSON.stringify({ version: "1.2.4" }),
     /tauri\.conf\.json version:/,
   ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace(version, "1.2.4"),
+    /metainfo\.xml release version:/,
+  ],
 ];
 
 for (const [path, content, diagnostic] of mismatches) {
@@ -161,6 +203,46 @@ const invalidInputs = [
   ],
   ["src-tauri/tauri.conf.json", "{", /src-tauri\/tauri\.conf\.json:/],
   ["src-tauri/tauri.conf.json", null, /src-tauri\/tauri\.conf\.json:.*ENOENT/],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace(`version="${version}" `, ""),
+    /metainfo\.xml release version:.*missing/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace(version, "01.2.3"),
+    /metainfo\.xml release version: expected X\.Y\.Z/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace('date="2026-07-27"', 'date="2026-7-27"'),
+    /metainfo\.xml release date: expected YYYY-MM-DD/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace('date="2026-07-27"', 'date="2025-02-29"'),
+    /metainfo\.xml release date: expected YYYY-MM-DD/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace(' date="2026-07-27"', ""),
+    /metainfo\.xml release date: expected YYYY-MM-DD, found missing/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace(/<releases>[\s\S]*<\/releases>/, ""),
+    /metainfo\.xml: missing <releases> element/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    metainfo.replace(/<release\b[\s\S]*<\/release>/, ""),
+    /metainfo\.xml: missing <release> element/,
+  ],
+  [
+    "desktop/com.viby.app.metainfo.xml",
+    null,
+    /desktop\/com\.viby\.app\.metainfo\.xml:.*ENOENT/,
+  ],
 ];
 
 for (const [index, [path, content, diagnostic]] of invalidInputs.entries()) {

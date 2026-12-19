@@ -71,7 +71,7 @@ jobs:
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
         if: steps.audit.outputs.required == 'true'
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.23.0
       - name: Audit Rust dependencies
         if: steps.audit.outputs.required == 'true'
         working-directory: src-tauri
