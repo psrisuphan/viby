@@ -23,6 +23,7 @@ interface DropdownProps {
   disabled?: boolean;
   placeholder?: string;
   className?: string;
+  ariaLabel?: string;
 }
 
 export default function Dropdown({
@@ -32,6 +33,7 @@ export default function Dropdown({
   disabled = false,
   placeholder = "Select…",
   className,
+  ariaLabel,
 }: DropdownProps) {
   const dialogOwner = useDialogPortalOwner();
   const [open, setOpen] = useState(false);
@@ -100,6 +102,7 @@ export default function Dropdown({
         onKeyDown={handleTriggerKeyDown}
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-label={ariaLabel}
       >
         <span>{selected?.label ?? placeholder}</span>
         <ChevronDown

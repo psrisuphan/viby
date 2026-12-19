@@ -66,6 +66,22 @@ describe("Dropdown keyboard navigation", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("applies ariaLabel as the trigger's accessible name", () => {
+    const onChange = vi.fn();
+    render(
+      <Dropdown
+        options={options}
+        value="b"
+        onChange={onChange}
+        ariaLabel="Filter type for band 2"
+      />,
+    );
+    const trigger = screen.getByRole("button", {
+      name: "Filter type for band 2",
+    });
+    expect(trigger.getAttribute("aria-label")).toBe("Filter type for band 2");
+  });
+
   it("keeps the listbox closed while the trigger is disabled", () => {
     const onChange = vi.fn();
     render(

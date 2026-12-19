@@ -144,6 +144,7 @@ export default function PeqPresetControls() {
     <div className="eq-peq-preset-dropdown-wrap">
       <Dropdown
         className="peq-preset-dropdown"
+        ariaLabel="PEQ preset"
         value={selectedPresetValue}
         options={peqPresets.map((p) => ({ value: p.name, label: p.name }))}
         placeholder="Select Preset..."
