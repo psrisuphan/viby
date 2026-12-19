@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn pause_respects_active_seek_guard() {
+    use crate::audio::player::initial_inner_state;
+    use crate::playback::preferences::PlaybackPreferences;
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut state = initial_inner_state(&PlaybackPreferences::default());
+    state.position_secs = 12.0;
+    state.seek_position_offset = 0.0;
+    state.sink_baseline_secs = 0.0;
+    state.seek_guard_until = Some(start + Duration::from_millis(50));
+
+    super::super::apply_pause_state(&mut state, 0.0, start + Duration::from_millis(10));
+
+    assert!(!state.is_playing);
+    assert_eq!(state.position_secs, 12.0);
+    assert_eq!(
+        state.seek_guard_until,
+        Some(start + Duration::from_millis(50))
+    );
+
+    super::super::apply_pause_state(&mut state, 12.5, start + Duration::from_millis(60));
+
+    assert!(!state.is_playing);
+    assert_eq!(state.position_secs, 12.5);
+    assert_eq!(state.seek_guard_until, None);
+}
+
+#[test]
 fn queued_commands_cannot_starve_a_due_state_publication() {
     let last_emit = Instant::now();
     assert!(!pending_state_emit_due(

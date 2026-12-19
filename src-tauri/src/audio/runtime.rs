@@ -495,6 +495,11 @@ fn update_position_from_sink(state: &mut AudioPlayerInner, sink_position_secs: f
     );
 }
 
+fn apply_pause_state(state: &mut AudioPlayerInner, sink_position_secs: f64, now: Instant) {
+    state.is_playing = false;
+    update_position_from_sink(state, sink_position_secs, now);
+}
+
 fn update_position_from_sink_fields(
     position_secs: &mut f64,
     sink_baseline_secs: f64,
@@ -1288,18 +1293,19 @@ impl AudioRuntime {
     }
 
     fn handle_pause(&mut self) {
+        let now = Instant::now();
         let paused_sink_position = self.session.as_mut().map(|active| {
             active.sink.pause();
-            self.paused_since = Some(Instant::now());
+            self.paused_since = Some(now);
             active.sink.get_pos().as_secs_f64()
         });
         let command_update = if let Ok(mut state) = self.inner.lock()
             && self.owns_state(&state)
         {
-            state.is_playing = false;
             if let Some(sink_position) = paused_sink_position {
-                state.position_secs =
-                    state.seek_position_offset + (sink_position - state.sink_baseline_secs);
+                apply_pause_state(&mut state, sink_position, now);
+            } else {
+                state.is_playing = false;
             }
             Some(())
         } else {
