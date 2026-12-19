@@ -21,9 +21,14 @@ function track(id: string): Track {
 }
 
 describe("mergeQueuePayload", () => {
-  const current = { tracks: [track("old")], currentIndex: 3 };
+  const current = {
+    tracks: [track("old")],
+    entryIds: [41],
+    currentIndex: 3,
+  };
   const incoming: QueuePayload = {
     tracks: [track("new")],
+    entry_ids: [42],
     current_index: 1,
     revision: 9,
   };
@@ -45,6 +50,7 @@ describe("mergeQueuePayload", () => {
       }),
     ).toEqual({
       tracks: incoming.tracks,
+      entry_ids: incoming.entry_ids,
       current_index: 3,
       revision: 9,
     });
@@ -58,8 +64,19 @@ describe("mergeQueuePayload", () => {
       }),
     ).toEqual({
       tracks: current.tracks,
+      entry_ids: current.entryIds,
       current_index: 1,
       revision: 9,
     });
+  });
+
+  it("keeps entry IDs paired with tracks when only the cursor applies", () => {
+    const merged = mergeQueuePayload(current, incoming, {
+      applyQueue: false,
+      applyCursor: true,
+    });
+    expect(merged.entry_ids).toHaveLength(merged.tracks.length);
+    expect(merged.entry_ids).toEqual(current.entryIds);
+    expect(merged.tracks).toEqual(current.tracks);
   });
 });

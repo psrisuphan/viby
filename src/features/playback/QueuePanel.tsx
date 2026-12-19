@@ -15,7 +15,7 @@ import {
   clearQueue,
   clearUpNext,
   playQueueIndex,
-  removeFromQueue,
+  removeQueueEntry,
   reorderQueue,
 } from "../../infrastructure/ipc/tauri";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
@@ -210,6 +210,8 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
   const setQueueOpen = useUiStore((s) => s.setQueueOpen);
   const isHomeOverlay = !compact && activeSection === "home";
   const tracks = useQueueStore((s) => s.tracks);
+  const entryIds = useQueueStore((s) => s.entryIds);
+  const queueRevision = useQueueStore((s) => s.revision);
   const currentIndex = useQueueStore((s) => s.currentIndex);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
@@ -310,11 +312,22 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
       failureMessage: "Couldn't clear upcoming tracks.",
     });
 
-  const handleRemove = (e: React.MouseEvent, index: number) => {
+  const handleRemove = (e: React.MouseEvent, entryId: number | undefined) => {
     e.stopPropagation();
-    return runActionWithFeedback(() => removeFromQueue(index), {
-      failureMessage: "Couldn't remove this track from the queue.",
-    });
+    // Remove by entry identity, never by rendered index: another window may
+    // have removed an earlier entry, shifting indices before this click
+    // reaches the backend. Without an entry ID there is nothing safe to do.
+    return runActionWithFeedback(
+      () =>
+        entryId === undefined
+          ? Promise.reject(
+              new Error("This queued track is no longer available."),
+            )
+          : removeQueueEntry(entryId),
+      {
+        failureMessage: "Couldn't remove this track from the queue.",
+      },
+    );
   };
 
   const handlePlay = (index: number) =>
@@ -329,7 +342,12 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
       const newIdxStr = (over.id as string).split("-").pop();
       if (oldIdxStr && newIdxStr) {
         void runActionWithFeedback(
-          () => reorderQueue(parseInt(oldIdxStr, 10), parseInt(newIdxStr, 10)),
+          () =>
+            reorderQueue(
+              parseInt(oldIdxStr, 10),
+              parseInt(newIdxStr, 10),
+              queueRevision,
+            ),
           { failureMessage: "Couldn't reorder the queue." },
         );
       }
@@ -529,7 +547,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                             e.stopPropagation();
                             handlePlay(actualIdx);
                           }}
-                          onRemove={(e) => handleRemove(e, actualIdx)}
+                          onRemove={(e) => handleRemove(e, entryIds[actualIdx])}
                           showDragHandle={true}
                         />
                       );

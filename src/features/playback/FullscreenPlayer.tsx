@@ -40,7 +40,7 @@ import {
   clearUpNext,
   leaveTheaterMode,
   playQueueIndex,
-  removeFromQueue,
+  removeQueueEntry,
   reorderQueue,
   seekTo,
 } from "../../infrastructure/ipc/tauri";
@@ -281,6 +281,8 @@ export default function FullscreenPlayer({
   const bitsPerSample = usePlayerStore((s) => s.bitsPerSample);
   const audioPath = usePlayerStore((s) => s.audioPath);
   const tracks = useQueueStore((s) => s.tracks);
+  const entryIds = useQueueStore((s) => s.entryIds);
+  const queueRevision = useQueueStore((s) => s.revision);
   const currentIndex = useQueueStore((s) => s.currentIndex);
   const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
   const prefersReducedMotion = usePrefersReducedMotion();
@@ -337,10 +339,21 @@ export default function FullscreenPlayer({
     void runActionWithFeedback(() => playQueueIndex(index), {
       failureMessage: "Couldn't play this queued track.",
     });
-  const handleRemoveQueueIndex = (index: number) =>
-    void runActionWithFeedback(() => removeFromQueue(index), {
-      failureMessage: "Couldn't remove this track from the queue.",
-    });
+  // Remove by entry identity, never by rendered index: another window may
+  // have removed an earlier entry, shifting indices before this click
+  // reaches the backend. Without an entry ID there is nothing safe to do.
+  const handleRemoveQueueEntry = (entryId: number | undefined) =>
+    void runActionWithFeedback(
+      () =>
+        entryId === undefined
+          ? Promise.reject(
+              new Error("This queued track is no longer available."),
+            )
+          : removeQueueEntry(entryId),
+      {
+        failureMessage: "Couldn't remove this track from the queue.",
+      },
+    );
   const handleClearQueueHistory = () => setConfirmHistoryClear(true);
   const confirmClearQueueHistory = () => {
     setConfirmHistoryClear(false);
@@ -358,9 +371,12 @@ export default function FullscreenPlayer({
     if (over && active.id !== over.id) {
       const oldIdx = parseInt((active.id as string).split("-").pop()!, 10);
       const newIdx = parseInt((over.id as string).split("-").pop()!, 10);
-      void runActionWithFeedback(() => reorderQueue(oldIdx, newIdx), {
-        failureMessage: "Could not reorder the queue.",
-      });
+      void runActionWithFeedback(
+        () => reorderQueue(oldIdx, newIdx, queueRevision),
+        {
+          failureMessage: "Could not reorder the queue.",
+        },
+      );
     }
   };
   const queueScrollRef = useRef<HTMLDivElement>(null);
@@ -678,7 +694,9 @@ export default function FullscreenPlayer({
                               virtualSize={vRow.size}
                               scrollMargin={queueScrollMargin}
                               onPlay={() => handlePlayQueueIndex(actualIdx)}
-                              onRemove={() => handleRemoveQueueIndex(actualIdx)}
+                              onRemove={() =>
+                                handleRemoveQueueEntry(entryIds[actualIdx])
+                              }
                             />
                           );
                         })}
