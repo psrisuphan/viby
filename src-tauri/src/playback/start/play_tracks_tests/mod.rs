@@ -44,7 +44,7 @@ fn prepare_then_apply_play_tracks<T, Prepared>(
     prepare: impl FnOnce(&str) -> Result<Prepared, String>,
     apply: impl FnOnce(String, Prepared) -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let (path, prepared) =
+    let (_, path, prepared) =
         validate_and_prepare_play_tracks(db, track_ids, start_index, shuffle, prepare)?;
     apply(path, prepared)
 }

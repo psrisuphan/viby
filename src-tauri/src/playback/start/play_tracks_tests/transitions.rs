@@ -242,6 +242,7 @@ fn superseded_batch_request_does_not_commit_after_preparation() {
                     .expect("test should release batch preparation");
                 Ok(LatestAction::Play("batch-a"))
             },
+            |_| true,
             |action| apply_test_action(action, &batch_player, &batch_queue, &batch_history),
         )
         .map(|applied| applied.is_some());
@@ -364,6 +365,7 @@ fn failed_explicit_request_preserves_live_source_ownership() {
         &tickets,
         failed,
         || Err::<(), _>(AppError::Other("missing track".to_string())),
+        |_| true,
         |_| -> Result<(), AppError> { unreachable!("failed preparation must not apply") },
     );
 
@@ -387,6 +389,7 @@ fn cancelled_play_tracks_preserves_live_source_ownership() {
         &tickets,
         cancelled_batch,
         || -> Result<(), AppError> { unreachable!("cancelled batch must not prepare") },
+        |_| true,
         |_| -> Result<(), AppError> { unreachable!("cancelled batch must not apply") },
     );
 
@@ -553,7 +556,7 @@ fn next_completes_while_play_tracks_preparation_is_blocked_and_supersedes_batch(
             &batch_tickets,
             batch_ticket,
             || {
-                let (path, prepared) =
+                let (plan, path, prepared) =
                     validate_and_prepare_play_tracks(&playback_db, &ids, 0, false, |path| {
                         assert_eq!(path, "/library/batch-a.flac");
                         assert!(playback_db.get_track("batch-a").unwrap().is_some());
@@ -572,10 +575,10 @@ fn next_completes_while_play_tracks_preparation_is_blocked_and_supersedes_batch(
                             .expect("test should release decoder preparation");
                         Ok(path.to_string())
                     })?;
-                Ok((path, prepared))
+                Ok((plan, path, prepared))
             },
-            |(prepared_path, _)| {
-                let plan = validate_play_tracks(&playback_db, &ids, 0, false)?;
+            |_| true,
+            |(plan, prepared_path, _)| {
                 let selected = &plan.tracks[plan.start_index];
                 if selected.file_path != prepared_path {
                     return Err(AppError::Other("selected path changed".into()));
