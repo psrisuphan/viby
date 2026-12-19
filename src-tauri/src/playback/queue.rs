@@ -282,30 +282,21 @@ impl PlaybackQueue {
         }
     }
 
-    /// Remove a track at the given index (in the natural order).
+    /// Remove a track at the given index in play order (natural order when
+    /// shuffle is off, shuffled display order when shuffle is on).
     /// Returns the removed track, or None if the index is out of bounds.
     pub fn remove(&mut self, index: usize) -> Option<Track> {
-        if index >= self.tracks.len() {
-            return None;
-        }
+        let actual_index = self.resolve_index(index)?;
 
-        let removed = self.tracks.remove(index);
-        self.entry_ids.remove(index);
-
-        // Locate the removed track's position in the play order so the current
-        // index can be adjusted consistently in both natural and shuffle mode.
-        let removed_play_position = if self.shuffle {
-            self.shuffle_indices.iter().position(|&i| i == index)
-        } else {
-            Some(index)
-        };
+        let removed = self.tracks.remove(actual_index);
+        self.entry_ids.remove(actual_index);
 
         if self.shuffle {
-            // Drop the removed track from the play order and close the gap so
-            // the remaining shuffled order is preserved.
-            self.shuffle_indices.retain(|&i| i != index);
+            // Drop the removed play-order position and remap natural indices
+            // so the remaining shuffled order is preserved.
+            self.shuffle_indices.remove(index);
             for actual in &mut self.shuffle_indices {
-                if *actual > index {
+                if *actual > actual_index {
                     *actual -= 1;
                 }
             }
@@ -314,13 +305,13 @@ impl PlaybackQueue {
             self.rebuild_shuffle_indices();
         }
 
-        // Adjust current index
+        // Both current_index and `index` are play-order positions, so the
+        // cursor shifts only when a position before it is removed.
         if let Some(current) = self.current_index {
             let effective_len = self.tracks.len();
             if effective_len == 0 {
                 self.current_index = None;
-            } else if removed_play_position.is_some_and(|position| position < current) {
-                // A track before current was removed — shift current back by 1
+            } else if index < current {
                 self.current_index = Some(current - 1);
             } else if current >= effective_len {
                 self.current_index = Some(effective_len - 1);
