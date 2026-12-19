@@ -302,3 +302,24 @@ it("AutoEQ does not push PEQ after switching to Graphic mid-run", async () => {
   expect(useSettingsStore.getState().peqBands).toEqual([band(200, 2)]);
   expect(mocks.setPeq).not.toHaveBeenCalled();
 });
+
+it("pass2 stale preset references must not silently discard AutoEQ", async () => {
+  useSettingsStore.setState({
+    selectedMeasurements: ["Measurement A", "Deleted"],
+  });
+  mocks.runAutoEqBackend.mockResolvedValue({
+    preamp: -2,
+    bands: [band(200, 2)],
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.measurements.length).toBe(1));
+  expect(result.current.missingMeasurementNames).toEqual(["Deleted"]);
+  if (!result.current.canAutoEq) return;
+  await act(async () => result.current.handleAutoEq());
+  expect(mocks.setPeq).toHaveBeenCalled();
+  expect(
+    useToastStore
+      .getState()
+      .toasts.some((toast) => toast.message.includes("Deleted")),
+  ).toBe(true);
+});

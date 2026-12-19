@@ -236,6 +236,16 @@ export function useEqualizerEngine() {
     selectedMeasurementCurves.length === 1
       ? selectedMeasurementCurves[0]
       : undefined;
+  // A10: selected*Curves above are the validated selection (selected names
+  // intersected with the loaded curves). Names with no loaded curve — e.g.
+  // a preset referencing a since-deleted file — are missing, not silently
+  // dropped: AutoEQ surfaces them and proceeds with the validated curves.
+  const missingMeasurementNames = selectedMeasurements.filter(
+    (name) => !measurements.some((m) => m.name === name),
+  );
+  const missingTargetNames = selectedTargets.filter(
+    (name) => !targets.some((t) => t.name === name),
+  );
   const canAutoEq = Boolean(selectedTargetCurve && selectedMeasurementCurve);
   const autoEqInputKey = [
     selectedMeasurementCurve?.name ?? "",
@@ -284,14 +294,31 @@ export function useEqualizerEngine() {
     const requestFilterCount = autoEqFilterCount;
     const requestBands = peqBands;
     const requestPreamp = eqPreamp;
+    // Validated selection used for this request (A10): the single loaded
+    // measurement/target at call time. Stale extra names in the persisted
+    // selection (deleted files) stay in the store but are not part of the
+    // request, so they must not invalidate the result.
+    const validatedMeasurementNames = [measurementCurve.name];
+    const validatedTargetNames = [targetCurve.name];
+    const missingNames = [...missingMeasurementNames, ...missingTargetNames];
+    if (missingNames.length > 0) {
+      notifyActionFailure(
+        new Error(
+          `Selected curve(s) not found: ${missingNames.join(", ")}. AutoEQ will use the remaining selected curve(s).`,
+        ),
+        "AutoEQ selection is incomplete.",
+      );
+    }
     const isCurrent = () => {
       if (requestId !== autoEqRequestIdRef.current) return false;
       const settings = useSettingsStore.getState();
       return (
-        settings.selectedMeasurements.length === 1 &&
-        settings.selectedMeasurements[0] === measurementCurve.name &&
-        settings.selectedTargets.length === 1 &&
-        settings.selectedTargets[0] === targetCurve.name &&
+        validatedMeasurementNames.every((name) =>
+          settings.selectedMeasurements.includes(name),
+        ) &&
+        validatedTargetNames.every((name) =>
+          settings.selectedTargets.includes(name),
+        ) &&
         settings.autoEqConfig === requestConfig &&
         settings.autoEqSmooth === requestSmooth &&
         settings.autoEqSteps === requestSteps &&
@@ -561,6 +588,8 @@ export function useEqualizerEngine() {
     reloadCurves,
     selectedTargetCurves,
     selectedMeasurementCurves,
+    missingMeasurementNames,
+    missingTargetNames,
     canAutoEq,
     autoEqRunning,
     toggleTarget,
