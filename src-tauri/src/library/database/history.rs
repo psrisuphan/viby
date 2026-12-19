@@ -24,24 +24,6 @@ impl Database {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn play_history_track_ids_for_test(&self) -> SqlResult<Vec<String>> {
-        let conn = self.reader();
-        let mut stmt = conn.prepare("SELECT track_id FROM play_history ORDER BY id")?;
-        Ok(stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn play_history_entries_for_test(&self) -> SqlResult<Vec<(String, i64)>> {
-        let conn = self.reader();
-        let mut stmt = conn.prepare("SELECT track_id, played_at FROM play_history ORDER BY id")?;
-        Ok(stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
     pub fn clear_play_history(&self) -> SqlResult<()> {
         self.writer().execute("DELETE FROM play_history", [])?;
         Ok(())

@@ -1,14 +1,52 @@
-use super::library::{
-    TRACK_ID_QUERY_CHUNK_SIZE, path_is_same_or_within, set_after_track_eq_write_hook_for_test,
-};
+use super::library::{TRACK_ID_QUERY_CHUNK_SIZE, path_is_same_or_within};
 use super::migrations::{
     CURRENT_SCHEMA_VERSION, apply_migration, create_verified_migration_backup,
     create_verified_migration_backup_at, migration_diagnostic, run_migrations_with_hooks,
     schema_version, verify_migration_backup_at,
 };
+use super::test_support::set_after_track_eq_write_hook_for_test;
 use super::*;
 use crate::models::{Playlist, Track, TrackEqOverride};
 use std::path::PathBuf;
+
+impl Database {
+    pub(crate) fn with_writer_lock_for_test(&self, action: impl FnOnce()) {
+        let _writer = self.writer();
+        action();
+    }
+
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) -> SqlResult<()> {
+        self.writer().execute_batch(sql)
+    }
+
+    pub(crate) fn add_library_folder(&self, path: &str) -> SqlResult<()> {
+        self.add_library_folders(&[path.to_owned()])
+    }
+
+    pub(crate) fn get_playlist_tracks(&self, playlist_id: &str) -> SqlResult<Vec<Track>> {
+        Ok(self
+            .get_playlist_entries(playlist_id)?
+            .into_iter()
+            .map(|entry| entry.track)
+            .collect())
+    }
+
+    pub(crate) fn play_history_track_ids_for_test(&self) -> SqlResult<Vec<String>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare("SELECT track_id FROM play_history ORDER BY id")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<SqlResult<Vec<_>>>()?)
+    }
+
+    pub(crate) fn play_history_entries_for_test(&self) -> SqlResult<Vec<(String, i64)>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare("SELECT track_id, played_at FROM play_history ORDER BY id")?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?)
+    }
+}
 
 fn open_in_memory() -> Database {
     let conn = Connection::open_in_memory().unwrap();

@@ -15,6 +15,9 @@ pub(crate) use library::DuplicateAliasMerge;
 mod migrations;
 mod playlists;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 use migrations::run_migrations;
 
 const DATABASE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -80,17 +83,6 @@ impl Database {
 
     fn writer(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_writer_lock_for_test(&self, action: impl FnOnce()) {
-        let _writer = self.writer();
-        action();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn execute_batch_for_test(&self, sql: &str) -> SqlResult<()> {
-        self.writer().execute_batch(sql)
     }
 
     fn reader(&self) -> MutexGuard<'_, Connection> {

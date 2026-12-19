@@ -201,16 +201,6 @@ impl PlayHistoryWriter {
             })
     }
 
-    #[cfg(test)]
-    fn sender(&self) -> Result<SyncSender<PlayHistoryCommand>, String> {
-        self.sender
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| "play history writer has stopped".to_string())
-    }
-
     /// Install duplicate-to-survivor track ID aliases for future enqueues,
     /// then wait (bounded) for a worker barrier so every earlier queued play
     /// has been persisted before reconciliation deletes duplicate track rows.
@@ -464,27 +454,6 @@ impl PlayHistoryWriter {
                 failed_records,
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn flush_for_test(&self) {
-        let (acknowledgement, received) = mpsc::sync_channel(0);
-        self.stats.pending_commands.fetch_add(1, Ordering::SeqCst);
-        self.sender()
-            .expect("play history writer stopped before flush")
-            .send(PlayHistoryCommand::Flush(acknowledgement))
-            .unwrap_or_else(|_| {
-                self.stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
-                panic!("play history worker stopped before flush");
-            });
-        received
-            .recv_timeout(Duration::from_secs(2))
-            .expect("play history worker did not flush in time");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_commands_for_test(&self) -> usize {
-        self.stats.pending_commands.load(Ordering::SeqCst)
     }
 }
 
