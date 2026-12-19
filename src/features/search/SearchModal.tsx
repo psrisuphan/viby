@@ -382,6 +382,7 @@ export default function SearchModal() {
     inputRef.current?.focus();
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: searchRetryNonce intentionally re-runs the search effect on retry
   useEffect(() => {
     if (!query.trim()) {
       setResults(null);
