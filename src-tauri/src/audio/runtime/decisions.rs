@@ -513,3 +513,282 @@ pub(super) fn install_loaded_track_state(
     state.pending_load = None;
     true
 }
+
+pub(super) fn coalesced_command_timeout(
+    normal_timeout: Option<Duration>,
+    pending_state_emit: bool,
+    last_progress_emit: Instant,
+    now: Instant,
+) -> Option<Duration> {
+    if pending_state_emit {
+        let coalesce_delay =
+            PLAYBACK_STATE_MIN_INTERVAL.saturating_sub(now.duration_since(last_progress_emit));
+        Some(normal_timeout.map_or(coalesce_delay, |normal| normal.min(coalesce_delay)))
+    } else {
+        normal_timeout
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutputReuse {
+    ClearFallback,
+    RecreateForSource,
+    KeepOpened,
+}
+
+pub(super) fn output_reuse(is_native: bool, reused_output: bool) -> OutputReuse {
+    match (is_native, reused_output) {
+        (true, _) => OutputReuse::ClearFallback,
+        (false, true) => OutputReuse::RecreateForSource,
+        (false, false) => OutputReuse::KeepOpened,
+    }
+}
+
+// The predicate reads one stall snapshot; grouping the fields would only add
+// a wrapper struct at the single call site.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stall_detected(
+    owns_state: bool,
+    is_playing: bool,
+    has_current_path: bool,
+    sink_empty: bool,
+    sink_pos: f64,
+    last_sink_pos: f64,
+    position_secs: f64,
+    duration_secs: f64,
+) -> bool {
+    owns_state
+        && is_playing
+        && has_current_path
+        && !sink_empty
+        && sink_pos + 0.001 >= last_sink_pos
+        && sink_pos <= last_sink_pos + 0.001
+        && position_secs + 1.0 < duration_secs
+}
+
+pub(super) fn stall_recovery_due(
+    stalled_since: Instant,
+    last_recovery_attempt: Option<Instant>,
+    now: Instant,
+) -> bool {
+    last_recovery_attempt
+        .is_none_or(|attempt| now.duration_since(attempt) >= Duration::from_secs(5))
+        && now.duration_since(stalled_since) >= Duration::from_secs(2)
+}
+
+pub(super) fn track_completion_failsafe_ended(
+    owns_state: bool,
+    sink_empty: bool,
+    is_playing: bool,
+    duration_secs: f64,
+    position_secs: f64,
+) -> bool {
+    owns_state
+        && !sink_empty
+        && is_playing
+        && duration_secs > 0.0
+        && position_secs >= duration_secs + 1.0
+}
+
+pub(super) fn preload_candidate_still_matches(
+    token_is_current: bool,
+    fresh_token_is_current: bool,
+    fresh_generation: u64,
+    generation: u64,
+    candidate: &Track,
+    expected: &Track,
+) -> bool {
+    token_is_current
+        && fresh_token_is_current
+        && fresh_generation == generation
+        && candidate.id == expected.id
+        && candidate.file_path == expected.file_path
+        && candidate.file_size == expected.file_size
+        && candidate.file_modified_unix == expected.file_modified_unix
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RuntimeUpdateKind {
+    State,
+    Progress,
+    None,
+}
+
+pub(super) fn runtime_update_kind(
+    pending_state_emit: bool,
+    signature_changed: bool,
+    min_interval_elapsed: bool,
+    progress_due: bool,
+) -> RuntimeUpdateKind {
+    if min_interval_elapsed && (pending_state_emit || signature_changed) {
+        RuntimeUpdateKind::State
+    } else if progress_due {
+        RuntimeUpdateKind::Progress
+    } else {
+        RuntimeUpdateKind::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::player::tests::test_track;
+
+    #[test]
+    fn coalesced_timeout_caps_at_the_minimum_publication_interval() {
+        let last = Instant::now();
+        let now = last + Duration::from_millis(10);
+        assert_eq!(coalesced_command_timeout(None, false, last, now), None);
+        assert_eq!(
+            coalesced_command_timeout(Some(Duration::from_secs(1)), false, last, now),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            coalesced_command_timeout(None, true, last, now),
+            Some(Duration::from_millis(40))
+        );
+        assert_eq!(
+            coalesced_command_timeout(Some(Duration::from_millis(5)), true, last, now),
+            Some(Duration::from_millis(5))
+        );
+        assert_eq!(
+            coalesced_command_timeout(Some(Duration::from_secs(1)), true, last, now),
+            Some(Duration::from_millis(40))
+        );
+    }
+
+    #[test]
+    fn output_reuse_only_recreates_a_reused_mismatched_output() {
+        assert_eq!(output_reuse(true, true), OutputReuse::ClearFallback);
+        assert_eq!(output_reuse(true, false), OutputReuse::ClearFallback);
+        assert_eq!(output_reuse(false, true), OutputReuse::RecreateForSource);
+        assert_eq!(output_reuse(false, false), OutputReuse::KeepOpened);
+    }
+
+    #[test]
+    fn stall_detection_requires_an_unmoved_sink_before_the_track_end() {
+        let stuck = |sink_pos, position_secs, duration_secs| {
+            stall_detected(
+                true,
+                true,
+                true,
+                false,
+                sink_pos,
+                10.0,
+                position_secs,
+                duration_secs,
+            )
+        };
+        assert!(stuck(10.0, 20.0, 100.0));
+        assert!(stuck(10.001, 20.0, 100.0));
+        assert!(!stuck(10.002, 20.0, 100.0));
+        assert!(!stuck(10.0, 99.5, 100.0));
+        assert!(!stall_detected(
+            false, true, true, false, 10.0, 10.0, 20.0, 100.0
+        ));
+        assert!(!stall_detected(
+            true, false, true, false, 10.0, 10.0, 20.0, 100.0
+        ));
+        assert!(!stall_detected(
+            true, true, false, false, 10.0, 10.0, 20.0, 100.0
+        ));
+        assert!(!stall_detected(
+            true, true, true, true, 10.0, 10.0, 20.0, 100.0
+        ));
+    }
+
+    #[test]
+    fn stall_recovery_waits_for_two_seconds_and_throttles_retries_to_five() {
+        let now = Instant::now();
+        assert!(stall_recovery_due(now - Duration::from_secs(3), None, now));
+        assert!(!stall_recovery_due(now - Duration::from_secs(1), None, now));
+        assert!(!stall_recovery_due(
+            now - Duration::from_secs(30),
+            Some(now - Duration::from_secs(3)),
+            now
+        ));
+        assert!(stall_recovery_due(
+            now - Duration::from_secs(30),
+            Some(now - Duration::from_secs(6)),
+            now
+        ));
+    }
+
+    #[test]
+    fn completion_failsafe_only_fires_past_duration_for_the_owned_playing_source() {
+        assert!(track_completion_failsafe_ended(
+            true, false, true, 10.0, 11.0
+        ));
+        assert!(!track_completion_failsafe_ended(
+            true, false, true, 10.0, 10.9
+        ));
+        assert!(!track_completion_failsafe_ended(
+            true, true, true, 10.0, 11.0
+        ));
+        assert!(!track_completion_failsafe_ended(
+            false, false, true, 10.0, 11.0
+        ));
+        assert!(!track_completion_failsafe_ended(
+            true, false, false, 10.0, 11.0
+        ));
+        assert!(!track_completion_failsafe_ended(
+            true, false, true, 0.0, 11.0
+        ));
+    }
+
+    #[test]
+    fn preload_revalidation_requires_current_tokens_generation_and_identity() {
+        let expected = test_track("next", 180.0);
+        let candidate = expected.clone();
+        assert!(preload_candidate_still_matches(
+            true, true, 7, 7, &candidate, &expected
+        ));
+        assert!(!preload_candidate_still_matches(
+            false, true, 7, 7, &candidate, &expected
+        ));
+        assert!(!preload_candidate_still_matches(
+            true, false, 7, 7, &candidate, &expected
+        ));
+        assert!(!preload_candidate_still_matches(
+            true, true, 6, 7, &candidate, &expected
+        ));
+        let mut resized = candidate.clone();
+        resized.file_size += 1;
+        assert!(!preload_candidate_still_matches(
+            true, true, 7, 7, &resized, &expected
+        ));
+        let mut retouched = candidate;
+        retouched.file_modified_unix = Some(1);
+        assert!(!preload_candidate_still_matches(
+            true, true, 7, 7, &retouched, &expected
+        ));
+    }
+
+    #[test]
+    fn runtime_update_kind_prefers_state_then_progress_then_none() {
+        assert_eq!(
+            runtime_update_kind(true, false, true, true),
+            RuntimeUpdateKind::State
+        );
+        assert_eq!(
+            runtime_update_kind(false, true, true, false),
+            RuntimeUpdateKind::State
+        );
+        assert_eq!(
+            runtime_update_kind(true, false, false, true),
+            RuntimeUpdateKind::Progress
+        );
+        assert_eq!(
+            runtime_update_kind(false, false, true, true),
+            RuntimeUpdateKind::Progress
+        );
+        assert_eq!(
+            runtime_update_kind(false, false, true, false),
+            RuntimeUpdateKind::None
+        );
+        assert_eq!(
+            runtime_update_kind(false, false, false, false),
+            RuntimeUpdateKind::None
+        );
+    }
+}

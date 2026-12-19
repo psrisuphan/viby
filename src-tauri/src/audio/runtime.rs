@@ -40,15 +40,18 @@ use crate::utils::debug_log_event;
 mod decisions;
 mod load_queue;
 use decisions::{
-    HeldPreloadStart, LoadedTrackInstall, NaturalEofResolution, PendingPlayPreloadAction,
-    PreloadCandidateLookup, PreloadHandoff, PreloadHandoffOutcome, StalePreloadRecovery,
-    apply_pause_state, apply_preload_handoff, apply_recovered_state, classify_preload_handoff,
-    clear_eof_retry_after_promotion, clear_preload_state, commit_preload_metadata,
-    eof_retry_after_seek, eof_retry_needed, held_preload_start, install_loaded_track_state,
-    lookup_preload_candidate, pending_play_preload_action, pending_state_emit_due,
-    progress_publication_due, refresh_state_progress_for_publication, resolve_pending_load_target,
+    HeldPreloadStart, LoadedTrackInstall, NaturalEofResolution, OutputReuse,
+    PendingPlayPreloadAction, PreloadCandidateLookup, PreloadHandoff, PreloadHandoffOutcome,
+    RuntimeUpdateKind, StalePreloadRecovery, apply_pause_state, apply_preload_handoff,
+    apply_recovered_state, classify_preload_handoff, clear_eof_retry_after_promotion,
+    clear_preload_state, coalesced_command_timeout, commit_preload_metadata, eof_retry_after_seek,
+    eof_retry_needed, held_preload_start, install_loaded_track_state, lookup_preload_candidate,
+    output_reuse, pending_play_preload_action, pending_state_emit_due,
+    preload_candidate_still_matches, progress_publication_due,
+    refresh_state_progress_for_publication, resolve_pending_load_target,
     resolve_preload_handoff_for_pending_play, resume_transport, runtime_command_timeout,
-    settle_preload_commit, should_retry_deferred_preload, stale_preload_recovery,
+    runtime_update_kind, settle_preload_commit, should_retry_deferred_preload,
+    stale_preload_recovery, stall_detected, stall_recovery_due, track_completion_failsafe_ended,
     update_position_from_sink,
 };
 use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
@@ -282,13 +285,12 @@ impl AudioRuntime {
             let eof_retry = self.eof_retry_pending && self.session.is_some();
             let normal_timeout =
                 runtime_command_timeout(is_playing, self.paused_since, eof_retry, now);
-            let timeout = if self.pending_state_emit {
-                let coalesce_delay = PLAYBACK_STATE_MIN_INTERVAL
-                    .saturating_sub(now.duration_since(self.last_progress_emit));
-                Some(normal_timeout.map_or(coalesce_delay, |normal| normal.min(coalesce_delay)))
-            } else {
-                normal_timeout
-            };
+            let timeout = coalesced_command_timeout(
+                normal_timeout,
+                self.pending_state_emit,
+                self.last_progress_emit,
+                now,
+            );
             let command = match timeout {
                 Some(interval) => self.rx.recv_timeout(interval),
                 None => self
@@ -629,27 +631,34 @@ impl AudioRuntime {
                 }
             }
         };
-        if output.is_native_for(source_spec.sample_rate, source_spec.channels) {
-            output.clear_fallback_if_native_for(source_spec.sample_rate, source_spec.channels);
-        } else if reused_output {
-            debug_log_event(
-                "audio_thread",
-                &format!(
-                    "Recreating output for source: old={} Hz/{} ch, new={} Hz/{} ch",
-                    output.summary().sample_rate,
-                    output.summary().channels,
-                    source_spec.sample_rate,
-                    source_spec.channels
-                ),
-            );
-            match AudioOutput::open_for_source(source_spec.sample_rate, source_spec.channels) {
-                Ok(new_output) => output = new_output,
-                Err(_err) => {
-                    eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
-                    self.end_session(load_id);
-                    return ControlFlow::Continue(());
+        match output_reuse(
+            output.is_native_for(source_spec.sample_rate, source_spec.channels),
+            reused_output,
+        ) {
+            OutputReuse::ClearFallback => {
+                output.clear_fallback_if_native_for(source_spec.sample_rate, source_spec.channels)
+            }
+            OutputReuse::RecreateForSource => {
+                debug_log_event(
+                    "audio_thread",
+                    &format!(
+                        "Recreating output for source: old={} Hz/{} ch, new={} Hz/{} ch",
+                        output.summary().sample_rate,
+                        output.summary().channels,
+                        source_spec.sample_rate,
+                        source_spec.channels
+                    ),
+                );
+                match AudioOutput::open_for_source(source_spec.sample_rate, source_spec.channels) {
+                    Ok(new_output) => output = new_output,
+                    Err(_err) => {
+                        eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
+                        self.end_session(load_id);
+                        return ControlFlow::Continue(());
+                    }
                 }
             }
+            OutputReuse::KeepOpened => {}
         }
         let mut output_summary = output.summary().clone();
 
@@ -1068,20 +1077,20 @@ impl AudioRuntime {
         let now = Instant::now();
 
         if let Ok(state) = self.inner.lock() {
-            let stuck = self.owns_state(&state)
-                && state.is_playing
-                && state.current_path.is_some()
-                && !sink.empty()
-                && sink_pos + 0.001 >= self.last_sink_pos
-                && sink_pos <= self.last_sink_pos + 0.001
-                && state.position_secs + 1.0 < state.duration_secs;
+            let stuck = stall_detected(
+                self.owns_state(&state),
+                state.is_playing,
+                state.current_path.is_some(),
+                sink.empty(),
+                sink_pos,
+                self.last_sink_pos,
+                state.position_secs,
+                state.duration_secs,
+            );
 
             if stuck {
                 let since = self.stalled_since.get_or_insert(now);
-                let retry_due = self
-                    .last_recovery_attempt
-                    .is_none_or(|attempt| now.duration_since(attempt) >= Duration::from_secs(5));
-                if retry_due && now.duration_since(*since) >= Duration::from_secs(2) {
+                if stall_recovery_due(*since, self.last_recovery_attempt, now) {
                     recovery_request = state.current_path.as_ref().map(|path| {
                         let track = state.current_track.as_ref();
                         SessionRestoreSpec {
@@ -1252,13 +1261,14 @@ impl AudioRuntime {
                 token: fresh_token,
                 track,
                 generation: fresh_generation,
-            } if token.is_current()
-                && fresh_token.is_current()
-                && fresh_generation == generation
-                && track.id == next_track.id
-                && track.file_path == next_track.file_path
-                && track.file_size == next_track.file_size
-                && track.file_modified_unix == next_track.file_modified_unix =>
+            } if preload_candidate_still_matches(
+                token.is_current(),
+                fresh_token.is_current(),
+                fresh_generation,
+                generation,
+                &track,
+                &next_track,
+            ) =>
             {
                 *track
             }
@@ -1464,11 +1474,13 @@ impl AudioRuntime {
 
         // Failsafe: if rodio doesn't report empty, but we've exceeded duration by 1s
         if let Ok(state) = self.inner.lock()
-            && state.is_owned_by(source_load_id)
-            && !track_ended
-            && state.is_playing
-            && state.duration_secs > 0.0
-            && state.position_secs >= state.duration_secs + 1.0
+            && track_completion_failsafe_ended(
+                state.is_owned_by(source_load_id),
+                track_ended,
+                state.is_playing,
+                state.duration_secs,
+                state.position_secs,
+            )
         {
             track_ended = true;
         }
@@ -1548,32 +1560,38 @@ impl AudioRuntime {
             &self.inner,
             |state| {
                 let sig = playback_signature(state);
-                let changed = pending_state_emit || prior_emit_sig.as_ref() != Some(&sig);
                 let now = Instant::now();
                 let since_last = now.duration_since(last_progress_emit);
                 let min_elapsed = since_last >= PLAYBACK_STATE_MIN_INTERVAL;
                 let progress_due =
                     playback_progress_due(last_progress_event, now, state.is_playing);
-                if min_elapsed && changed {
-                    advance_progress_sequence(state);
-                    Some(RuntimeUpdate::State {
-                        playback_state: Box::new(playback_state_from_inner(
-                            state,
-                            state.active_eq_params(&global_eq_params),
-                        )),
-                        signature: sig,
-                        now,
-                    })
-                } else if progress_due {
-                    advance_progress_sequence(state);
-                    Some(RuntimeUpdate::Progress(PlaybackProgressPayload {
-                        position_secs: state.position_secs,
-                        duration_secs: state.duration_secs,
-                        generation: state.progress_generation,
-                        sequence: state.progress_sequence,
-                    }))
-                } else {
-                    None
+                match runtime_update_kind(
+                    pending_state_emit,
+                    prior_emit_sig.as_ref() != Some(&sig),
+                    min_elapsed,
+                    progress_due,
+                ) {
+                    RuntimeUpdateKind::State => {
+                        advance_progress_sequence(state);
+                        Some(RuntimeUpdate::State {
+                            playback_state: Box::new(playback_state_from_inner(
+                                state,
+                                state.active_eq_params(&global_eq_params),
+                            )),
+                            signature: sig,
+                            now,
+                        })
+                    }
+                    RuntimeUpdateKind::Progress => {
+                        advance_progress_sequence(state);
+                        Some(RuntimeUpdate::Progress(PlaybackProgressPayload {
+                            position_secs: state.position_secs,
+                            duration_secs: state.duration_secs,
+                            generation: state.progress_generation,
+                            sequence: state.progress_sequence,
+                        }))
+                    }
+                    RuntimeUpdateKind::None => None,
                 }
             },
             |update| match update {
