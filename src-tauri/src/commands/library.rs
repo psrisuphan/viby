@@ -1408,10 +1408,13 @@ fn search_library(db: &Database, query: &str) -> Result<SearchResults, AppError>
     let mut albums: Vec<Album> = album_map.into_values().collect();
     albums.sort_by_key(|a| a.name.to_lowercase());
 
-    // Derive matching artists, counting tracks and unique albums per artist
+    // Derive matching artists, counting tracks and unique albums per artist.
+    // Albums are keyed by (album, album_artist) via AlbumKey, matching
+    // Database::get_albums/get_artists: the same artist on two owners'
+    // same-named albums counts as two albums.
     struct ArtistAcc {
         track_count: u32,
-        albums: HashSet<String>,
+        albums: HashSet<AlbumKey>,
     }
     let mut artist_map: HashMap<String, ArtistAcc> = HashMap::new();
     for track in &tracks {
@@ -1422,7 +1425,7 @@ fn search_library(db: &Database, query: &str) -> Result<SearchResults, AppError>
                 albums: HashSet::new(),
             });
         acc.track_count += 1;
-        acc.albums.insert(track.album.clone());
+        acc.albums.insert(track.album_key());
     }
     let mut artists: Vec<Artist> = artist_map
         .into_iter()

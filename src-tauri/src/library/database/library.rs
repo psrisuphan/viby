@@ -877,11 +877,19 @@ impl Database {
 
     pub fn get_artists(&self) -> SqlResult<Vec<Artist>> {
         let conn = self.reader();
+        // Count distinct (album, album_artist) pairs, matching get_albums:
+        // the same artist on two owners' same-named albums is two albums.
+        // SQLite has no COUNT(DISTINCT a, b), so group by the pair in a
+        // subquery and count its rows per artist.
         let mut stmt = conn.prepare(
             "SELECT artist,
-                    COUNT(DISTINCT album) as album_count,
-                    COUNT(*) as track_count
-             FROM tracks
+                    COUNT(*) as album_count,
+                    SUM(track_count) as track_count
+             FROM (
+                 SELECT artist, COUNT(*) as track_count
+                 FROM tracks
+                 GROUP BY artist, album, album_artist
+             )
              GROUP BY artist
              ORDER BY artist COLLATE NOCASE",
         )?;
