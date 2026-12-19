@@ -294,6 +294,62 @@ fn playlist_entries_support_duplicate_tracks_and_reject_invalid_ids() {
 }
 
 #[test]
+fn playlist_names_are_trimmed_non_blank_and_unique_case_insensitively() {
+    assert_eq!(
+        super::normalize_playlist_name("  Road Trip  ").unwrap(),
+        "Road Trip"
+    );
+    assert!(super::normalize_playlist_name("").is_err());
+    assert!(super::normalize_playlist_name("   \t\n ").is_err());
+    assert!(
+        super::normalize_playlist_name(&"a".repeat(super::playlists::MAX_PLAYLIST_NAME_CHARS + 1))
+            .is_err()
+    );
+
+    let db = open_in_memory();
+    let playlist = |id: &str, name: &str| Playlist {
+        id: id.into(),
+        name: name.into(),
+        track_count: 0,
+        created_at: "2024-01-01T00:00:00Z".into(),
+        updated_at: "2024-01-01T00:00:00Z".into(),
+    };
+
+    db.create_playlist_checked(&playlist("one", "  Focus  "))
+        .unwrap();
+    assert_eq!(db.get_playlists().unwrap()[0].name, "Focus");
+    assert!(
+        db.create_playlist_checked(&playlist("two", "focus"))
+            .unwrap_err()
+            .contains("already exists")
+    );
+    assert!(
+        db.create_playlist_checked(&playlist("three", "   "))
+            .is_err()
+    );
+    assert_eq!(db.get_playlists().unwrap().len(), 1);
+
+    db.create_playlist_checked(&playlist("two", "Relax"))
+        .unwrap();
+    assert!(
+        db.rename_playlist_checked("one", "RELAX")
+            .unwrap_err()
+            .contains("already exists")
+    );
+    assert!(db.rename_playlist_checked("one", "").is_err());
+    assert!(db.rename_playlist_checked("missing", "Fresh").is_err());
+    db.rename_playlist_checked("one", "  FOCUS  ").unwrap();
+    db.rename_playlist_checked("one", "focus").unwrap();
+    let names: Vec<_> = db
+        .get_playlists()
+        .unwrap()
+        .into_iter()
+        .map(|playlist| playlist.name)
+        .collect();
+    assert_eq!(names, vec!["focus", "Relax"]);
+}
+
+#[test]
 fn playlist_entry_changes_roll_back_when_timestamp_update_fails() {
     let db = open_in_memory();
     db.upsert_track(&sample_track("one", "/music/one.mp3"))

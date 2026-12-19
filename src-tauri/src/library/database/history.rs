@@ -4,10 +4,6 @@ use super::{Database, library::prefixed_track_columns};
 use crate::models::{TopArtist, Track};
 
 impl Database {
-    pub fn record_play(&self, track_id: &str) -> SqlResult<()> {
-        self.record_play_at(track_id, crate::utils::current_unix_timestamp_seconds())
-    }
-
     pub(crate) fn record_play_at(&self, track_id: &str, played_at: i64) -> SqlResult<()> {
         let conn = self.writer();
         conn.execute(

@@ -245,14 +245,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_all_file_paths(&self) -> SqlResult<Vec<String>> {
-        let conn = self.reader();
-        let mut stmt = conn.prepare("SELECT file_path FROM tracks")?;
-        Ok(stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
     pub fn get_track_fingerprints(&self) -> SqlResult<Vec<TrackFingerprint>> {
         let conn = self.reader();
         let mut stmt = conn
@@ -472,19 +464,6 @@ impl Database {
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
-    pub fn get_tracks_by_album(&self, album: &str) -> SqlResult<Vec<Track>> {
-        let sql = format!(
-            "SELECT {TRACK_COLUMNS}
-             FROM tracks WHERE album=?1
-             ORDER BY disc_number, track_number"
-        );
-        let conn = self.reader();
-        let mut stmt = conn.prepare(&sql)?;
-        Ok(stmt
-            .query_map(params![album], Self::row_to_track)?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
     pub fn get_tracks_by_album_and_artist(
         &self,
         album: &str,
@@ -493,7 +472,7 @@ impl Database {
         let sql = format!(
             "SELECT {TRACK_COLUMNS}
              FROM tracks WHERE album=?1 AND album_artist=?2
-             ORDER BY disc_number, track_number"
+             ORDER BY disc_number, track_number, id"
         );
         let conn = self.reader();
         let mut stmt = conn.prepare(&sql)?;
@@ -506,7 +485,7 @@ impl Database {
         let sql = format!(
             "SELECT {TRACK_COLUMNS}
              FROM tracks WHERE artist=?1
-             ORDER BY album COLLATE NOCASE, disc_number, track_number"
+             ORDER BY album COLLATE NOCASE, disc_number, track_number, id"
         );
         let conn = self.reader();
         let mut stmt = conn.prepare(&sql)?;
@@ -535,25 +514,6 @@ impl Database {
         let mut stmt = conn.prepare(&sql)?;
         Ok(stmt
             .query_map(params![fts_query], Self::row_to_track)?
-            .collect::<SqlResult<Vec<_>>>()?)
-    }
-
-    pub fn delete_track(&self, id: &str) -> SqlResult<()> {
-        let conn = self.writer();
-        let _write = self.begin_track_rows_write();
-        conn.execute("DELETE FROM tracks WHERE id=?1", params![id])?;
-        self.track_eq_profiles
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(id);
-        Ok(())
-    }
-
-    pub fn get_all_track_paths(&self) -> SqlResult<Vec<(String, String)>> {
-        let conn = self.reader();
-        let mut stmt = conn.prepare("SELECT id, file_path FROM tracks")?;
-        Ok(stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<SqlResult<Vec<_>>>()?)
     }
 
@@ -776,21 +736,6 @@ impl Database {
         })
     }
 
-    /// Merge duplicate-legacy tracks that resolve to the same physical file.
-    ///
-    /// Existing lexical track paths and IDs are identity (see
-    /// [`crate::library::path_identity`]); when a database already contains
-    /// several spellings for one physical file, keep the direct spelling if
-    /// present (otherwise the oldest track) and move playlist entries, play
-    /// history and EQ overrides onto that survivor before deleting duplicates.
-    pub fn reconcile_duplicate_alias_tracks(&self) -> SqlResult<usize> {
-        let mut canonical_targets = path_identity::CanonicalTargetCache::default();
-        let plan = self.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
-        Ok(self
-            .apply_duplicate_alias_reconciliation(&plan)?
-            .removed_tracks)
-    }
-
     /// Remove tracks absent from successfully walked, non-empty library roots.
     ///
     /// A root is represented by its path and the audio paths found during its
@@ -805,18 +750,15 @@ impl Database {
         audio_empty_subtrees: &[String],
         failed_roots: &[String],
     ) -> SqlResult<usize> {
-        use std::path::Path;
-
-        // Prepare scan scope indexes before taking the writer lock. Test file
-        // paths by walking their ancestors so the work scales with path depth
-        // rather than tracks multiplied by every protected directory.
-        let mut protected_candidates: Vec<&Path> =
-            audio_empty_subtrees.iter().map(Path::new).collect();
+        // Prepare scan scope indexes before taking the writer lock. Every
+        // containment decision uses the same lexical path rules.
+        let mut protected_candidates: Vec<&str> =
+            audio_empty_subtrees.iter().map(String::as_str).collect();
         protected_candidates.extend(
             scanned_roots
                 .iter()
                 .filter(|(_, paths)| paths.is_empty())
-                .map(|(root, _)| Path::new(root)),
+                .map(|(root, _)| root.as_str()),
         );
         let non_empty_roots: Vec<_> = scanned_roots
             .iter()
@@ -825,31 +767,21 @@ impl Database {
         if non_empty_roots.is_empty() {
             return Ok(0);
         }
-        let scanned_root_paths: HashSet<&Path> = non_empty_roots
-            .iter()
-            .map(|(root, _)| Path::new(root))
-            .collect();
+        let scanned_root_scope =
+            LexicalPathRoots::new(non_empty_roots.iter().map(|(root, _)| root.as_str()));
         // Only non-empty successful roots are pruning-eligible; empty roots
         // are protected subtrees and file-error roots are filtered out by the
         // caller, so they must not waive failed-ancestor protection either.
-        let completed_root_paths: Vec<&Path> = non_empty_roots
+        let completed_root_paths: Vec<&str> = non_empty_roots
             .iter()
-            .map(|(root, _)| Path::new(root))
+            .map(|(root, _)| root.as_str())
             .collect();
-        let failed_root_paths: Vec<&Path> = failed_roots.iter().map(Path::new).collect();
+        let failed_root_paths: Vec<&str> = failed_roots.iter().map(String::as_str).collect();
         let seen_paths: HashSet<&str> = non_empty_roots
             .iter()
             .flat_map(|(_, paths)| paths.iter().map(String::as_str))
             .collect();
-        let mut protected_subtrees = HashSet::with_capacity(protected_candidates.len());
-        for protected in protected_candidates {
-            let already_covered = protected
-                .ancestors()
-                .any(|ancestor| protected_subtrees.contains(ancestor));
-            if !already_covered {
-                protected_subtrees.insert(protected);
-            }
-        }
+        let protected_subtrees = LexicalPathRoots::new(protected_candidates);
 
         let conn = self.writer();
         let _write = self.begin_track_rows_write();
@@ -865,21 +797,16 @@ impl Database {
         let stale_ids: Vec<String> = track_paths
             .into_iter()
             .filter(|(_, file_path)| {
-                let file = Path::new(file_path);
-                let covered_by_scanned_root = file
-                    .ancestors()
-                    .any(|ancestor| scanned_root_paths.contains(ancestor));
-                let protected_by_subtree = file
-                    .ancestors()
-                    .any(|ancestor| protected_subtrees.contains(ancestor));
+                let covered_by_scanned_root = scanned_root_scope.contains(file_path);
+                let protected_by_subtree = protected_subtrees.contains(file_path);
                 // A failed ancestor no longer hides paths that a successful
                 // descendant walk completed and proved missing.
                 let protected_by_failed_root = failed_root_paths.iter().any(|failed| {
-                    file.starts_with(failed)
+                    path_is_same_or_within(failed, file_path)
                         && !completed_root_paths.iter().any(|completed| {
-                            completed != failed
-                                && completed.starts_with(failed)
-                                && file.starts_with(completed)
+                            !paths_are_lexically_same(completed, failed)
+                                && path_is_same_or_within(failed, completed)
+                                && path_is_same_or_within(completed, file_path)
                         })
                 });
                 covered_by_scanned_root
@@ -1003,21 +930,15 @@ impl Database {
             stmt.query_map(params![path], |row| row.get::<_, String>(0))?
                 .collect::<SqlResult<Vec<_>>>()?
         };
-        let normalized_path = path.trim_end_matches(['/', '\\']);
-        let tracks_under_removed_root = {
-            let mut stmt = tx.prepare(
-                "SELECT id,file_path FROM tracks
-                 WHERE file_path=?1
-                    OR (substr(file_path, 1, length(?1))=?1
-                        AND substr(file_path, length(?1) + 1, 1) IN ('/', '\\'))",
-            )?;
-            stmt.query_map(params![normalized_path], |row| {
+        let tracks = {
+            let mut stmt = tx.prepare("SELECT id,file_path FROM tracks")?;
+            stmt.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<SqlResult<Vec<_>>>()?
         };
 
-        let tracks_to_remove = tracks_under_removed_root
+        let tracks_to_remove = tracks
             .into_iter()
             .filter(|(_, file_path)| path_is_same_or_within(path, file_path))
             .filter(|(_, file_path)| {
@@ -1103,9 +1024,22 @@ pub(super) fn prefixed_track_columns(alias: &str) -> String {
         .join(",")
 }
 
+fn normalized_lexical_path(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+}
+
+fn paths_are_lexically_same(left: &str, right: &str) -> bool {
+    normalized_lexical_path(left) == normalized_lexical_path(right)
+}
+
+/// Whether `candidate` is the same path as `root` or lexically inside it.
+///
+/// Both `/` and `\` are accepted as separators at the root boundary, while
+/// sibling prefixes such as `/music` vs `/music-old` do not match. Trailing
+/// separators are ignored for equality and containment.
 pub(super) fn path_is_same_or_within(root: &str, candidate: &str) -> bool {
-    let normalized_root = root.trim_end_matches(['/', '\\']);
-    let normalized_candidate = candidate.trim_end_matches(['/', '\\']);
+    let normalized_root = normalized_lexical_path(root);
+    let normalized_candidate = normalized_lexical_path(candidate);
 
     if normalized_root == normalized_candidate {
         return true;
@@ -1122,6 +1056,64 @@ pub(super) fn path_is_same_or_within(root: &str, candidate: &str) -> bool {
         .strip_prefix(normalized_root)
         .and_then(|suffix| suffix.chars().next())
         .is_some_and(|separator| matches!(separator, '/' | '\\'))
+}
+
+/// Pre-indexed lexical roots using the same containment rules as
+/// [`path_is_same_or_within`]. Candidate checks scale with path depth instead
+/// of the number of registered roots or protected subtrees.
+pub(super) struct LexicalPathRoots<'a> {
+    roots: HashSet<&'a str>,
+    has_empty_lexical_root: bool,
+    matches_posix_separator_root: bool,
+    matches_backslash_separator_root: bool,
+}
+
+impl<'a> LexicalPathRoots<'a> {
+    pub(super) fn new(roots: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut indexed = Self {
+            roots: HashSet::new(),
+            has_empty_lexical_root: false,
+            matches_posix_separator_root: false,
+            matches_backslash_separator_root: false,
+        };
+        for root in roots {
+            let normalized = normalized_lexical_path(root);
+            if normalized.is_empty() {
+                indexed.has_empty_lexical_root = true;
+                match root.chars().next() {
+                    Some('/') => indexed.matches_posix_separator_root = true,
+                    Some('\\') => indexed.matches_backslash_separator_root = true,
+                    _ => {}
+                }
+            } else {
+                indexed.roots.insert(normalized);
+            }
+        }
+        indexed
+    }
+
+    pub(super) fn contains(&self, candidate: &str) -> bool {
+        let normalized_candidate = normalized_lexical_path(candidate);
+        if normalized_candidate.is_empty() {
+            return self.has_empty_lexical_root;
+        }
+        if self.matches_posix_separator_root && candidate.starts_with('/') {
+            return true;
+        }
+        if self.matches_backslash_separator_root && candidate.starts_with('\\') {
+            return true;
+        }
+        if self.roots.contains(normalized_candidate) {
+            return true;
+        }
+        normalized_candidate
+            .char_indices()
+            .any(|(index, character)| {
+                index > 0
+                    && matches!(character, '/' | '\\')
+                    && self.roots.contains(&normalized_candidate[..index])
+            })
+    }
 }
 
 /// Build an FTS5 MATCH query from a user search string.

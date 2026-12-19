@@ -1,8 +1,44 @@
-use rusqlite::{Result as SqlResult, params};
+use rusqlite::{Connection, Result as SqlResult, params};
 use std::collections::HashSet;
 
 use super::{Database, library::prefixed_track_columns};
 use crate::models::{Playlist, PlaylistEntry};
+
+pub(crate) const MAX_PLAYLIST_NAME_CHARS: usize = 120;
+
+pub(crate) fn normalize_playlist_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Playlist name cannot be empty".to_string());
+    }
+    if trimmed.chars().count() > MAX_PLAYLIST_NAME_CHARS {
+        return Err(format!(
+            "Playlist name must be at most {MAX_PLAYLIST_NAME_CHARS} characters"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn ensure_playlist_name_available(
+    conn: &Connection,
+    name: &str,
+    exclude_id: Option<&str>,
+) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM playlists
+                WHERE name = ?1 COLLATE NOCASE AND (?2 IS NULL OR id != ?2)
+            )",
+            params![name, exclude_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if exists {
+        return Err(format!("A playlist named \"{name}\" already exists"));
+    }
+    Ok(())
+}
 
 impl Database {
     pub fn create_playlist(&self, playlist: &Playlist) -> SqlResult<()> {
@@ -15,6 +51,18 @@ impl Database {
                 playlist.updated_at
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn create_playlist_checked(&self, playlist: &Playlist) -> Result<(), String> {
+        let name = normalize_playlist_name(&playlist.name)?;
+        let conn = self.writer();
+        ensure_playlist_name_available(&conn, &name, None)?;
+        conn.execute(
+            "INSERT INTO playlists (id, name, created_at, updated_at) VALUES (?1,?2,?3,?4)",
+            params![playlist.id, name, playlist.created_at, playlist.updated_at],
+        )
+        .map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -52,6 +100,23 @@ impl Database {
             "UPDATE playlists SET name=?1, updated_at=?2 WHERE id=?3",
             params![new_name, now, id],
         )?;
+        Ok(())
+    }
+
+    pub fn rename_playlist_checked(&self, id: &str, new_name: &str) -> Result<(), String> {
+        let new_name = normalize_playlist_name(new_name)?;
+        let conn = self.writer();
+        ensure_playlist_name_available(&conn, &new_name, Some(id))?;
+        let now = crate::utils::current_timestamp();
+        let updated = conn
+            .execute(
+                "UPDATE playlists SET name=?1, updated_at=?2 WHERE id=?3",
+                params![new_name, now, id],
+            )
+            .map_err(|error| error.to_string())?;
+        if updated == 0 {
+            return Err("Playlist not found".to_string());
+        }
         Ok(())
     }
 

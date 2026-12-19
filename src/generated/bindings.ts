@@ -180,7 +180,7 @@ export const commands = {
   setSoundCheckEnabled: (enabled: boolean) =>
     __TAURI_INVOKE<void>("set_sound_check_enabled", { enabled }),
   setSoundCheckTargetLufs: (targetLufs: number | null) =>
-    __TAURI_INVOKE<void>("set_sound_check_target_lufs", { targetLufs }),
+    __TAURI_INVOKE<null>("set_sound_check_target_lufs", { targetLufs }),
   /**
    *  Update the 10-band equalizer.
    *  Frontend: `invoke('set_eq', { enabled, preamp, gains: [..10 dB..] })`
@@ -259,7 +259,7 @@ export const commands = {
    *  Frontend: `invoke('set_eq_topology', { mode: 0 })`
    */
   setEqTopology: (mode: number) =>
-    __TAURI_INVOKE<void>("set_eq_topology", { mode }),
+    __TAURI_INVOKE<null>("set_eq_topology", { mode }),
   /**
    *  Export current PEQ to a standard format string.
    *  Supported formats: "apo", "camilladsp", "easyeffects", "pipewire", "roon", "wavelet"

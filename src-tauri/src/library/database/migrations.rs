@@ -76,13 +76,87 @@ fn has_application_schema(conn: &Connection) -> SqlResult<bool> {
     )
 }
 
+const MIGRATION_BACKUP_MARKER: &str = ".pre-migration-";
+
 fn migration_backup_path(database_path: &Path) -> PathBuf {
     let mut file_name = database_path
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("viby.db"))
         .to_os_string();
-    file_name.push(format!(".pre-migration-{}.bak", uuid::Uuid::new_v4()));
+    file_name.push(format!(
+        "{MIGRATION_BACKUP_MARKER}{}.bak",
+        uuid::Uuid::new_v4()
+    ));
     database_path.with_file_name(file_name)
+}
+
+/// Parse a generated pre-migration backup name as `(database file name, uuid)`.
+fn migration_backup_identity(name: &str) -> Option<(&str, &str)> {
+    let stem = name.strip_suffix(".bak")?;
+    let (database_name, uuid) = stem.rsplit_once(MIGRATION_BACKUP_MARKER)?;
+    if database_name.is_empty() {
+        return None;
+    }
+    uuid::Uuid::parse_str(uuid).ok()?;
+    Some((database_name, uuid))
+}
+
+/// Keep only the freshly verified backup after a successful migration.
+///
+/// Only regular files generated for the same database file name are removed;
+/// the fresh backup itself and unrelated or malformed files are left intact.
+pub(super) fn prune_older_migration_backups(fresh_backup: &Path) {
+    let Some(fresh_name) = fresh_backup.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let Some((database_name, _)) = migration_backup_identity(fresh_name) else {
+        return;
+    };
+    let directory = fresh_backup
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!(
+                "[Database] Could not scan {} for old pre-migration backups: {error}",
+                directory.display()
+            );
+            return;
+        }
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let entry_name = entry.file_name();
+        let Some(entry_name) = entry_name.to_str() else {
+            continue;
+        };
+        if entry_name == fresh_name {
+            continue;
+        }
+        let Some((candidate_database_name, _)) = migration_backup_identity(entry_name) else {
+            continue;
+        };
+        if candidate_database_name != database_name {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        if path.as_path() == fresh_backup {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_file(&path) {
+            eprintln!(
+                "[Database] Could not remove old pre-migration backup at {}: {error}",
+                path.display()
+            );
+        }
+    }
 }
 
 /// Create a self-contained SQLite backup and verify its integrity and version.
@@ -401,5 +475,8 @@ where
         )?;
     }
 
+    if let Some(backup_path) = backup_path.as_deref() {
+        prune_older_migration_backups(backup_path);
+    }
     Ok(())
 }

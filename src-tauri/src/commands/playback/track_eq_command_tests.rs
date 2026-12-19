@@ -1,5 +1,8 @@
 use super::test_support::set_before_track_eq_runtime_apply_hook_for_test;
-use super::{persist_track_eq_override, remove_track_eq_override};
+use super::{
+    persist_track_eq_override, remove_track_eq_override, validate_eq_topology,
+    validate_sound_check_target_lufs,
+};
 use crate::audio::eq::{BAND_COUNT, EqParams};
 use crate::audio::player::AudioPlayer;
 use crate::library::database::Database;
@@ -140,4 +143,37 @@ fn concurrent_save_and_delete_keep_runtime_matched_to_persisted_override() {
     assert_eq!(runtime.enabled, expected_global.enabled);
     assert_eq!(runtime.preamp_db, expected_global.preamp_db);
     assert_eq!(runtime.gains_db, expected_global.gains_db);
+}
+
+#[test]
+fn validates_sound_check_target_lufs_and_eq_topology() {
+    for target in [-24.0, -20.0, -16.0, -12.0, -8.0] {
+        assert!(validate_sound_check_target_lufs(target).is_ok());
+    }
+    for invalid in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -24.1,
+        -7.9,
+        0.0,
+        100.0,
+    ] {
+        let error = validate_sound_check_target_lufs(invalid).unwrap_err();
+        assert!(error.contains("finite"), "unexpected error: {error}");
+        assert!(
+            error.contains("-24") && error.contains("-8"),
+            "unexpected error: {error}"
+        );
+    }
+
+    assert!(validate_eq_topology(0).is_ok());
+    assert!(validate_eq_topology(1).is_ok());
+    for invalid in [2, 3, u8::MAX] {
+        let error = validate_eq_topology(invalid).unwrap_err();
+        assert!(
+            error.contains("TDF2") && error.contains("SVF"),
+            "unexpected error: {error}"
+        );
+    }
 }

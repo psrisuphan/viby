@@ -57,6 +57,29 @@ fn validate_gain(value: f32, label: &str) -> Result<(), String> {
     }
 }
 
+const MIN_SOUND_CHECK_TARGET_LUFS: f32 = -24.0;
+const MAX_SOUND_CHECK_TARGET_LUFS: f32 = -8.0;
+
+fn validate_sound_check_target_lufs(target_lufs: f32) -> Result<(), String> {
+    if target_lufs.is_finite()
+        && (MIN_SOUND_CHECK_TARGET_LUFS..=MAX_SOUND_CHECK_TARGET_LUFS).contains(&target_lufs)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "target LUFS must be a finite value between {MIN_SOUND_CHECK_TARGET_LUFS} and {MAX_SOUND_CHECK_TARGET_LUFS}"
+        ))
+    }
+}
+
+fn validate_eq_topology(mode: u8) -> Result<(), String> {
+    if matches!(mode, 0 | 1) {
+        Ok(())
+    } else {
+        Err("EQ topology must be 0 (TDF2) or 1 (SVF)".to_string())
+    }
+}
+
 pub(crate) fn validate_graphic_eq(preamp: f32, gains: &[f32]) -> Result<(), String> {
     validate_gain(preamp, "preamp")?;
     if gains.len() > BAND_COUNT {
@@ -315,8 +338,13 @@ pub fn set_sound_check_enabled(enabled: bool, player: State<'_, AudioPlayer>) {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_sound_check_target_lufs(target_lufs: f32, player: State<'_, AudioPlayer>) {
+pub fn set_sound_check_target_lufs(
+    target_lufs: f32,
+    player: State<'_, AudioPlayer>,
+) -> Result<(), String> {
+    validate_sound_check_target_lufs(target_lufs)?;
     player.set_sound_check_target_lufs(target_lufs);
+    Ok(())
 }
 
 /// Update the 10-band equalizer.
@@ -560,8 +588,10 @@ pub fn set_eq_oversampling(ratio: u8, player: State<'_, AudioPlayer>) -> Result<
 /// Frontend: `invoke('set_eq_topology', { mode: 0 })`
 #[tauri::command]
 #[specta::specta]
-pub fn set_eq_topology(mode: u8, player: State<'_, AudioPlayer>) {
+pub fn set_eq_topology(mode: u8, player: State<'_, AudioPlayer>) -> Result<(), String> {
+    validate_eq_topology(mode)?;
     player.set_eq_topology(mode);
+    Ok(())
 }
 
 /// Export current PEQ to a standard format string.

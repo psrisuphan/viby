@@ -66,7 +66,7 @@ export async function setSoundCheckEnabled(enabled: boolean): Promise<void> {
 export async function setSoundCheckTargetLufs(
   targetLufs: number,
 ): Promise<void> {
-  return commands.setSoundCheckTargetLufs(targetLufs);
+  return discardResult(commands.setSoundCheckTargetLufs(targetLufs));
 }
 
 export async function analyzeMissingNormalization(): Promise<NormalizationAnalysisStatus> {

@@ -1,4 +1,7 @@
-use super::{ArtworkInfo, CacheEntry, Inner, MAX_CACHE_FILE_BYTES, NEGATIVE_CACHE_VERSION};
+use super::{
+    ArtworkInfo, CacheEntry, DiscordArtworkCache, Inner, MAX_CACHE_FILE_BYTES,
+    NEGATIVE_CACHE_VERSION, cache_key,
+};
 use std::collections::HashMap;
 
 #[test]
@@ -92,5 +95,73 @@ fn load_discards_old_negative_entries_but_keeps_positive_hits() {
     assert!(inner.get("old-negative").is_none());
     assert_eq!(inner.get("current-negative"), Some(None));
     assert!(inner.get("positive").unwrap().is_some());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn cache_key_does_not_collide_when_tags_contain_delimiters_or_escapes() {
+    assert_ne!(cache_key("a||b", "c"), cache_key("a", "b||c"));
+    assert_ne!(cache_key("a%7Cb", "c"), cache_key("a|b", "c"));
+    // Ordinary tags keep the historical key format so existing cache files stay usable.
+    assert_eq!(cache_key(" Artist ", " Album "), "artist||album");
+}
+
+#[test]
+fn cache_writes_release_state_lock_before_filesystem_io() {
+    let path = std::env::temp_dir().join(format!("viby-art-cache-{}.json", uuid::Uuid::new_v4()));
+    let cache = DiscordArtworkCache::load(path.clone());
+
+    let info = ArtworkInfo {
+        art_url: Some("https://example.com/art.jpg".into()),
+        track_url: None,
+        collection_url: None,
+        artist_url: None,
+    };
+    let mut observed_unlocked = false;
+    cache.update_and_save(
+        |inner| inner.insert(cache_key("artist", "album"), Some(info.clone())),
+        |_, json| {
+            observed_unlocked = cache.inner.try_read().is_ok();
+            assert!(json.contains("artist||album"));
+        },
+    );
+    assert!(observed_unlocked);
+    assert_eq!(cache.get(&cache_key("artist", "album")), Some(Some(info)));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn cache_updates_recover_from_poisoned_locks() {
+    let path = std::env::temp_dir().join(format!("viby-art-cache-{}.json", uuid::Uuid::new_v4()));
+    let cache = DiscordArtworkCache::load(path.clone());
+
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = cache.inner.write().unwrap();
+        panic!("poison state");
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = cache.save.lock().unwrap();
+        panic!("poison save");
+    }));
+    assert!(cache.inner.is_poisoned());
+    assert!(cache.save.is_poisoned());
+
+    let info = ArtworkInfo {
+        art_url: Some("https://example.com/art.jpg".into()),
+        track_url: None,
+        collection_url: None,
+        artist_url: None,
+    };
+    cache.insert_and_save(cache_key("artist", "album"), Some(info.clone()));
+    assert_eq!(cache.get(&cache_key("artist", "album")), Some(Some(info)));
+    cache.record_failure(cache_key("artist", "missing"));
+
+    let loaded = Inner::load(path.clone());
+    assert!(
+        loaded
+            .get(&cache_key("artist", "album"))
+            .is_some_and(|entry| entry.is_some())
+    );
+    assert!(loaded.get(&cache_key("artist", "missing")) == Some(None));
     let _ = std::fs::remove_file(path);
 }

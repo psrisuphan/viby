@@ -485,3 +485,170 @@ fn migration_failure_rolls_back_and_can_retry_after_reopen() {
     drop(verified);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+fn valid_backup_path(directory: &Path, database_name: &str) -> PathBuf {
+    directory.join(format!(
+        "{database_name}.pre-migration-{}.bak",
+        uuid::Uuid::new_v4()
+    ))
+}
+
+fn directory_paths(directory: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn successful_migration_prunes_older_backups_and_leaves_unrelated_files() {
+    let directory = test_database_dir();
+    let database_path = directory.join("library.db");
+    prepare_v4_database_with_user_data(&database_path);
+
+    let old_one = valid_backup_path(&directory, "library.db");
+    let old_two = valid_backup_path(&directory, "library.db");
+    std::fs::write(&old_one, b"old one").unwrap();
+    std::fs::write(&old_two, b"old two").unwrap();
+    let invalid_backup = directory.join("library.db.pre-migration-not-a-uuid.bak");
+    let wrong_extension = directory.join(format!(
+        "library.db.pre-migration-{}.bak.tmp",
+        uuid::Uuid::new_v4()
+    ));
+    let other_database = valid_backup_path(&directory, "other.db");
+    let unrelated = directory.join("library.db.backup");
+    let matching_directory = valid_backup_path(&directory, "library.db");
+    for path in [
+        &invalid_backup,
+        &wrong_extension,
+        &other_database,
+        &unrelated,
+    ] {
+        std::fs::write(path, b"unrelated").unwrap();
+    }
+    std::fs::create_dir_all(&matching_directory).unwrap();
+    let before = directory_paths(&directory);
+
+    let conn = Connection::open(&database_path).unwrap();
+    run_migrations_with_hooks(
+        &conn,
+        create_verified_migration_backup,
+        || Ok(()),
+        |tx, version| tx.execute_batch(&format!("PRAGMA user_version = {version};")),
+    )
+    .unwrap();
+    assert_eq!(schema_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+    assert!(!old_one.exists());
+    assert!(!old_two.exists());
+    for preserved in [
+        &invalid_backup,
+        &wrong_extension,
+        &other_database,
+        &unrelated,
+        &matching_directory,
+    ] {
+        assert!(
+            preserved.exists(),
+            "{} should be preserved",
+            preserved.display()
+        );
+    }
+
+    let created: Vec<PathBuf> = directory_paths(&directory)
+        .into_iter()
+        .filter(|path| {
+            !before.contains(path)
+                && path.file_name().is_some_and(|name| {
+                    name.to_string_lossy()
+                        .starts_with("library.db.pre-migration-")
+                })
+        })
+        .collect();
+    assert_eq!(
+        created.len(),
+        1,
+        "expected exactly one fresh backup: {created:?}"
+    );
+    let fresh = &created[0];
+    assert!(fresh.exists());
+    verify_migration_backup_at(fresh, 4).unwrap();
+    let backup = Connection::open(fresh).unwrap();
+    assert_eq!(schema_version(&backup).unwrap(), 4);
+    drop(backup);
+    drop(conn);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn failed_migration_keeps_existing_backups_and_the_fresh_backup() {
+    let directory = test_database_dir();
+    let database_path = directory.join("library.db");
+    prepare_v4_database_with_user_data(&database_path);
+    let existing_backup = valid_backup_path(&directory, "library.db");
+    std::fs::write(&existing_backup, b"existing backup").unwrap();
+    let before = directory_paths(&directory);
+
+    let conn = Connection::open(&database_path).unwrap();
+    let result = run_migrations_with_hooks(
+        &conn,
+        create_verified_migration_backup,
+        || Err(migration_diagnostic("injected after first v5 ALTER")),
+        |tx, version| tx.execute_batch(&format!("PRAGMA user_version = {version};")),
+    );
+    assert!(result.is_err());
+    assert_eq!(schema_version(&conn).unwrap(), 4);
+    assert!(existing_backup.exists());
+    let created: Vec<PathBuf> = directory_paths(&directory)
+        .into_iter()
+        .filter(|path| {
+            !before.contains(path)
+                && path.file_name().is_some_and(|name| {
+                    name.to_string_lossy()
+                        .starts_with("library.db.pre-migration-")
+                })
+        })
+        .collect();
+    assert_eq!(
+        created.len(),
+        1,
+        "expected fresh failure backup: {created:?}"
+    );
+    verify_migration_backup_at(&created[0], 4).unwrap();
+    drop(conn);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn no_pending_migration_does_not_prune_existing_backups() {
+    let directory = test_database_dir();
+    let database_path = directory.join("library.db");
+    drop(Database::open(&database_path).unwrap());
+    let existing_backup = valid_backup_path(&directory, "library.db");
+    std::fs::write(&existing_backup, b"existing backup").unwrap();
+
+    let conn = Connection::open(&database_path).unwrap();
+    run_migrations_with_hooks(
+        &conn,
+        create_verified_migration_backup,
+        || Ok(()),
+        |tx, version| tx.execute_batch(&format!("PRAGMA user_version = {version};")),
+    )
+    .unwrap();
+    assert_eq!(schema_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+    assert!(existing_backup.exists());
+    let backups: Vec<PathBuf> = directory_paths(&directory)
+        .into_iter()
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .starts_with("library.db.pre-migration-")
+            })
+        })
+        .collect();
+    assert_eq!(backups, vec![existing_backup.clone()]);
+    drop(conn);
+    std::fs::remove_dir_all(directory).unwrap();
+}

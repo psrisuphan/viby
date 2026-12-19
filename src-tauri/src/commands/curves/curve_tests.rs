@@ -119,3 +119,110 @@ fn loads_all_measurement_sources_with_first_source_precedence() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn temp_curve_dir(label: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("viby-{label}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+fn deletes_every_supported_format_for_a_curve_name() {
+    let dir = temp_curve_dir("curve-delete");
+    std::fs::write(dir.join("Shared.txt"), "20 1").unwrap();
+    std::fs::write(dir.join("Shared.csv"), "20 2").unwrap();
+    std::fs::write(dir.join("Keep.txt"), "20 3").unwrap();
+
+    super::delete_curve_files(&dir, "Shared", "Curve file not found").unwrap();
+    assert!(!dir.join("Shared.txt").exists());
+    assert!(!dir.join("Shared.csv").exists());
+    assert!(dir.join("Keep.txt").exists());
+    assert!(
+        super::delete_curve_files(&dir, "Shared", "Curve file not found")
+            .unwrap_err()
+            .contains("Curve file not found")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rejects_overwriting_existing_curve_files_when_copying() {
+    let root = temp_curve_dir("curve-copy");
+    let source_dir = root.join("source");
+    let dest_dir = root.join("dest");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::create_dir_all(&dest_dir).unwrap();
+    let source = source_dir.join("Harman.txt");
+    std::fs::write(&source, "20 1").unwrap();
+
+    std::fs::write(dest_dir.join("Harman.csv"), "20 9").unwrap();
+    let error =
+        super::copy_curve_file_without_overwrite(&source, &dest_dir, "Harman", "target curve")
+            .unwrap_err();
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("Harman.csv")).unwrap(),
+        "20 9"
+    );
+    assert!(!dest_dir.join("Harman.txt").exists());
+
+    std::fs::remove_file(dest_dir.join("Harman.csv")).unwrap();
+    super::copy_curve_file_without_overwrite(&source, &dest_dir, "Harman", "target curve").unwrap();
+    std::fs::write(&source, "20 4").unwrap();
+    let error =
+        super::copy_curve_file_without_overwrite(&source, &dest_dir, "Harman", "target curve")
+            .unwrap_err();
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(dest_dir.join("Harman.txt")).unwrap(),
+        "20 1"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rejects_overwriting_existing_headphone_measurements() {
+    let dir = temp_curve_dir("measurement-save");
+    let saved = super::save_headphone_measurement(&dir, "  My Curve  ", vec![(20.0, 1.0)]).unwrap();
+    assert_eq!(saved.name, "My Curve");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("My Curve.txt")).unwrap(),
+        "20 1"
+    );
+
+    let error = super::save_headphone_measurement(&dir, "My Curve", vec![(20.0, 5.0)])
+        .err()
+        .expect("duplicate measurement should be rejected");
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("My Curve.txt")).unwrap(),
+        "20 1"
+    );
+
+    std::fs::remove_file(dir.join("My Curve.txt")).unwrap();
+    std::fs::write(dir.join("My Curve.csv"), "20 7").unwrap();
+    let error = super::save_headphone_measurement(&dir, "My Curve", vec![(20.0, 5.0)])
+        .err()
+        .expect("duplicate measurement should be rejected");
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("My Curve.csv")).unwrap(),
+        "20 7"
+    );
+    assert!(!dir.join("My Curve.txt").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dev_measurement_directories_are_disabled_in_packaged_builds() {
+    let cwd = std::path::Path::new("/work");
+    assert!(super::debug_headphone_measurement_dirs(Some(cwd), false).is_empty());
+    assert!(super::debug_headphone_measurement_dirs(None, true).is_empty());
+    assert_eq!(
+        super::debug_headphone_measurement_dirs(Some(cwd), true),
+        vec![
+            std::path::PathBuf::from("/work/headphone-measurements"),
+            std::path::PathBuf::from("/work/../headphone-measurements"),
+        ]
+    );
+}
