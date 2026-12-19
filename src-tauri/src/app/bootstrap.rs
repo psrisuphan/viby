@@ -72,6 +72,9 @@ pub fn run() {
             let size = artwork::artwork_size_from_query(request.uri().query());
 
             tauri::async_runtime::spawn(async move {
+                // Bound concurrent decodes before committing a blocking
+                // worker; the permit is held until the fetch completes.
+                let _permit = artwork::acquire_artwork_permit().await;
                 let result = tauri::async_runtime::spawn_blocking(move || {
                     let db = app.state::<Database>();
                     let artwork_cache = app.state::<Mutex<ArtworkCache>>();

@@ -176,7 +176,9 @@ This is not a continuous filesystem watcher.
   which owns source selection, validated decode and resize. The protocol
   handler is asynchronous: it parses the request, runs the blocking work on
   a worker and answers through Tauri's responder, so protocol threads are
-  not held during database, file or decode I/O. Missing artwork returns 404; read failures return 500.
+  not held during database, file or decode I/O. Both artwork adapters share
+  a decode bound (parallelism clamped to 1-4, as in the scan runner) so a
+  burst of cover requests cannot start unbounded image decodes. Missing artwork returns 404; read failures return 500.
   Responses specify `no-store`. The [native cache](../src-tauri/src/app/state.rs)
   limits both entry count and bytes and tracks two values: an epoch advanced on
   every clear (including memory-pressure clears when the main window hides)

@@ -318,3 +318,38 @@ fn artwork_fallback_uses_same_artist_other_album_and_missing_artwork_stays_none(
     assert_eq!(cache.lock().unwrap().entries.len(), 1);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn artwork_decode_workers_are_bounded_like_scan_workers() {
+    use crate::library::artwork::concurrency::artwork_worker_count;
+    assert_eq!(artwork_worker_count(0), 1);
+    assert_eq!(artwork_worker_count(1), 1);
+    assert_eq!(artwork_worker_count(8), 4);
+}
+
+#[test]
+fn artwork_permits_exhaust_at_the_worker_bound() {
+    use crate::library::artwork::concurrency::{acquire_artwork_permit, artwork_worker_count};
+    tauri::async_runtime::block_on(async {
+        let bound = artwork_worker_count(
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(2),
+        );
+        let mut permits = Vec::new();
+        for _ in 0..bound {
+            permits.push(acquire_artwork_permit().await);
+        }
+        // Every slot is held by this test, so the next acquire must wait.
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            acquire_artwork_permit(),
+        )
+        .await;
+        assert!(waiting.is_err());
+        permits.pop();
+        tokio::time::timeout(std::time::Duration::from_secs(2), acquire_artwork_permit())
+            .await
+            .expect("released artwork permit must be reusable");
+    });
+}

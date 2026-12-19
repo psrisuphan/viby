@@ -699,6 +699,9 @@ pub async fn get_track_artwork(
     size: Option<u32>,
 ) -> Result<Option<ArtworkPayload>, AppError> {
     let size = normalize_artwork_size(size);
+    // Bound concurrent decodes (shared with the artwork protocol) before
+    // committing a blocking worker; held until the fetch completes.
+    let _permit = crate::library::artwork::acquire_artwork_permit().await;
     super::worker::run_blocking_app(
         "Track artwork",
         move || -> Result<Option<ArtworkPayload>, AppError> {

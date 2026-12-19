@@ -7,9 +7,12 @@
 // metadata. Transport adapters stay in `app::bootstrap`,
 // `commands::library` and `integrations::media`.
 
+pub(crate) mod concurrency;
 pub(crate) mod resize;
 pub(crate) mod selection;
 pub(crate) mod service;
+
+pub(crate) use concurrency::acquire_artwork_permit;
 
 pub(crate) use resize::normalize_artwork_size;
 pub use resize::{
