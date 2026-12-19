@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "license": "GPL-3.0-only",
   "type": "module",
+  "engines": {
+    "node": ">=22.12 <23"
+  },
   "scripts": {
     "dev": "vite",
     "dev:browser": "vite --mode browser-test",
@@ -21,7 +24,9 @@
     "generate:ipc-bindings": "node scripts/check-ipc-bindings.mjs --write",
     "check:ipc-bindings": "node scripts/check-ipc-bindings.mjs",
     "check:browser-test-isolation": "node scripts/check-browser-test-isolation.mjs",
-    "typecheck:tooling": "tsc -p tsconfig.node.json --noEmit"
+    "typecheck:tooling": "tsc -p tsconfig.node.json --noEmit",
+    "verify:quick": "npm run check:workflow-triggers && node scripts/release-version.mjs && npm run typecheck:tooling && npm run check:style && npm run check:ipc-bindings && vitest run src tests/browser/shims",
+    "verify:desktop": "npm run check:rust-format && npm run check:rust-lints && cargo test --manifest-path src-tauri/Cargo.toml --lib --locked && npm run check:ipc-bindings"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
