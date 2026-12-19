@@ -92,6 +92,29 @@ fn capture_webview_window_state<R: tauri::Runtime>(
     window_state_from_dimensions(logical_size.width, logical_size.height, x, y)
 }
 
+/// Which window's geometry a show-main transition may carry into the main
+/// window. Theater geometry is only carried over at the explicit
+/// Theater→Main transition (`leave_theater_mode`); every other show-main
+/// path (tray recall, leaving mini, second instance, media controls, macOS
+/// reopen) keeps the main window's own geometry. Re-reading the hidden
+/// theater window on those paths would overwrite resizes of main with
+/// stale theater geometry and persist that stale geometry to disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MainGeometrySource {
+    /// Capture the (still visible) theater window's geometry into main.
+    Theater,
+    /// Keep main's own current geometry; do not read the hidden theater.
+    Main,
+}
+
+pub(crate) fn main_geometry_source(leaving_theater: bool) -> MainGeometrySource {
+    if leaving_theater {
+        MainGeometrySource::Theater
+    } else {
+        MainGeometrySource::Main
+    }
+}
+
 pub(crate) fn sync_window_state<R: tauri::Runtime>(
     source: &tauri::WebviewWindow<R>,
     target: &tauri::WebviewWindow<R>,

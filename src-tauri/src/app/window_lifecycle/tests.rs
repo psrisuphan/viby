@@ -1,5 +1,8 @@
 use super::*;
-use crate::platform::window_state::{WindowState, clamp_window_axis, window_state_from_dimensions};
+use crate::platform::window_state::{
+    MainGeometrySource, WindowState, clamp_window_axis, main_geometry_source,
+    window_state_from_dimensions,
+};
 
 #[test]
 fn clamps_fitting_window_inside_work_area() {
@@ -50,6 +53,18 @@ fn close_with_close_to_tray_on_hides_without_exiting() {
         close_action("theater", true),
         CloseAction::HideSecondaryWindow
     );
+}
+
+#[test]
+fn only_theater_leave_carries_theater_geometry_into_main() {
+    // The Theater→Main transition captures the visible theater geometry.
+    assert_eq!(main_geometry_source(true), MainGeometrySource::Theater);
+    // Every other show-main path (tray recall, leaving mini, second
+    // instance, media controls, macOS reopen) keeps main's own geometry
+    // instead of re-reading the hidden theater window, so resizes of main
+    // after a theater round-trip are not overwritten by stale theater
+    // geometry or persisted over main's intended size.
+    assert_eq!(main_geometry_source(false), MainGeometrySource::Main);
 }
 
 #[test]
