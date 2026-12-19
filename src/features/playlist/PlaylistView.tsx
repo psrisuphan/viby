@@ -29,6 +29,7 @@ import {
   runActionWithFeedback,
 } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
+import { randomIndex } from "../../shared/utils/randomize";
 import SongTable from "../library/SongTable";
 import { useSettingsStore } from "../settings/settingsStore";
 import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
@@ -249,9 +250,7 @@ export default function PlaylistView() {
     runActionWithFeedback(
       async () => {
         if (!canPlay) return;
-        const startIndex = shuffle
-          ? Math.floor(Math.random() * tracks.length)
-          : 0;
+        const startIndex = shuffle ? randomIndex(tracks.length) : 0;
         await playTracksAtomic(
           tracks.map(({ id }) => id),
           startIndex,

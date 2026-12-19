@@ -16,3 +16,9 @@ export function sample<T>(items: readonly T[], count: number): T[] {
   }
   return result.slice(0, limit);
 }
+
+/** Pick a valid index in [0, length), or 0 for an empty list. */
+export function randomIndex(length: number): number {
+  if (length <= 0) return 0;
+  return Math.floor(Math.random() * length);
+}

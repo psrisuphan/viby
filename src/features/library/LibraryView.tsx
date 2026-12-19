@@ -1,6 +1,4 @@
 import {
-  Check,
-  ChevronDown,
   LayoutGrid,
   List,
   ListMusic,
@@ -15,18 +13,18 @@ import {
   Suspense,
   useDeferredValue,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { shouldFocusLibraryFilter } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
 import { playTracks } from "../../infrastructure/ipc/tauri";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { isModalDialogOpen } from "../../shared/components/dialogManager";
-import { useToastStore } from "../../shared/state/toastStore";
+import MultiSelectDropdown from "../../shared/components/MultiSelectDropdown";
+import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import { randomIndex } from "../../shared/utils/randomize";
 import { filterTracks } from "./filterTracks";
 import { useLibraryStore } from "./libraryStore";
 import "./LibraryView.css";
@@ -38,157 +36,6 @@ const AlbumDetails = lazy(() => import("./AlbumDetails"));
 const ArtistList = lazy(() => import("./ArtistList"));
 const ArtistDetails = lazy(() => import("./ArtistDetails"));
 const HomeView = lazy(() => import("../home/HomeView"));
-
-// ─── Genre filter dropdown ────────────────────────────────────────────────────
-
-interface GenreFilterProps {
-  genres: string[];
-  selected: string[];
-  onChange: (genres: string[]) => void;
-}
-
-function GenreFilter({ genres, selected, onChange }: GenreFilterProps) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const [dropdownStyle, setDropdownStyle] = useState<React.CSSProperties>({
-    position: "fixed",
-    top: -9999,
-    left: -9999,
-    pointerEvents: "none",
-    zIndex: 9999,
-  });
-
-  useLayoutEffect(() => {
-    if (!open || !buttonRef.current || !dropdownRef.current) return;
-
-    const updatePosition = () => {
-      if (!buttonRef.current || !dropdownRef.current) return;
-      const btnRect = buttonRef.current.getBoundingClientRect();
-      const ddRect = dropdownRef.current.getBoundingClientRect();
-      const GAP = 6;
-      const VIEWPORT_GUTTER = 12;
-      const spaceBelow = window.innerHeight - btnRect.bottom;
-      const spaceAbove = btnRect.top;
-      const openUp =
-        spaceBelow < ddRect.height + GAP && spaceAbove > spaceBelow;
-      const top = Math.max(
-        VIEWPORT_GUTTER,
-        openUp ? btnRect.top - ddRect.height - GAP : btnRect.bottom + GAP,
-      );
-      const left = Math.min(
-        window.innerWidth - ddRect.width - VIEWPORT_GUTTER,
-        Math.max(VIEWPORT_GUTTER, btnRect.right - ddRect.width),
-      );
-      setDropdownStyle({
-        position: "fixed",
-        top,
-        left,
-        pointerEvents: "auto",
-        zIndex: 9999,
-      });
-    };
-
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-    };
-  }, [open, genres.length]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: PointerEvent) => {
-      const clickedContainer =
-        containerRef.current && containerRef.current.contains(e.target as Node);
-      const clickedDropdown =
-        dropdownRef.current && dropdownRef.current.contains(e.target as Node);
-      if (!clickedContainer && !clickedDropdown) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", handler);
-    return () => document.removeEventListener("pointerdown", handler);
-  }, [open]);
-
-  const toggle = (genre: string) => {
-    onChange(
-      selected.includes(genre)
-        ? selected.filter((g) => g !== genre)
-        : [...selected, genre],
-    );
-  };
-
-  return (
-    <div className="genre-filter" ref={containerRef}>
-      <button
-        type="button"
-        ref={buttonRef}
-        className={`genre-filter-btn${selected.length > 0 ? " genre-filter-btn--active" : ""}`}
-        onClick={() => setOpen((o) => !o)}
-        title="Filter by genre"
-      >
-        <SlidersHorizontal size={13} />
-        <span>Genre</span>
-        {selected.length > 0 && (
-          <span className="genre-filter-count">{selected.length}</span>
-        )}
-        <ChevronDown
-          size={11}
-          className={`genre-filter-chevron${open ? " open" : ""}`}
-        />
-      </button>
-
-      {open &&
-        createPortal(
-          <div
-            className="genre-dropdown"
-            ref={dropdownRef}
-            style={dropdownStyle}
-          >
-            <div className="genre-dropdown-header">
-              <span className="genre-dropdown-title">Filter by Genre</span>
-              {selected.length > 0 && (
-                <button
-                  type="button"
-                  className="genre-dropdown-clear"
-                  onClick={() => onChange([])}
-                >
-                  Clear all
-                </button>
-              )}
-            </div>
-            <div className="genre-dropdown-list-wrapper scrollbar-host">
-              <div className="genre-dropdown-list" ref={listRef}>
-                {genres.map((genre) => {
-                  const isSelected = selected.includes(genre);
-                  return (
-                    <button
-                      type="button"
-                      key={genre}
-                      className={`genre-option${isSelected ? " selected" : ""}`}
-                      onClick={() => toggle(genre)}
-                    >
-                      <span className="genre-option-check">
-                        {isSelected && <Check size={11} />}
-                      </span>
-                      <span className="genre-option-label">{genre}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <CustomScrollbar scrollRef={listRef} />
-            </div>
-          </div>,
-          document.body,
-        )}
-    </div>
-  );
-}
 
 // ─── Main view ────────────────────────────────────────────────────────────────
 
@@ -293,37 +140,31 @@ export default function LibraryView() {
     [scrollElement],
   );
 
-  const handlePlayAllSongs = async () => {
+  const handlePlayAllSongs = () => {
     if (filteredTracks.length === 0) return;
-    try {
-      await playTracks(
-        filteredTracks.map(({ id }) => id),
-        0,
-        false,
-      );
-    } catch (err: any) {
-      console.error("Play all songs failed:", err);
-      useToastStore
-        .getState()
-        .addToast(`Play all failed: ${err.toString()}`, "error");
-    }
+    return runActionWithFeedback(
+      () =>
+        playTracks(
+          filteredTracks.map(({ id }) => id),
+          0,
+          false,
+        ),
+      { failureMessage: "Couldn't play all songs." },
+    );
   };
 
-  const handleShuffleAllSongs = async () => {
+  const handleShuffleAllSongs = () => {
     if (filteredTracks.length === 0) return;
-    try {
-      const startIndex = Math.floor(Math.random() * filteredTracks.length);
-      await playTracks(
-        filteredTracks.map(({ id }) => id),
-        startIndex,
-        true,
-      );
-    } catch (err: any) {
-      console.error("Shuffle all songs failed:", err);
-      useToastStore
-        .getState()
-        .addToast(`Shuffle all failed: ${err.toString()}`, "error");
-    }
+    const startIndex = randomIndex(filteredTracks.length);
+    return runActionWithFeedback(
+      () =>
+        playTracks(
+          filteredTracks.map(({ id }) => id),
+          startIndex,
+          true,
+        ),
+      { failureMessage: "Couldn't shuffle all songs." },
+    );
   };
 
   if (activeSection === "home") {
@@ -491,9 +332,17 @@ export default function LibraryView() {
             </div>
 
             {availableGenres.length > 0 && (
-              <GenreFilter
-                genres={availableGenres}
-                selected={selectedGenres}
+              <MultiSelectDropdown
+                label="Genre"
+                title="Filter by genre"
+                menuTitle="Filter by Genre"
+                clearLabel="Clear all"
+                icon={<SlidersHorizontal size={13} />}
+                options={availableGenres.map((genre) => ({
+                  value: genre,
+                  label: genre,
+                }))}
+                values={selectedGenres}
                 onChange={setSelectedGenres}
               />
             )}

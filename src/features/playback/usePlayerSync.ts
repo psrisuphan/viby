@@ -7,6 +7,7 @@ import {
   onQueueChanged,
   onQueuePositionChanged,
 } from "../../infrastructure/ipc/tauri";
+import { SETTINGS_STORAGE_KEY } from "../../infrastructure/storage/storageKeys";
 import {
   isPlaybackDebugEnabled,
   logPlaybackDebug,
@@ -26,7 +27,7 @@ export function usePlayerSync() {
 
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === "viby-settings" || e.key === null) {
+      if (e.key === SETTINGS_STORAGE_KEY || e.key === null) {
         void useSettingsStore.persist.rehydrate();
       }
     };

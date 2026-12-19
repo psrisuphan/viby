@@ -4,6 +4,7 @@ import { useUiStore } from "../../app/state/uiStore";
 import { playTracks as playTracksAtomic } from "../../infrastructure/ipc/tauri";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import { randomIndex } from "../../shared/utils/randomize";
 import AlbumGrid from "./AlbumGrid";
 import { useLibraryStore } from "./libraryStore";
 import SongTable from "./SongTable";
@@ -79,7 +80,7 @@ export default function ArtistDetails({
     runActionWithFeedback(
       async () => {
         if (artistTracks.length === 0) return;
-        const startIndex = Math.floor(Math.random() * artistTracks.length);
+        const startIndex = randomIndex(artistTracks.length);
         await playTracksAtomic(
           artistTracks.map(({ id }) => id),
           startIndex,

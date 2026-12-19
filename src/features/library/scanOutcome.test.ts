@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScanProgress } from "../../shared/types";
-import { presentScanProgress } from "./scanOutcome";
+import { isCleanScanCompletion, presentScanProgress } from "./scanOutcome";
 
 const progress = (
   values: Partial<ScanProgress> & Pick<ScanProgress, "status">,
@@ -225,4 +225,58 @@ describe("presentScanProgress", () => {
       shouldRefreshLibrary: false,
     });
   });
+});
+
+describe("isCleanScanCompletion", () => {
+  it("accepts a completed scan without issues or messages", () => {
+    expect(isCleanScanCompletion(progress({ status: "complete" }))).toBe(true);
+  });
+
+  const nonCleanCases: Array<
+    [string, Partial<ScanProgress> & Pick<ScanProgress, "status">]
+  > = [
+    ["partial success", { status: "complete", partial_success: true }],
+    ["skipped files", { status: "complete", skipped_files: 1 }],
+    ["failed folders", { status: "complete", failed_folders: 1 }],
+    [
+      "folder errors",
+      {
+        status: "complete",
+        folder_errors: [{ path: "/music", error: "unavailable" }],
+      },
+    ],
+    [
+      "file errors",
+      { status: "complete", file_errors: [{ path: "/a.mp3", error: "bad" }] },
+    ],
+    [
+      "partial root outcomes",
+      {
+        status: "complete",
+        root_outcomes: [
+          {
+            path: "/music",
+            status: "partial",
+            discovered_files: 1,
+            skipped_files: 0,
+            protected_empty_subtrees: 0,
+            pruning_skipped: false,
+            error: null,
+          },
+        ],
+      },
+    ],
+    [
+      "backend messages",
+      { status: "complete", message: "No library folders configured." },
+    ],
+    ["non-complete status", { status: "error" }],
+  ];
+
+  it.each(nonCleanCases)(
+    "rejects a scan completed with %s",
+    (_label, values) => {
+      expect(isCleanScanCompletion(progress(values))).toBe(false);
+    },
+  );
 });

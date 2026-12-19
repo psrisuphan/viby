@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { Download, Loader2, Plus, Search, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { addHeadphoneMeasurement } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { useToastStore } from "../../shared/state/toastStore";
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import {
   clearCachedDatabase,
   downloadDatabase,
@@ -39,35 +40,77 @@ export default function OnlineDbModal({
   const [isClearCacheConfirmOpen, setIsClearCacheConfirmOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const downloadRequestIdRef = useRef(0);
+  const manifestRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
 
-  const checkDatabase = async () => {
-    const isDbDownloaded = await isDatabaseDownloaded();
-    setDownloaded(isDbDownloaded);
-    if (isDbDownloaded) {
-      loadManifest();
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      downloadRequestIdRef.current += 1;
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+      manifestRequestIdRef.current += 1;
+      setIsDownloading(false);
+      setLoadingManifest(false);
+      return;
     }
-  };
+    return () => {
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+      manifestRequestIdRef.current += 1;
+    };
+  }, [isOpen]);
 
-  const loadManifest = async () => {
+  const loadManifest = useCallback(async () => {
+    const requestId = ++manifestRequestIdRef.current;
     setLoadingManifest(true);
     try {
       const devices = await fetchManifest();
+      if (
+        requestId !== manifestRequestIdRef.current ||
+        !(isMountedRef.current && isOpenRef.current)
+      )
+        return;
       setManifest(devices);
     } catch (err) {
+      if (
+        requestId !== manifestRequestIdRef.current ||
+        !(isMountedRef.current && isOpenRef.current)
+      )
+        return;
       console.error("Failed to load search manifest:", err);
-      useToastStore
-        .getState()
-        .addToast("Failed to load search manifest", "error");
+      notifyActionFailure(err, "Failed to load search manifest");
     } finally {
-      setLoadingManifest(false);
+      if (requestId === manifestRequestIdRef.current) {
+        setLoadingManifest(false);
+      }
     }
-  };
+  }, []);
+
+  const checkDatabase = useCallback(async () => {
+    const isDbDownloaded = await isDatabaseDownloaded();
+    if (!(isMountedRef.current && isOpenRef.current)) return;
+    setDownloaded(isDbDownloaded);
+    if (isDbDownloaded) {
+      void loadManifest();
+    }
+  }, [loadManifest]);
 
   useEffect(() => {
     if (isOpen) {
-      checkDatabase();
+      void checkDatabase();
     }
-  }, [isOpen]);
+  }, [isOpen, checkDatabase]);
 
   useEffect(() => {
     if (isOpen && downloaded) {
@@ -79,24 +122,57 @@ export default function OnlineDbModal({
   if (!isOpen) return null;
 
   const handleDownload = async () => {
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    const requestId = ++downloadRequestIdRef.current;
     setIsDownloading(true);
     setProgress(0);
     try {
-      await downloadDatabase((percent) => {
-        setProgress(percent);
-      });
+      await downloadDatabase(
+        (percent) => {
+          if (
+            requestId === downloadRequestIdRef.current &&
+            !controller.signal.aborted
+          ) {
+            setProgress(percent);
+          }
+        },
+        { signal: controller.signal },
+      );
+      if (
+        controller.signal.aborted ||
+        requestId !== downloadRequestIdRef.current
+      )
+        return;
       setDownloaded(true);
       await loadManifest();
+      if (
+        controller.signal.aborted ||
+        requestId !== downloadRequestIdRef.current ||
+        !(isMountedRef.current && isOpenRef.current)
+      ) {
+        return;
+      }
       useToastStore
         .getState()
         .addToast("Database downloaded successfully", "success");
-    } catch (err: any) {
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        requestId !== downloadRequestIdRef.current
+      ) {
+        return;
+      }
       console.error(err);
-      useToastStore
-        .getState()
-        .addToast(err.toString() || "Failed to download database", "error");
+      notifyActionFailure(err, "Failed to download database");
     } finally {
-      setIsDownloading(false);
+      if (requestId === downloadRequestIdRef.current) {
+        if (downloadAbortRef.current === controller) {
+          downloadAbortRef.current = null;
+        }
+        setIsDownloading(false);
+      }
     }
   };
 
@@ -110,8 +186,9 @@ export default function OnlineDbModal({
       useToastStore
         .getState()
         .addToast("Cache cleared successfully", "success");
-    } catch {
-      useToastStore.getState().addToast("Failed to clear cache", "error");
+    } catch (err) {
+      console.error(err);
+      notifyActionFailure(err, "Failed to clear cache");
     }
   };
 
@@ -125,9 +202,9 @@ export default function OnlineDbModal({
       useToastStore
         .getState()
         .addToast(`Imported ${dev.brand} ${dev.name}`, "success");
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
-      useToastStore.getState().addToast("Failed to import curve", "error");
+      notifyActionFailure(err, "Failed to import curve");
     } finally {
       setImportingId(null);
     }

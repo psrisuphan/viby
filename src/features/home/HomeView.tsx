@@ -31,6 +31,7 @@ import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
 import type { TopArtist, Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import { randomIndex } from "../../shared/utils/randomize";
 import AlbumGrid from "../library/AlbumGrid";
 import { findTrackAlbum } from "../library/findTrackAlbum";
 import { useLibraryStore } from "../library/libraryStore";
@@ -425,7 +426,7 @@ export default function HomeView() {
     if (tracks.length === 0) return;
     return runActionWithFeedback(
       async () => {
-        const startIndex = Math.floor(Math.random() * tracks.length);
+        const startIndex = randomIndex(tracks.length);
         await playTracksAtomic(
           tracks.map(({ id }) => id),
           startIndex,

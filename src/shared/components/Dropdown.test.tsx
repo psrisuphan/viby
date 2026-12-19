@@ -49,6 +49,23 @@ describe("Dropdown keyboard navigation", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("exposes listbox trigger attributes and closes on outside pointer down", () => {
+    const onChange = vi.fn();
+    render(<Dropdown options={options} value="b" onChange={onChange} />);
+    const trigger = screen.getByRole("button", { name: "Bravo" });
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-haspopup")).toBe("listbox");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("keeps the listbox closed while the trigger is disabled", () => {
     const onChange = vi.fn();
     render(

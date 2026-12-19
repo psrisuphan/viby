@@ -25,7 +25,13 @@ vi.mock("../../infrastructure/ipc/tauri", () => ({
 }));
 
 import { useToastStore } from "../../shared/state/toastStore";
-import { useSettingsStore } from "./settingsStore";
+import { SETTINGS_STORAGE_KEY, useSettingsStore } from "./settingsStore";
+
+describe("SETTINGS_STORAGE_KEY", () => {
+  it("preserves the persisted settings storage key", () => {
+    expect(SETTINGS_STORAGE_KEY).toBe("viby-settings");
+  });
+});
 
 const backendMocks = [
   mocks.analyzeMissingNormalization,

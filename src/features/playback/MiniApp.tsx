@@ -8,6 +8,7 @@ import {
   runActionWithFeedback,
   runWindowModeExit,
 } from "../../shared/utils/actionFeedback";
+import { useThemeStorageSync } from "../settings/useThemeStorageSync";
 import MiniPlayer from "./MiniPlayer";
 import { usePlayerSync } from "./usePlayerSync";
 
@@ -16,6 +17,7 @@ const MINI_QUEUE_SIZE = new LogicalSize(420, 500);
 
 export default function MiniApp() {
   usePlayerSync();
+  useThemeStorageSync();
   useUnhandledActionRejection();
   const isQueueOpen = useUiStore((s) => s.isQueueOpen);
   const [isExiting, setIsExiting] = useState(false);

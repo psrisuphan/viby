@@ -10,8 +10,11 @@ import {
   setSoundCheckEnabled as setSoundCheckEnabledBackend,
   setSoundCheckTargetLufs as setSoundCheckTargetLufsBackend,
 } from "../../infrastructure/ipc/tauri";
+import { SETTINGS_STORAGE_KEY } from "../../infrastructure/storage/storageKeys";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getPlatform } from "../../shared/utils/platform";
+
+export { SETTINGS_STORAGE_KEY };
 
 export const EQ_BAND_COUNT = 10;
 export const PEQ_BAND_COUNT = 10;
@@ -404,7 +407,7 @@ export const useSettingsStore = create<SettingsState>()(
       };
     },
     {
-      name: "viby-settings",
+      name: SETTINGS_STORAGE_KEY,
       version: SETTINGS_VERSION,
       migrate: (persistedState) => {
         const state = persistedState as Partial<SettingsState>;

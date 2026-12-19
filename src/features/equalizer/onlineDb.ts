@@ -1,11 +1,30 @@
 // Copyright (c) 2026 Bukutsu
 // SPDX-License-Identifier: GPL-3.0-only
 
-const DB_NAME = "glacier-eq-online";
-const DB_VERSION = 1;
-const STORE_NAME = "curves";
+import {
+  isFiniteNumberArray,
+  isRecord,
+  parseDatabaseTexts,
+} from "./onlineDbParser";
+import {
+  idbRequest,
+  ONLINE_DB_STORE_NAME,
+  openDb,
+  writeDatabasePayload,
+} from "./onlineDbStorage";
+import type {
+  OnlineDbParseRequest,
+  OnlineDbWorkerResponse,
+} from "./onlineDbWorkerProtocol";
+
+export { parseCurveDatabase, parseManifestData } from "./onlineDbParser";
+
 const MAX_DATABASE_BYTES = 50 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
+const CURVES_URL =
+  "https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/curves.json";
+const MANIFEST_URL =
+  "https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/manifest.json";
 
 export interface OnlineDevice {
   id: string;
@@ -15,80 +34,35 @@ export interface OnlineDevice {
   source: string;
 }
 
-interface CurveDatabase {
-  meta: { frequencies: number[] };
-  curves: Record<string, { d: number[] }>;
+export interface OnlineDbWorkerLike {
+  postMessage(message: unknown): void;
+  terminate(): void;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+export interface DownloadDatabaseOptions {
+  signal?: AbortSignal;
+  createWorker?: () => OnlineDbWorkerLike | null;
 }
 
-function isFiniteNumberArray(value: unknown): value is number[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every((item) => typeof item === "number" && Number.isFinite(item))
-  );
+function createAbortError(): Error {
+  const error = new Error("Operation aborted");
+  error.name = "AbortError";
+  return error;
 }
 
-export function parseCurveDatabase(value: unknown): CurveDatabase {
-  if (!isRecord(value) || !isRecord(value.meta) || !isRecord(value.curves)) {
-    throw new Error("Invalid database format: missing meta or curves");
-  }
-
-  if (!isFiniteNumberArray(value.meta.frequencies)) {
-    throw new Error(
-      "Invalid database format: frequencies are missing or invalid",
-    );
-  }
-
-  const curves: Record<string, { d: number[] }> = {};
-  for (const [key, curve] of Object.entries(value.curves)) {
-    if (!isRecord(curve) || !isFiniteNumberArray(curve.d)) continue;
-    curves[key] = { d: curve.d };
-  }
-  if (Object.keys(curves).length === 0) {
-    throw new Error("Invalid database format: no valid curves found");
-  }
-
-  return { meta: { frequencies: value.meta.frequencies }, curves };
-}
-
-export function parseManifestData(value: unknown): Record<string, unknown> {
-  if (!isRecord(value) || !isRecord(value.iems)) {
-    throw new Error("Invalid database manifest: missing measurements");
-  }
-  return value;
-}
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
-      }
-    };
-  });
-}
-
-function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw createAbortError();
 }
 
 export async function isDatabaseDownloaded(): Promise<boolean> {
   try {
     const db = await openDb();
     const store = db
-      .transaction(STORE_NAME, "readonly")
-      .objectStore(STORE_NAME);
+      .transaction(ONLINE_DB_STORE_NAME, "readonly")
+      .objectStore(ONLINE_DB_STORE_NAME);
     return (await idbRequest(store.count())) > 10;
   } catch {
     return false;
@@ -97,60 +71,127 @@ export async function isDatabaseDownloaded(): Promise<boolean> {
 
 export async function clearCachedDatabase(): Promise<void> {
   const db = await openDb();
-  const store = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME);
+  const store = db
+    .transaction(ONLINE_DB_STORE_NAME, "readwrite")
+    .objectStore(ONLINE_DB_STORE_NAME);
   await idbRequest(store.clear());
+}
+
+function createDefaultWorker(): OnlineDbWorkerLike | null {
+  if (typeof Worker === "undefined") return null;
+  // Unit tests (and other non-browser runtimes) cannot load bundled workers.
+  if (import.meta.url.startsWith("file:")) return null;
+  return new Worker(new URL("./onlineDb.worker.ts", import.meta.url), {
+    type: "module",
+  }) as unknown as OnlineDbWorkerLike;
+}
+
+function downloadInWorker(
+  worker: OnlineDbWorkerLike,
+  curvesText: string,
+  manifestText: string,
+  signal?: AbortSignal,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const requestId = 1;
+    let settled = false;
+
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate();
+    };
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onAbort = () => {
+      finish(() => reject(createAbortError()));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    worker.onmessage = (event) => {
+      const message = event.data as OnlineDbWorkerResponse | undefined;
+      if (!message || message.id !== requestId) return;
+      if (message.ok) {
+        finish(() => resolve(message.count));
+        return;
+      }
+      const error = new Error(message.error.message);
+      if (message.error.name) error.name = message.error.name;
+      finish(() => reject(error));
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      finish(() =>
+        reject(new Error(event.message || "Failed to process online database")),
+      );
+    };
+    worker.onmessageerror = () => {
+      finish(() => reject(new Error("Failed to process online database")));
+    };
+
+    const request: OnlineDbParseRequest = {
+      id: requestId,
+      curvesText,
+      manifestText,
+    };
+    try {
+      worker.postMessage(request);
+    } catch (error) {
+      finish(() => reject(error));
+    }
+  });
 }
 
 export async function downloadDatabase(
   onProgress: (percent: number) => void,
+  options: DownloadDatabaseOptions = {},
 ): Promise<number> {
-  const [rawData, rawManifest] = await Promise.all([
-    fetchJson(
-      "https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/curves.json",
-      onProgress,
-    ),
-    fetchJson(
-      "https://raw.githubusercontent.com/PEQHUB/Squig-Rank/main/public/data/manifest.json",
-    ),
+  const { signal } = options;
+  throwIfAborted(signal);
+
+  const [curvesText, manifestText] = await Promise.all([
+    fetchJsonText(CURVES_URL, onProgress, signal),
+    fetchJsonText(MANIFEST_URL, undefined, signal),
   ]);
-  const data = parseCurveDatabase(rawData);
-  const manifest = parseManifestData(rawManifest);
+  throwIfAborted(signal);
 
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+  const createWorker = options.createWorker ?? createDefaultWorker;
+  const worker = createWorker();
+  const count = worker
+    ? await downloadInWorker(worker, curvesText, manifestText, signal)
+    : await writeDatabasePayload(
+        parseDatabaseTexts(curvesText, manifestText),
+        signal,
+      );
 
-    // Save frequencies
-    store.put(data.meta.frequencies, "meta:frequencies");
-    store.put(manifest, "meta:manifest");
-
-    // Save each curve
-    let count = 0;
-    for (const [key, curve] of Object.entries(data.curves)) {
-      store.put(curve.d, key);
-      count++;
-    }
-
-    transaction.oncomplete = () => {
-      onProgress(1.0);
-      resolve(count);
-    };
-    transaction.onerror = () => {
-      reject(transaction.error);
-    };
-  });
+  onProgress(1.0);
+  return count;
 }
 
-async function fetchJson(
+async function fetchJsonText(
   url: string,
   onProgress?: (percent: number) => void,
-): Promise<unknown> {
+  signal?: AbortSignal,
+): Promise<string> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(
-    () => controller.abort(),
-    DOWNLOAD_TIMEOUT_MS,
-  );
+  const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) {
+    clearTimeout(timeout);
+    throw createAbortError();
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const response = await fetch(url, { signal: controller.signal });
     if (!response.ok) {
@@ -171,11 +212,16 @@ async function fetchJson(
         }
       },
     );
+    if (signal?.aborted) throw createAbortError();
 
     onProgress?.(0.99); // Parsing JSON next
-    return JSON.parse(text);
+    return text;
+  } catch (error) {
+    if (signal?.aborted) throw createAbortError();
+    throw error;
   } finally {
-    window.clearTimeout(timeout);
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -220,7 +266,9 @@ export async function readBoundedResponse(
 
 export async function fetchManifest(): Promise<OnlineDevice[]> {
   const db = await openDb();
-  const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+  const store = db
+    .transaction(ONLINE_DB_STORE_NAME, "readonly")
+    .objectStore(ONLINE_DB_STORE_NAME);
   const data = await idbRequest<unknown>(store.get("meta:manifest"));
 
   if (!isRecord(data) || !isRecord(data.iems)) {
@@ -270,7 +318,9 @@ export async function loadDeviceCurvePoints(
 ): Promise<[number, number][]> {
   const db = await openDb();
 
-  const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+  const store = db
+    .transaction(ONLINE_DB_STORE_NAME, "readonly")
+    .objectStore(ONLINE_DB_STORE_NAME);
   const [rawFrequencies, rawDbValues] = await Promise.all([
     idbRequest<unknown>(store.get("meta:frequencies")),
     idbRequest<unknown>(store.get(deviceId)),
