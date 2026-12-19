@@ -16,6 +16,7 @@ mod library;
 pub(crate) use library::DuplicateAliasMerge;
 mod migrations;
 mod playlists;
+pub(crate) use playlists::normalize_playlist_name;
 
 #[cfg(test)]
 pub(crate) mod test_support;

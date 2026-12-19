@@ -1,12 +1,13 @@
 use tauri::State;
 
 use crate::error::AppError;
-use crate::library::database::Database;
+use crate::library::database::{Database, normalize_playlist_name};
 use crate::models::{Playlist, PlaylistEntry};
 
 #[tauri::command]
 #[specta::specta]
 pub async fn create_playlist(name: String, db: State<'_, Database>) -> Result<Playlist, AppError> {
+    let name = normalize_playlist_name(&name).map_err(AppError::Other)?;
     let db = db.inner().clone();
     let now = crate::utils::current_timestamp();
     let playlist = Playlist {
@@ -17,7 +18,8 @@ pub async fn create_playlist(name: String, db: State<'_, Database>) -> Result<Pl
         updated_at: now,
     };
     super::worker::run_blocking_app("Create playlist", move || {
-        db.create_playlist(&playlist).map_err(AppError::from)?;
+        db.create_playlist_checked(&playlist)
+            .map_err(AppError::Other)?;
         Ok(playlist)
     })
     .await?
@@ -40,9 +42,11 @@ pub async fn rename_playlist(
     name: String,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
+    let name = normalize_playlist_name(&name).map_err(AppError::Other)?;
     let db = db.inner().clone();
     super::worker::run_blocking_app("Rename playlist", move || {
-        db.rename_playlist(&id, &name).map_err(AppError::from)
+        db.rename_playlist_checked(&id, &name)
+            .map_err(AppError::Other)
     })
     .await?
 }
