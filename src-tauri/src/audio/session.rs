@@ -253,6 +253,11 @@ pub(crate) fn open_session_at(
         eprintln!(
             "[AudioPlayer] Native seek to {position_secs:.3}s failed: {err:?}; using sequential fallback"
         );
+        // Release the first output/sink before opening the fallback stream so
+        // exclusive-mode devices do not see two active output streams.
+        sink.stop();
+        drop(sink);
+        drop(output);
         return open_session_at_by_skip(request, eq_params, normalization_params);
     }
     Ok((AudioSession { output, sink }, spec, output_summary, false))

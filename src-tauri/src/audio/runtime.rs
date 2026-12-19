@@ -495,6 +495,11 @@ fn update_position_from_sink(state: &mut AudioPlayerInner, sink_position_secs: f
     );
 }
 
+fn apply_pause_state(state: &mut AudioPlayerInner, sink_position_secs: f64, now: Instant) {
+    state.is_playing = false;
+    update_position_from_sink(state, sink_position_secs, now);
+}
+
 fn update_position_from_sink_fields(
     position_secs: &mut f64,
     sink_baseline_secs: f64,
@@ -1010,7 +1015,7 @@ impl AudioRuntime {
         });
         let LoadIntent {
             play_after_load,
-            mut seek_after_load,
+            seek_after_load,
             skipped_loads,
         } = match intent {
             Ok(intent) => intent,
@@ -1128,6 +1133,8 @@ impl AudioRuntime {
                 Ok(new_output) => output = new_output,
                 Err(_err) => {
                     eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
+                    self.end_session(load_id);
+                    return ControlFlow::Continue(());
                 }
             }
         }
@@ -1195,9 +1202,11 @@ impl AudioRuntime {
                     gain_db: track.replaygain_track_gain,
                     peak: track.replaygain_track_peak,
                 };
+                sink.stop();
+                drop(sink);
+                drop(output);
                 match open_session_at(&fallback_request, &track_eq, &self.normalization_params) {
                     Ok((new_session, _, reopened_summary, used_fallback)) => {
-                        sink.stop();
                         output = new_session.output;
                         sink = new_session.sink;
                         output_summary = reopened_summary;
@@ -1205,7 +1214,8 @@ impl AudioRuntime {
                     }
                     Err(_fallback_error) => {
                         eprintln!("[AudioPlayer][ERROR] Initial fallback seek failed.");
-                        seek_after_load = None;
+                        self.end_session(load_id);
+                        return ControlFlow::Continue(());
                     }
                 }
             }
@@ -1288,18 +1298,19 @@ impl AudioRuntime {
     }
 
     fn handle_pause(&mut self) {
+        let now = Instant::now();
         let paused_sink_position = self.session.as_mut().map(|active| {
             active.sink.pause();
-            self.paused_since = Some(Instant::now());
+            self.paused_since = Some(now);
             active.sink.get_pos().as_secs_f64()
         });
         let command_update = if let Ok(mut state) = self.inner.lock()
             && self.owns_state(&state)
         {
-            state.is_playing = false;
             if let Some(sink_position) = paused_sink_position {
-                state.position_secs =
-                    state.seek_position_offset + (sink_position - state.sink_baseline_secs);
+                apply_pause_state(&mut state, sink_position, now);
+            } else {
+                state.is_playing = false;
             }
             Some(())
         } else {

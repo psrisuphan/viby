@@ -523,12 +523,12 @@ pub struct EqSource<S> {
     last_generation: (u64, u64),
     counter: u32,
 
-    // Oversampling buffers: collect one interleaved input frame, then drain one
-    // processed output frame sample-by-sample.
+    // Frame buffers for the oversampled block pipeline: one interleaved input
+    // frame at a time enters the DSP engine, one processed frame is drained.
     frame_in: Vec<f64>,
     frame_out: Vec<f64>,
     frame_out_pos: usize,
-    frame_out_count: usize,
+    input_finished: bool,
 }
 
 impl<S> EqSource<S>
@@ -553,8 +553,8 @@ where
             counter: RECHECK_INTERVAL,
             frame_in: vec![0.0; channels],
             frame_out: vec![0.0; channels],
-            frame_out_pos: 0,
-            frame_out_count: 0,
+            frame_out_pos: channels,
+            input_finished: false,
         };
         src.recompute();
         src
@@ -564,45 +564,50 @@ where
         let observed_generation = self.params.generation();
         let snap = self.params.snapshot();
         self.enabled = snap.enabled;
-        self.dsp.set_preamp_db(snap.preamp_db as f64);
 
-        // Sync oversampling & topology from EqParams
+        // Sync oversampling & topology from EqParams before rebuilding filters
+        // so they are created for the active internal sample rate.
         self.dsp.set_oversampling(snap.oversampling);
         self.dsp.set_topology(Topology::from_u8(snap.topology));
-
-        if snap.peq_mode {
-            // PEQ path
-            let bands: Vec<BandConfig> = snap
-                .peq_bands
-                .iter()
-                .map(|b| BandConfig {
-                    enabled: b.enabled,
-                    filter_type: if b.enabled { b.filter_type } else { 0 },
-                    freq: b.freq as f64,
-                    gain_db: b.gain as f64,
-                    q: b.q.max(0.01) as f64,
-                })
-                .collect();
+        if snap.enabled {
+            self.dsp.set_preamp_db(snap.preamp_db as f64);
+            let bands: Vec<BandConfig> = if snap.peq_mode {
+                // PEQ path
+                snap.peq_bands
+                    .iter()
+                    .map(|b| BandConfig {
+                        enabled: b.enabled,
+                        filter_type: if b.enabled { b.filter_type } else { 0 },
+                        freq: b.freq as f64,
+                        gain_db: b.gain as f64,
+                        q: b.q.max(0.01) as f64,
+                    })
+                    .collect()
+            } else {
+                // GEQ path
+                (0..BAND_COUNT)
+                    .map(|i| {
+                        let kind = geq_band_type(i);
+                        let q = match kind {
+                            BandType::Peaking => std::f64::consts::SQRT_2,
+                            _ => std::f64::consts::FRAC_1_SQRT_2,
+                        };
+                        BandConfig {
+                            enabled: true,
+                            filter_type: kind.to_u8(),
+                            freq: FREQS[i] as f64,
+                            gain_db: snap.gains_db[i] as f64,
+                            q,
+                        }
+                    })
+                    .collect()
+            };
             self.dsp.recompute(&bands);
         } else {
-            // GEQ path
-            let bands: Vec<BandConfig> = (0..BAND_COUNT)
-                .map(|i| {
-                    let kind = geq_band_type(i);
-                    let q = match kind {
-                        BandType::Peaking => std::f64::consts::SQRT_2,
-                        _ => std::f64::consts::FRAC_1_SQRT_2,
-                    };
-                    BandConfig {
-                        enabled: true,
-                        filter_type: kind.to_u8(),
-                        freq: FREQS[i] as f64,
-                        gain_db: snap.gains_db[i] as f64,
-                        q,
-                    }
-                })
-                .collect();
-            self.dsp.recompute(&bands);
+            // Keep the oversampled pipeline continuous with unity processing
+            // when the EQ is bypassed, and avoid retaining old filter state.
+            self.dsp.set_preamp_db(0.0);
+            self.dsp.recompute(&[]);
         }
 
         self.last_generation = observed_generation;
@@ -618,42 +623,68 @@ where
     #[inline]
     fn next(&mut self) -> Option<f32> {
         // Drain a prepared output frame sample-by-sample.
-        if self.frame_out_count > 0 {
+        if self.frame_out_pos < self.channels {
             let sample = self.frame_out[self.frame_out_pos] as f32;
             self.frame_out_pos += 1;
-            self.frame_out_count -= 1;
             return Some(sample);
         }
 
-        if self.counter >= RECHECK_INTERVAL {
+        if self.counter >= RECHECK_INTERVAL && self.current_channel == 0 {
             self.counter = 0;
             if self.params.generation() != self.last_generation {
                 self.recompute();
             }
         }
 
-        let sample = self.inner.next()?;
-        self.counter += 1;
+        if !self.dsp.is_oversampling() {
+            let sample = self.inner.next()?;
+            self.counter += 1;
 
-        // Keep channel accounting aligned even while EQ is disabled.
-        let ch = self.current_channel;
-        self.current_channel += 1;
-        if self.current_channel >= self.channels {
-            self.current_channel = 0;
+            // Keep channel accounting aligned even while EQ is disabled.
+            let ch = self.current_channel;
+            self.current_channel += 1;
+            if self.current_channel >= self.channels {
+                self.current_channel = 0;
+            }
+
+            if !self.enabled {
+                return Some(sample);
+            }
+
+            // Per-sample processing via DspEngine (zero-allocation hot path)
+            let processed = self.dsp.process_sample(ch, sample as f64);
+            return Some(processed as f32);
         }
 
-        if !self.enabled {
-            return Some(sample);
+        // Oversampled block pipeline. This also runs when EQ is bypassed with
+        // unity processing so toggling enabled cannot orphan buffered samples.
+        loop {
+            if self.dsp.next_output_frame(&mut self.frame_out) {
+                self.counter += 1;
+                self.frame_out_pos = 1;
+                return Some(self.frame_out[0] as f32);
+            }
+            if !self.input_finished {
+                let mut full_frame = true;
+                for ch in 0..self.channels {
+                    match self.inner.next() {
+                        Some(sample) => self.frame_in[ch] = sample as f64,
+                        None => {
+                            full_frame = false;
+                            break;
+                        }
+                    }
+                }
+                if full_frame {
+                    self.dsp.push_frame(&self.frame_in);
+                } else {
+                    self.input_finished = true;
+                    self.dsp.finish_input();
+                }
+            } else if !self.dsp.flush_step() {
+                return None;
+            }
         }
-
-        // Keep playback on the stable direct path for now. The block-based
-        // oversampling path in DspEngine has sinc latency/drain semantics that
-        // need a dedicated FIFO before it can be used without duplicating or
-        // reordering audio at block boundaries.
-
-        // Per-sample processing via DspEngine (zero-allocation hot path)
-        let processed = self.dsp.process_sample(ch, sample as f64);
-        Some(processed as f32)
     }
 
     #[inline]
@@ -692,8 +723,9 @@ where
         if res.is_ok() {
             self.current_channel = 0;
             self.frame_in.fill(0.0);
-            self.frame_out_pos = 0;
-            self.frame_out_count = 0;
+            self.frame_out.fill(0.0);
+            self.frame_out_pos = self.channels;
+            self.input_finished = false;
             self.dsp.flush_buffers();
         }
         res

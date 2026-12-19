@@ -145,6 +145,15 @@ impl FilterState {
             FilterState::Svf(s) => s.process(x),
         }
     }
+
+    /// Clear filter delay state so a seek cannot leak pre-seek ringing.
+    #[inline]
+    fn reset(&mut self) {
+        match self {
+            FilterState::Biquad(b) => b.reset(),
+            FilterState::Svf(s) => s.reset(),
+        }
+    }
 }
 
 // ── Band configuration (snapshot of one PEQ/GEQ band) ────────────────────────
@@ -176,29 +185,37 @@ pub struct DspEngine {
     topology: Topology,
     /// Per-channel filter banks.
     filters: Vec<Vec<FilterState>>,
+    /// Linear pre-amp gain applied before the filter bank.
+    preamp_linear: f64,
 
-    // ── Oversampling state (only used when oversampling > 1) ──
+    // ── Oversampling pipeline (only used when oversampling > 1) ──
     /// Upsamplers, one per channel.
     upsamplers: Vec<SincFixedIn<f64>>,
     /// Downsamplers, one per channel.
     downsamplers: Vec<SincFixedIn<f64>>,
-    /// Input buffer for block processing: Vec<[channel][sample]>.
+    /// Input accumulation block: `[channel][frame]` at the source rate.
     block_input: Vec<Vec<f64>>,
-    /// Output buffer from block processing.
-    block_output: Vec<Vec<f64>>,
-    /// Number of valid output frames in block_output.
-    block_output_frames: usize,
-    /// Current read position in block_output (in frames).
-    block_output_pos: usize,
-    /// Current write position in block_input (in frames).
+    /// Current write position in `block_input` (in frames).
     block_input_pos: usize,
-
-    // ── Pre-amp (linear gain) ──
-    preamp_linear: f64,
-
-    // ── Scratch buffers for process_block (reused each call, no per-block alloc) ──
-    upsampled_buf: Vec<Vec<f64>>,
-    downsampled_buf: Vec<Vec<f64>>,
+    /// Most recent source frame, held while flushing the final partial block.
+    last_frame: Vec<f64>,
+    /// Filtered upsampled frames waiting to be consumed by the downsamplers.
+    up_fifo: Vec<Vec<f64>>,
+    up_fifo_len: usize,
+    /// Source-rate output frames ready for `EqSource`.
+    output_fifo: Vec<Vec<f64>>,
+    output_fifo_head: usize,
+    output_fifo_len: usize,
+    /// Scratch buffers reused by every block, no per-block allocation.
+    up_scratch: Vec<Vec<f64>>,
+    down_scratch: Vec<Vec<f64>>,
+    /// Input frames required by one downsampler call.
+    down_chunk: usize,
+    /// Counters used to drain the final partial block without changing length.
+    input_frames_pushed: u64,
+    output_frames_produced: u64,
+    output_frames_emitted: u64,
+    input_finished: bool,
 }
 
 impl DspEngine {
@@ -207,21 +224,29 @@ impl DspEngine {
         let mut engine = DspEngine {
             channels,
             sample_rate,
-            oversampling,
+            oversampling: oversampling.clamp(1, 4),
             topology,
             filters: Vec::new(),
+            preamp_linear: 1.0,
             upsamplers: Vec::new(),
             downsamplers: Vec::new(),
             block_input: Vec::new(),
-            block_output: Vec::new(),
-            block_output_frames: 0,
-            block_output_pos: 0,
             block_input_pos: 0,
-            preamp_linear: 1.0,
-            upsampled_buf: Vec::new(),
-            downsampled_buf: Vec::new(),
+            last_frame: Vec::new(),
+            up_fifo: Vec::new(),
+            up_fifo_len: 0,
+            output_fifo: Vec::new(),
+            output_fifo_head: 0,
+            output_fifo_len: 0,
+            up_scratch: Vec::new(),
+            down_scratch: Vec::new(),
+            down_chunk: 0,
+            input_frames_pushed: 0,
+            output_frames_produced: 0,
+            output_frames_emitted: 0,
+            input_finished: false,
         };
-        engine.rebuild_resamplers();
+        engine.rebuild_resamplers_or_fallback();
         engine
     }
 
@@ -233,7 +258,8 @@ impl DspEngine {
             return;
         }
         self.sample_rate = sr;
-        self.rebuild_resamplers();
+        self.rebuild_resamplers_or_fallback();
+        self.flush_buffers();
     }
 
     /// Set the number of channels. Rebuilds filter banks and resamplers.
@@ -243,7 +269,7 @@ impl DspEngine {
         }
         self.channels = ch;
         self.rebuild_filters(0, &[]); // identity filters
-        self.rebuild_resamplers();
+        self.rebuild_resamplers_or_fallback();
     }
 
     /// Set oversampling ratio (1, 2, or 4). Rebuilds resamplers.
@@ -253,8 +279,8 @@ impl DspEngine {
             return;
         }
         self.oversampling = ratio;
-        self.rebuild_resamplers();
-        // Clear any buffered data when changing oversampling
+        self.rebuild_resamplers_or_fallback();
+        // Clear any buffered data when changing oversampling.
         self.flush_buffers();
     }
 
@@ -291,195 +317,329 @@ impl DspEngine {
         limit_peak(y)
     }
 
-    /// Process one interleaved frame (all channels).
-    /// Writes output into `output` slice (pre-allocated, length == channels).
-    /// When oversampling is active, internally buffers frames and processes
-    /// them in blocks. When oversampling is 1, processes inline.
-    #[inline]
-    pub fn process_frame(&mut self, input: &[f64], output: &mut [f64]) {
-        debug_assert_eq!(input.len(), self.channels);
-        debug_assert_eq!(output.len(), self.channels);
-
-        if self.oversampling == 1 {
-            for (ch, (&sample, out)) in input.iter().zip(output.iter_mut()).enumerate() {
-                *out = self.process_sample(ch, sample);
-            }
-            return;
-        }
-
-        // Drain pending oversampled output before accepting more input. EqSource
-        // normally observes this through has_pending_output(), but keeping the
-        // guard here prevents block_input_pos from writing out of bounds if the
-        // API is used directly.
-        if self.drain_frame(output) {
-            return;
-        }
-
-        if self.block_input_pos >= OVERSAMPLED_BLOCK_SIZE {
-            self.process_block();
-            if self.drain_frame(output) {
-                return;
-            }
-            self.block_input_pos = 0;
-        }
-
-        // Buffered block processing: store one complete frame per channel.
-        for (ch, &sample) in input.iter().enumerate() {
-            if ch < self.block_input.len() && self.block_input_pos < self.block_input[ch].len() {
-                self.block_input[ch][self.block_input_pos] = sample;
-            }
-        }
-        self.block_input_pos += 1;
-
-        if self.block_input_pos >= OVERSAMPLED_BLOCK_SIZE {
-            self.process_block();
-            if self.drain_frame(output) {
-                return;
-            }
-        }
-
-        // Not enough samples yet to fill a resampling block. Preserve streaming
-        // behavior by passing this frame through until processed output exists.
-        output.copy_from_slice(input);
-    }
-
-    /// Return true when oversampled block output is waiting to be drained.
-    #[inline]
-    pub fn has_pending_output(&self) -> bool {
-        self.block_output_frames > 0
-    }
-
-    /// Return true when the engine is configured for oversampled frame processing.
+    /// Return true when the engine is configured for oversampled block processing.
     #[inline]
     pub fn is_oversampling(&self) -> bool {
         self.oversampling > 1
     }
 
-    /// Drain one frame from block_output into `output`.
-    #[inline]
-    pub fn drain_frame(&mut self, output: &mut [f64]) -> bool {
-        if self.block_output_frames == 0 {
+    /// Buffer one source-rate frame for the oversampled pipeline.
+    pub fn push_frame(&mut self, frame: &[f64]) {
+        if self.oversampling <= 1
+            || self.channels == 0
+            || self.block_input.len() < self.channels
+            || self.block_input_pos >= OVERSAMPLED_BLOCK_SIZE
+        {
+            return;
+        }
+        for ch in 0..self.channels {
+            let sample = frame.get(ch).copied().unwrap_or(0.0);
+            self.block_input[ch][self.block_input_pos] = sample;
+            if ch < self.last_frame.len() {
+                self.last_frame[ch] = sample;
+            }
+        }
+        self.block_input_pos += 1;
+        self.input_frames_pushed += 1;
+        if self.block_input_pos == OVERSAMPLED_BLOCK_SIZE {
+            self.block_input_pos = 0;
+            let _ = self.process_input_block();
+        }
+    }
+
+    /// Mark the end of the source stream and process any partial block.
+    pub fn finish_input(&mut self) {
+        if self.oversampling <= 1 || self.input_finished {
+            return;
+        }
+        if self.block_input_pos > 0 {
+            let filled = self.block_input_pos;
+            // Hold the last real frame instead of jumping to silence so the
+            // sinc resampler does not smear an artificial EOF discontinuity
+            // into the final output samples.
+            for (ch, buf) in self.block_input.iter_mut().enumerate() {
+                let held = self.last_frame.get(ch).copied().unwrap_or(0.0);
+                buf[filled..OVERSAMPLED_BLOCK_SIZE].fill(held);
+            }
+            self.block_input_pos = 0;
+            let _ = self.process_input_block();
+        }
+        self.input_finished = true;
+    }
+
+    /// Feed one held-sample block to flush tail frames after `finish_input()`.
+    /// Returns false once enough source-rate frames have been produced.
+    pub fn flush_step(&mut self) -> bool {
+        if self.oversampling <= 1
+            || !self.input_finished
+            || self.output_frames_produced >= self.input_frames_pushed
+        {
             return false;
         }
-
-        let pos = self.block_output_pos;
-        for (ch, out) in output.iter_mut().enumerate() {
-            *out = if ch < self.block_output.len() && pos < self.block_output[ch].len() {
-                self.block_output[ch][pos]
-            } else {
-                0.0
-            };
+        for (ch, buf) in self.block_input.iter_mut().enumerate() {
+            let held = self.last_frame.get(ch).copied().unwrap_or(0.0);
+            buf.fill(held);
         }
-        self.block_output_pos += 1;
-        self.block_output_frames -= 1;
+        self.block_input_pos = 0;
+        self.process_input_block()
+    }
 
-        if self.block_output_frames == 0 {
-            self.block_output_pos = 0;
-            self.block_input_pos = 0;
+    /// Pop one source-rate output frame from the FIFO.
+    pub fn next_output_frame(&mut self, output: &mut [f64]) -> bool {
+        if self.output_fifo_len == 0 || self.output_frames_emitted >= self.input_frames_pushed {
+            return false;
+        }
+        let head = self.output_fifo_head;
+        for (ch, out) in output.iter_mut().enumerate() {
+            *out = self
+                .output_fifo
+                .get(ch)
+                .and_then(|buf| buf.get(head))
+                .copied()
+                .unwrap_or(0.0);
+        }
+        self.output_fifo_head += 1;
+        self.output_fifo_len -= 1;
+        if self.output_fifo_len == 0 {
+            self.output_fifo_head = 0;
+        }
+        self.output_frames_emitted += 1;
+        true
+    }
+
+    /// Process one buffered source-rate input block through the full pipeline.
+    fn process_input_block(&mut self) -> bool {
+        if self.oversampling <= 1
+            || self.upsamplers.len() < self.channels
+            || self.downsamplers.len() < self.channels
+            || self.block_input.len() < self.channels
+        {
+            return false;
+        }
+        let n = OVERSAMPLED_BLOCK_SIZE;
+        let channels = self.channels;
+
+        // 1. Upsample each channel into the scratch buffer.
+        let mut up_n = 0;
+        {
+            let Self {
+                upsamplers,
+                block_input,
+                up_scratch,
+                ..
+            } = self;
+            for ch in 0..channels {
+                let Some(upsampler) = upsamplers.get_mut(ch) else {
+                    return false;
+                };
+                let Some(input) = block_input.get(ch) else {
+                    return false;
+                };
+                let Some(output) = up_scratch.get_mut(ch) else {
+                    return false;
+                };
+                match upsampler.process_into_buffer(
+                    &[&input[..n]],
+                    &mut [output.as_mut_slice()],
+                    None,
+                ) {
+                    Ok((_, written)) => {
+                        if ch == 0 {
+                            up_n = written;
+                        }
+                    }
+                    Err(_) => return false,
+                }
+            }
+        }
+        up_n = up_n.min(self.up_scratch.first().map_or(0, Vec::len));
+
+        // 2. Apply preamp + filters at the oversampled rate.
+        {
+            let Self {
+                filters,
+                up_scratch,
+                preamp_linear,
+                channels,
+                ..
+            } = self;
+            for sample_idx in 0..up_n {
+                for ch in 0..*channels {
+                    let Some(samples) = up_scratch.get_mut(ch) else {
+                        continue;
+                    };
+                    let Some(sample) = samples.get_mut(sample_idx) else {
+                        continue;
+                    };
+                    let mut y = *sample * *preamp_linear;
+                    if let Some(bank) = filters.get_mut(ch) {
+                        for filter in bank.iter_mut() {
+                            y = filter.process(y);
+                        }
+                    }
+                    *sample = limit_peak(y);
+                }
+            }
+        }
+
+        // 3. Queue filtered upsampled frames for downsampling.
+        self.append_up_fifo(up_n);
+
+        // 4. Downsample in fixed-size chunks and enqueue latency-compensated output.
+        let down_chunk = self.down_chunk;
+        while self.up_fifo_len >= down_chunk && down_chunk > 0 {
+            let mut down_n = 0;
+            {
+                let Self {
+                    downsamplers,
+                    up_fifo,
+                    down_scratch,
+                    ..
+                } = self;
+                for ch in 0..channels {
+                    let Some(downsampler) = downsamplers.get_mut(ch) else {
+                        return false;
+                    };
+                    let Some(input) = up_fifo.get(ch) else {
+                        return false;
+                    };
+                    let Some(output) = down_scratch.get_mut(ch) else {
+                        return false;
+                    };
+                    let max_out = downsampler.output_frames_next().min(output.len());
+                    match downsampler.process_into_buffer(
+                        &[&input[..down_chunk]],
+                        &mut [&mut output[..max_out]],
+                        None,
+                    ) {
+                        Ok((_, written)) => {
+                            if ch == 0 {
+                                down_n = written;
+                            }
+                        }
+                        Err(_) => return false,
+                    }
+                }
+            }
+            down_n = down_n.min(self.down_scratch.first().map_or(0, Vec::len));
+
+            let up_len = self.up_fifo_len;
+            for buf in &mut self.up_fifo {
+                buf.copy_within(down_chunk..up_len, 0);
+            }
+            self.up_fifo_len -= down_chunk;
+
+            let frames_to_push = down_n;
+            if frames_to_push == 0 {
+                continue;
+            }
+            self.ensure_output_space(frames_to_push);
+            let start = self.output_fifo_head + self.output_fifo_len;
+            for ch in 0..channels {
+                let Some(source) = self.down_scratch.get(ch) else {
+                    continue;
+                };
+                let Some(destination) = self.output_fifo.get_mut(ch) else {
+                    continue;
+                };
+                for frame_idx in 0..frames_to_push {
+                    destination[start + frame_idx] = limit_peak(source[frame_idx]);
+                }
+            }
+            self.output_fifo_len += frames_to_push;
+            self.output_frames_produced += frames_to_push as u64;
         }
         true
     }
 
-    /// Process a full block through the oversampling pipeline.
-    fn process_block(&mut self) {
-        let n = OVERSAMPLED_BLOCK_SIZE;
-
-        // 1. Upsample each channel into pre-allocated scratch buffer
-        let mut up_n = 0;
+    fn append_up_fifo(&mut self, frames: usize) {
+        if frames == 0 || self.up_fifo.len() < self.channels {
+            return;
+        }
+        let up_len = self.up_fifo_len;
+        let needed = up_len + frames;
+        let capacity = self.up_fifo.first().map_or(0, Vec::len);
+        if needed > capacity {
+            for buf in &mut self.up_fifo {
+                buf.resize(needed, 0.0);
+            }
+        }
         for ch in 0..self.channels {
-            if ch >= self.upsamplers.len()
-                || ch >= self.block_input.len()
-                || ch >= self.upsampled_buf.len()
-            {
+            let Some(source) = self.up_scratch.get(ch) else {
                 continue;
-            }
-            let input_ch = &self.block_input[ch][..n];
-            let out_buf = &mut self.upsampled_buf[ch];
-            let (_, written) = self.upsamplers[ch]
-                .process_into_buffer(&[input_ch], &mut [&mut out_buf[..]], None)
-                .unwrap_or((0, 0));
-            if ch == 0 {
-                up_n = written;
-            }
-        }
-
-        // 2. Apply filters at the upsampled rate
-        for sample_idx in 0..up_n {
-            for ch in 0..self.channels {
-                if ch < self.filters.len()
-                    && ch < self.upsampled_buf.len()
-                    && sample_idx < self.upsampled_buf[ch].len()
-                {
-                    let mut y = self.upsampled_buf[ch][sample_idx] * self.preamp_linear;
-                    for filter in self.filters[ch].iter_mut() {
-                        y = filter.process(y);
-                    }
-                    self.upsampled_buf[ch][sample_idx] = limit_peak(y);
-                }
-            }
-        }
-
-        // 3. Downsample each channel into pre-allocated scratch buffer
-        let mut out_frames = 0;
-        for ch in 0..self.channels {
-            if ch >= self.downsamplers.len()
-                || ch >= self.upsampled_buf.len()
-                || ch >= self.downsampled_buf.len()
-            {
+            };
+            let Some(destination) = self.up_fifo.get_mut(ch) else {
                 continue;
-            }
-            let input_ch = &self.upsampled_buf[ch][..up_n];
-            let out_buf = &mut self.downsampled_buf[ch];
-            let max_out = self.downsamplers[ch]
-                .output_frames_next()
-                .min(out_buf.len());
-            let (_, written) = self.downsamplers[ch]
-                .process_into_buffer(&[input_ch], &mut [&mut out_buf[..max_out]], None)
-                .unwrap_or((0, 0));
-            if ch == 0 {
-                out_frames = written.min(n);
-            }
+            };
+            destination[up_len..needed].copy_from_slice(&source[..frames]);
         }
-
-        // 4. Copy to block_output
-        for ch in 0..self.channels {
-            if ch < self.block_output.len() && ch < self.downsampled_buf.len() {
-                self.block_output[ch][..out_frames]
-                    .copy_from_slice(&self.downsampled_buf[ch][..out_frames]);
-                for sample in &mut self.block_output[ch][..out_frames] {
-                    *sample = limit_peak(*sample);
-                }
-            }
-        }
-        self.block_output_frames = out_frames;
-        self.block_output_pos = 0;
+        self.up_fifo_len = needed;
     }
 
-    /// Flush internal buffers (e.g., after seeking or parameter changes).
-    pub fn flush_buffers(&mut self) {
+    fn ensure_output_space(&mut self, extra: usize) {
+        if self.output_fifo.len() < self.channels {
+            return;
+        }
+        let capacity = self.output_fifo.first().map_or(0, Vec::len);
+        let needed = self.output_fifo_head + self.output_fifo_len + extra;
+        if needed <= capacity {
+            return;
+        }
+        if self.output_fifo_head > 0 {
+            let start = self.output_fifo_head;
+            let end = start + self.output_fifo_len;
+            for buf in &mut self.output_fifo {
+                buf.copy_within(start..end, 0);
+            }
+            self.output_fifo_head = 0;
+            if self.output_fifo_len + extra <= capacity {
+                return;
+            }
+        }
+        let new_capacity = (self.output_fifo_len + extra)
+            .max(capacity.saturating_mul(2))
+            .max(OVERSAMPLED_BLOCK_SIZE);
+        for buf in &mut self.output_fifo {
+            buf.resize(new_capacity, 0.0);
+        }
+    }
+
+    fn reset_pipeline_state(&mut self) {
         self.block_input_pos = 0;
-        self.block_output_frames = 0;
-        self.block_output_pos = 0;
-        for buf in self.block_input.iter_mut() {
+        for buf in &mut self.block_input {
             buf.fill(0.0);
         }
+        self.last_frame.fill(0.0);
+        self.up_fifo_len = 0;
+        self.output_fifo_head = 0;
+        self.output_fifo_len = 0;
+        self.input_frames_pushed = 0;
+        self.output_frames_produced = 0;
+        self.output_frames_emitted = 0;
+        self.input_finished = false;
+    }
+
+    /// Flush internal buffers and filter state (e.g., after seeking).
+    pub fn flush_buffers(&mut self) {
+        self.reset_pipeline_state();
         for resampler in self.upsamplers.iter_mut() {
             resampler.reset();
         }
         for resampler in self.downsamplers.iter_mut() {
             resampler.reset();
         }
+        for channel in &mut self.filters {
+            for filter in channel {
+                filter.reset();
+            }
+        }
     }
 
     // ── Internal helpers ─────────────────────────────────────────────────────
 
     /// The sample rate at which filters are actually applied.
-    /// EqSource currently uses the stable per-sample path for playback, so
-    /// filters must be built for the source sample rate even if the UI requests
-    /// oversampling. The block oversampling path remains unused until it has a
-    /// latency-compensated FIFO.
     fn filter_sample_rate(&self) -> f64 {
-        self.sample_rate
+        self.sample_rate * self.oversampling.max(1) as f64
     }
 
     fn rebuild_filters(&mut self, channels: usize, bands: &[BandConfig]) {
@@ -504,17 +664,34 @@ impl DspEngine {
             .collect();
     }
 
-    fn rebuild_resamplers(&mut self) {
+    fn rebuild_resamplers_or_fallback(&mut self) {
+        if !self.rebuild_resamplers() {
+            eprintln!(
+                "[DspEngine] Oversampling {}x unavailable; falling back to 1x.",
+                self.oversampling
+            );
+            self.oversampling = 1;
+            let _ = self.rebuild_resamplers();
+        }
+    }
+
+    fn rebuild_resamplers(&mut self) -> bool {
+        self.upsamplers.clear();
+        self.downsamplers.clear();
+        self.block_input.clear();
+        self.up_fifo.clear();
+        self.output_fifo.clear();
+        self.up_scratch.clear();
+        self.down_scratch.clear();
+        self.down_chunk = 0;
+
         if self.oversampling <= 1 {
-            self.upsamplers.clear();
-            self.downsamplers.clear();
-            self.block_input.clear();
-            self.block_output.clear();
-            return;
+            self.last_frame.clear();
+            self.reset_pipeline_state();
+            return true;
         }
 
         let ratio = self.oversampling as f64;
-        // Helper to create sinc interpolation parameters (same config each call)
         let mk_params = || SincInterpolationParameters {
             sinc_len: 128,
             f_cutoff: 0.95,
@@ -522,45 +699,52 @@ impl DspEngine {
             oversampling_factor: 256,
             window: WindowFunction::BlackmanHarris2,
         };
+        let down_chunk = (OVERSAMPLED_BLOCK_SIZE as f64 * ratio).ceil() as usize;
+        let mut built = true;
 
-        // Create upsamplers for each channel
-        self.upsamplers.clear();
         for _ in 0..self.channels {
             match SincFixedIn::<f64>::new(ratio, 1.0, mk_params(), OVERSAMPLED_BLOCK_SIZE, 1) {
-                Ok(r) => self.upsamplers.push(r),
-                Err(e) => eprintln!("[DspEngine] Failed to create upsampler: {:?}", e),
+                Ok(resampler) => self.upsamplers.push(resampler),
+                Err(error) => {
+                    eprintln!("[DspEngine] Failed to create upsampler: {error:?}");
+                    built = false;
+                    break;
+                }
             }
         }
-
-        // Create downsamplers for each channel
-        self.downsamplers.clear();
-        for _ in 0..self.channels {
-            match SincFixedIn::<f64>::new(
-                1.0 / ratio,
-                1.0,
-                mk_params(),
-                (OVERSAMPLED_BLOCK_SIZE as f64 * ratio).ceil() as usize,
-                1,
-            ) {
-                Ok(r) => self.downsamplers.push(r),
-                Err(e) => eprintln!("[DspEngine] Failed to create downsampler: {:?}", e),
+        if built {
+            for _ in 0..self.channels {
+                match SincFixedIn::<f64>::new(1.0 / ratio, 1.0, mk_params(), down_chunk, 1) {
+                    Ok(resampler) => self.downsamplers.push(resampler),
+                    Err(error) => {
+                        eprintln!("[DspEngine] Failed to create downsampler: {error:?}");
+                        built = false;
+                        break;
+                    }
+                }
             }
         }
+        if !built {
+            self.upsamplers.clear();
+            self.downsamplers.clear();
+            self.reset_pipeline_state();
+            return false;
+        }
 
-        // Pre-allocate block buffers (I/O and scratch)
         let ch = self.channels;
         let n = OVERSAMPLED_BLOCK_SIZE;
-        let n_up = (n as f64 * ratio).ceil() as usize;
-        let resampler_margin = 64;
+        let up_capacity = down_chunk * 2 + 64;
+        let output_capacity = n * 3 + 64;
+        let up_scratch_capacity = (n as f64 * ratio).ceil() as usize + 32;
+        self.down_chunk = down_chunk;
         self.block_input = (0..ch).map(|_| vec![0.0; n]).collect();
-        self.block_output = (0..ch).map(|_| vec![0.0; n]).collect();
-        self.upsampled_buf = (0..ch)
-            .map(|_| vec![0.0; n_up + resampler_margin])
-            .collect();
-        self.downsampled_buf = (0..ch).map(|_| vec![0.0; n + resampler_margin]).collect();
-        self.block_output_frames = 0;
-        self.block_output_pos = 0;
-        self.block_input_pos = 0;
+        self.last_frame = vec![0.0; ch];
+        self.up_fifo = (0..ch).map(|_| vec![0.0; up_capacity]).collect();
+        self.output_fifo = (0..ch).map(|_| vec![0.0; output_capacity]).collect();
+        self.up_scratch = (0..ch).map(|_| vec![0.0; up_scratch_capacity]).collect();
+        self.down_scratch = (0..ch).map(|_| vec![0.0; n + 64]).collect();
+        self.reset_pipeline_state();
+        true
     }
 }
 
