@@ -39,6 +39,7 @@ import { useToastStore } from "../../shared/state/toastStore";
 import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
+import { getPlatform } from "../../shared/utils/platform";
 import { usePlayerStore } from "../playback/playerStore";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import { findTrackAlbum } from "./findTrackAlbum";
@@ -115,6 +116,14 @@ const addedDateFormatter = new Intl.DateTimeFormat("en", {
   day: "numeric",
   timeZone: "UTC",
 });
+
+const platform = getPlatform();
+const revealInFolderLabel =
+  platform === "macos"
+    ? "Show in Finder"
+    : platform === "windows"
+      ? "Show in Explorer"
+      : "Show in File Manager";
 
 function formatDateAdded(value: string): string {
   const timestamp = Date.parse(value);
@@ -500,19 +509,22 @@ export default function SongTable({
     [visibleRows, selectedRowIds],
   );
 
-  const captureSelectionLayout = (rowIndex: number) => {
-    const row = parentRef.current?.querySelector<HTMLElement>(
-      `[data-song-index="${rowIndex}"]`,
-    );
-    const viewport = scrollRef?.current ?? parentRef.current;
-    if (row && viewport) {
-      pendingSelectionLayoutRef.current = {
-        rowIndex,
-        rowTop: row.getBoundingClientRect().top,
-        viewport,
-      };
-    }
-  };
+  const captureSelectionLayout = useCallback(
+    (rowIndex: number) => {
+      const row = parentRef.current?.querySelector<HTMLElement>(
+        `[data-song-index="${rowIndex}"]`,
+      );
+      const viewport = scrollRef?.current ?? parentRef.current;
+      if (row && viewport) {
+        pendingSelectionLayoutRef.current = {
+          rowIndex,
+          rowTop: row.getBoundingClientRect().top,
+          viewport,
+        };
+      }
+    },
+    [scrollRef],
+  );
 
   useLayoutEffect(() => {
     const pending = pendingSelectionLayoutRef.current;
@@ -526,49 +538,74 @@ export default function SongTable({
     if (shift !== 0) pending.viewport.scrollTop += shift;
   }, [selectedRowIds]);
 
-  const handlePlay = (track: Track) =>
-    runActionWithFeedback(() => playTrack(track.id), {
-      failureMessage: `Couldn't play "${track.title}".`,
-    });
-
-  const handleSelect = (
-    index: number,
-    checked: boolean,
-    modifiers: SelectionModifiers,
-  ) => {
-    const rowId = visibleRows[index].id;
-    const selection = updateSongSelection(
-      selectedRowIds,
-      visibleRows,
-      rowId,
-      checked,
-      selectionAnchorId,
-      modifiers,
-    );
-    if ((selectedRowIds.size === 0) !== (selection.selectedIds.size === 0)) {
-      captureSelectionLayout(index);
-    }
-    setSelectedRowIds(selection.selectedIds);
-    setSelectionAnchorId(selection.anchorTrackId);
-    setFocusedRowIndex(index);
-    focusedRowIdRef.current = rowId;
+  // Row callbacks stay referentially stable so memo(SongRow) can skip
+  // unchanged rows; they read the latest render's state through this ref.
+  const rowStateRef = useRef({
+    visibleRows,
+    selectedRowIds,
+    selectionAnchorId,
+    rowVirtualizer,
+  });
+  rowStateRef.current = {
+    visibleRows,
+    selectedRowIds,
+    selectionAnchorId,
+    rowVirtualizer,
   };
 
-  const handleMoveFocus = (index: number) => {
-    if (index < 0 || index >= visibleRows.length) return;
+  const handlePlay = useCallback(
+    (track: Track) =>
+      runActionWithFeedback(() => playTrack(track.id), {
+        failureMessage: `Couldn't play "${track.title}".`,
+      }),
+    [],
+  );
+
+  const handleSelect = useCallback(
+    (index: number, checked: boolean, modifiers: SelectionModifiers) => {
+      const {
+        visibleRows: rows,
+        selectedRowIds: selected,
+        selectionAnchorId: anchorId,
+      } = rowStateRef.current;
+      const rowId = rows[index].id;
+      const selection = updateSongSelection(
+        selected,
+        rows,
+        rowId,
+        checked,
+        anchorId,
+        modifiers,
+      );
+      if ((selected.size === 0) !== (selection.selectedIds.size === 0)) {
+        captureSelectionLayout(index);
+      }
+      setSelectedRowIds(selection.selectedIds);
+      setSelectionAnchorId(selection.anchorTrackId);
+      setFocusedRowIndex(index);
+      focusedRowIdRef.current = rowId;
+    },
+    [captureSelectionLayout],
+  );
+
+  const handleMoveFocus = useCallback((index: number) => {
+    const { visibleRows: rows, rowVirtualizer: virtualizer } =
+      rowStateRef.current;
+    if (index < 0 || index >= rows.length) return;
     pendingFocusIndexRef.current = index;
     setFocusedRowIndex(index);
-    focusedRowIdRef.current = visibleRows[index].id;
-    rowVirtualizer.scrollToIndex(index, { align: "auto" });
-  };
+    focusedRowIdRef.current = rows[index].id;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+  }, []);
 
-  const handleFocusRow = (index: number) => {
+  const handleFocusRow = useCallback((index: number) => {
+    const { visibleRows: rows } = rowStateRef.current;
     setFocusedRowIndex(index);
-    focusedRowIdRef.current = visibleRows[index]?.id ?? null;
+    focusedRowIdRef.current = rows[index]?.id ?? null;
     songRowHadFocusRef.current = true;
-  };
+  }, []);
 
-  const handleBlurRow = (relatedTarget: EventTarget | null) => {
+  const handleBlurRow = useCallback((relatedTarget: EventTarget | null) => {
     if (!relatedTarget) return;
     const nextElement = relatedTarget instanceof Element ? relatedTarget : null;
     if (
@@ -582,7 +619,7 @@ export default function SongTable({
       parentRef.current?.contains(nextElement) &&
       nextElement.closest("[data-song-index]")
     );
-  };
+  }, []);
 
   const handleBulkAddToQueue = () => {
     if (selectedTracks.length === 0) return;
@@ -595,41 +632,54 @@ export default function SongTable({
     );
   };
 
-  const handleAddToQueue = (track: Track) =>
-    runActionWithFeedback(() => addToQueue(track.id), {
-      failureMessage: `Couldn't add "${track.title}" to the queue.`,
-      successMessage: `Added "${track.title}" to queue`,
-    });
+  const handleAddToQueue = useCallback(
+    (track: Track) =>
+      runActionWithFeedback(() => addToQueue(track.id), {
+        failureMessage: `Couldn't add "${track.title}" to the queue.`,
+        successMessage: `Added "${track.title}" to queue`,
+      }),
+    [],
+  );
 
-  const handleRevealTrack = async (track: Track) => {
+  const handleRevealTrack = useCallback(async (track: Track) => {
     await revealTrackWithFeedback(track, revealTrackInFolder, (message, type) =>
       useToastStore.getState().addToast(message, type),
     );
-  };
+  }, []);
 
-  const handleContextMenu = (track: Track, anchor: ContextMenuAnchor) => {
-    setContextMenu({ ...anchor, track });
-  };
+  const handleContextMenu = useCallback(
+    (track: Track, anchor: ContextMenuAnchor) => {
+      setContextMenu({ ...anchor, track });
+    },
+    [],
+  );
 
-  const handleArtistClick = (track: Track) => {
-    const artistObj =
-      artistsByName.get(track.artist) || artistsByName.get(track.album_artist);
-    if (artistObj) {
-      setActiveSection("library");
-      setActiveLibraryView("artists");
-      setSelectedArtist(artistObj);
-    }
-  };
+  const handleArtistClick = useCallback(
+    (track: Track) => {
+      const artistObj =
+        artistsByName.get(track.artist) ||
+        artistsByName.get(track.album_artist);
+      if (artistObj) {
+        setActiveSection("library");
+        setActiveLibraryView("artists");
+        setSelectedArtist(artistObj);
+      }
+    },
+    [artistsByName, setActiveLibraryView, setActiveSection, setSelectedArtist],
+  );
 
-  const handleAlbumClick = (track: Track) => {
-    const albumObj = findTrackAlbum(albums, track);
+  const handleAlbumClick = useCallback(
+    (track: Track) => {
+      const albumObj = findTrackAlbum(albums, track);
 
-    if (albumObj) {
-      setActiveSection("library");
-      setActiveLibraryView("albums");
-      setSelectedAlbum(albumObj);
-    }
-  };
+      if (albumObj) {
+        setActiveSection("library");
+        setActiveLibraryView("albums");
+        setSelectedAlbum(albumObj);
+      }
+    },
+    [albums, setActiveLibraryView, setActiveSection, setSelectedAlbum],
+  );
 
   const getContextMenuItems = (track: Track): ContextMenuItem[] => [
     {
@@ -667,11 +717,7 @@ export default function SongTable({
       onClick: () => handleAlbumClick(track),
     },
     {
-      label: /Mac/i.test(navigator.platform)
-        ? "Show in Finder"
-        : /Win/i.test(navigator.platform)
-          ? "Show in Explorer"
-          : "Show in File Manager",
+      label: revealInFolderLabel,
       icon: <FolderOpen size={14} />,
       onClick: () => handleRevealTrack(track),
     },
