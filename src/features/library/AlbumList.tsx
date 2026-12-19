@@ -6,7 +6,7 @@ import {
   addTracksToQueue,
   addTracksToQueueNext,
   getAlbumTracks,
-  playTracks,
+  playAlbum,
 } from "../../infrastructure/ipc/tauri";
 import ContextMenu, {
   type ContextMenuItem,
@@ -47,13 +47,7 @@ function AlbumRow({
   const handlePlayAlbum = () =>
     runActionWithFeedback(
       async () => {
-        const albumTracks = await getAlbumTracks(album.name, album.artist);
-        if (albumTracks.length === 0) return;
-        await playTracks(
-          albumTracks.map(({ id }) => id),
-          0,
-          false,
-        );
+        await playAlbum(album.name, album.artist, false);
       },
       { failureMessage: `Couldn't play album "${album.name}".` },
     );
