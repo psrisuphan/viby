@@ -1,8 +1,7 @@
 use rusqlite::{Result as SqlResult, params};
 use std::collections::{HashMap, HashSet};
 
-use super::{Database, TrackFingerprint};
-use crate::audio::eq::TrackEqProfile;
+use super::{CachedTrackEqOverride, Database, TrackFingerprint};
 use crate::library::path_identity;
 use crate::models::{Album, Artist, Track, TrackEqOverride};
 
@@ -184,7 +183,9 @@ impl Database {
     // =========================================================================
 
     pub fn upsert_track(&self, track: &Track) -> SqlResult<()> {
-        self.writer().execute(
+        let conn = self.writer();
+        let _write = self.begin_track_rows_write();
+        conn.execute(
             UPSERT_TRACK,
             params![
                 track.id,
@@ -213,6 +214,7 @@ impl Database {
     /// calling `upsert_track` in a loop for large libraries.
     pub fn upsert_tracks_batch(&self, tracks: &[Track]) -> SqlResult<()> {
         let conn = self.writer();
+        let _write = self.begin_track_rows_write();
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         {
@@ -239,7 +241,8 @@ impl Database {
                 ])?;
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn get_all_file_paths(&self) -> SqlResult<Vec<String>> {
@@ -288,7 +291,9 @@ impl Database {
         peak: f32,
         source: &str,
     ) -> SqlResult<()> {
-        self.writer().execute(
+        let conn = self.writer();
+        let _write = self.begin_track_rows_write();
+        conn.execute(
             "UPDATE tracks
              SET replaygain_track_gain=?1,
                  replaygain_track_peak=?2,
@@ -323,11 +328,7 @@ impl Database {
             let override_ = row?;
             profiles.insert(
                 override_.track_id.clone(),
-                TrackEqProfile::from_slice(
-                    override_.enabled,
-                    override_.preamp_db,
-                    &override_.gains,
-                ),
+                CachedTrackEqOverride::from_override(override_),
             );
         }
         *self
@@ -338,6 +339,8 @@ impl Database {
     }
 
     pub fn get_track_eq_override(&self, track_id: &str) -> SqlResult<Option<TrackEqOverride>> {
+        #[cfg(test)]
+        super::test_support::run_before_track_read_hook();
         let conn = self.reader();
         let mut stmt = conn.prepare(
             "SELECT track_id, enabled, preamp_db, gains_json, updated_at
@@ -382,11 +385,7 @@ impl Database {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(
                 override_.track_id.clone(),
-                TrackEqProfile::from_slice(
-                    override_.enabled,
-                    override_.preamp_db,
-                    &override_.gains,
-                ),
+                CachedTrackEqOverride::from_override(override_.clone()),
             );
         Ok(())
     }
@@ -407,6 +406,8 @@ impl Database {
     }
 
     pub fn get_track(&self, id: &str) -> SqlResult<Option<Track>> {
+        #[cfg(test)]
+        super::test_support::run_before_track_read_hook();
         let sql = format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id=?1");
         let conn = self.reader();
         let mut stmt = conn.prepare(&sql)?;
@@ -421,21 +422,29 @@ impl Database {
     /// per bounded chunk. Missing IDs remain `None` so command boundaries can
     /// reject the full request before mutating playback state.
     pub fn get_tracks_by_ids(&self, ids: &[String]) -> SqlResult<Vec<Option<Track>>> {
-        let conn = self.reader();
-        let mut tracks_by_id = HashMap::with_capacity(ids.len());
-        for chunk in ids.chunks(TRACK_ID_QUERY_CHUNK_SIZE) {
-            let placeholders = (1..=chunk.len())
-                .map(|index| format!("?{index}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id IN ({placeholders})");
-            let mut statement = conn.prepare_cached(&sql)?;
-            let tracks = statement
-                .query_map(rusqlite::params_from_iter(chunk.iter()), Self::row_to_track)?
-                .collect::<SqlResult<Vec<_>>>()?;
-            tracks_by_id.extend(tracks.into_iter().map(|track| (track.id.clone(), track)));
-        }
+        #[cfg(test)]
+        super::test_support::run_before_track_read_hook();
+        let tracks_by_id = {
+            let conn = self.reader();
+            let mut tracks_by_id = HashMap::with_capacity(ids.len());
+            for chunk in ids.chunks(TRACK_ID_QUERY_CHUNK_SIZE) {
+                let placeholders = (1..=chunk.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql =
+                    format!("SELECT {TRACK_COLUMNS} FROM tracks WHERE id IN ({placeholders})");
+                let mut statement = conn.prepare_cached(&sql)?;
+                let tracks = statement
+                    .query_map(rusqlite::params_from_iter(chunk.iter()), Self::row_to_track)?
+                    .collect::<SqlResult<Vec<_>>>()?;
+                tracks_by_id.extend(tracks.into_iter().map(|track| (track.id.clone(), track)));
+            }
+            tracks_by_id
+        };
 
+        #[cfg(test)]
+        super::test_support::run_after_track_read_hook();
         Ok(ids.iter().map(|id| tracks_by_id.get(id).cloned()).collect())
     }
 
@@ -531,6 +540,7 @@ impl Database {
 
     pub fn delete_track(&self, id: &str) -> SqlResult<()> {
         let conn = self.writer();
+        let _write = self.begin_track_rows_write();
         conn.execute("DELETE FROM tracks WHERE id=?1", params![id])?;
         self.track_eq_profiles
             .write()
@@ -639,6 +649,7 @@ impl Database {
         let mut mirror_removals = Vec::new();
         let mut mirror_updates = Vec::new();
         let conn = self.writer();
+        let _write = self.begin_track_rows_write();
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         for group in &plan.groups {
@@ -726,11 +737,17 @@ impl Database {
                 }
                 tx.execute("DELETE FROM tracks WHERE id=?1", params![&duplicate.id])?;
             }
-            let final_profile = survivor_override.as_ref().map(|row| {
+            let final_override = survivor_override.map(|row| {
                 let gains = serde_json::from_str::<Vec<f32>>(&row.gains_json).unwrap_or_default();
-                TrackEqProfile::from_slice(row.enabled != 0, row.preamp_db as f32, &gains)
+                CachedTrackEqOverride::from_override(TrackEqOverride {
+                    track_id: survivor.id.clone(),
+                    enabled: row.enabled != 0,
+                    preamp_db: row.preamp_db as f32,
+                    gains,
+                    updated_at: row.updated_at,
+                })
             });
-            mirror_updates.push((survivor.id.clone(), final_profile));
+            mirror_updates.push((survivor.id.clone(), final_override));
             for duplicate in &group.duplicates {
                 mirror_removals.push(duplicate.id.clone());
             }
@@ -743,10 +760,10 @@ impl Database {
         for id in mirror_removals {
             profiles.remove(&id);
         }
-        for (id, profile) in mirror_updates {
-            match profile {
-                Some(profile) => {
-                    profiles.insert(id, profile);
+        for (id, cached) in mirror_updates {
+            match cached {
+                Some(cached) => {
+                    profiles.insert(id, cached);
                 }
                 None => {
                     profiles.remove(&id);
@@ -835,6 +852,7 @@ impl Database {
         }
 
         let conn = self.writer();
+        let _write = self.begin_track_rows_write();
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         let track_paths = {
@@ -969,6 +987,7 @@ impl Database {
 
     pub fn remove_library_folder(&self, path: &str) -> SqlResult<()> {
         let conn = self.writer();
+        let _write = self.begin_track_rows_write();
         let tx = conn.unchecked_transaction()?;
         let registered = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM library_folders WHERE path=?1)",

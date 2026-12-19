@@ -60,13 +60,126 @@ fn unknown_track_id_returns_a_clear_not_found_error() {
     ));
 }
 #[test]
-fn queue_add_resolves_under_transition_lock_before_commit_reconcile() {
+fn queue_add_resolves_track_without_holding_transition_lock() {
+    use crate::library::database::test_support::set_before_track_read_hook_for_test;
+    use crate::playback::queue::{PlaybackQueue, QueueState};
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+
+    let _serial = serialize_playback_transition_test();
+    let db = Database::open(":memory:").expect("in-memory database");
+    db.upsert_track(&sample_track("a", "/library/a.flac"))
+        .unwrap();
+    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    let read_under_lock = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&read_under_lock);
+    set_before_track_read_hook_for_test(Box::new(move || {
+        observed.set(Some(playback_transition_is_locked()));
+    }));
+    let published_under_lock = Rc::new(Cell::new(None));
+    let observed_publish = Rc::clone(&published_under_lock);
+
+    let payload = mutate_queue_with_resolved(
+        &queue,
+        &db,
+        || resolve_queue_track(&db, "a"),
+        |queue, track| queue.add(track),
+        |_| {
+            observed_publish.set(Some(playback_transition_is_locked()));
+        },
+    )
+    .expect("queue add");
+
+    assert_eq!(
+        read_under_lock.get(),
+        Some(false),
+        "track lookup must run before the transition lock is taken"
+    );
+    assert_eq!(
+        published_under_lock.get(),
+        Some(true),
+        "queue publication must stay serialized under the transition lock"
+    );
+    assert_eq!(payload.tracks[0].id, "a");
+}
+
+#[test]
+fn queue_add_retries_when_track_rows_change_while_resolving() {
+    use crate::playback::queue::{PlaybackQueue, QueueState};
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    let _serial = serialize_playback_transition_test();
+    let db = Database::open(":memory:").expect("in-memory database");
+    db.upsert_track(&sample_track("a", "/library/a.flac"))
+        .unwrap();
+    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    let attempts = AtomicUsize::new(0);
+    let (resolved_tx, resolved_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let queue_ref = &queue;
+    let db_ref = &db;
+    let attempts_ref = &attempts;
+
+    thread::scope(|scope| {
+        let add = scope.spawn(move || {
+            mutate_queue_with_resolved(
+                queue_ref,
+                db_ref,
+                || {
+                    let attempt = attempts_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    let track = resolve_queue_track(db_ref, "a")?;
+                    if attempt == 1 {
+                        assert!(!playback_transition_is_locked());
+                        resolved_tx.send(()).expect("signal resolved track");
+                        release_rx
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("wait for track update");
+                    }
+                    Ok(track)
+                },
+                |queue, track| queue.add(track),
+                |_| {},
+            )
+            .expect("queue add retries stale row")
+        });
+        resolved_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("add resolved first row");
+        db.update_track_normalization("a", -8.5, 0.75, "analysis")
+            .expect("update track row");
+        release_tx.send(()).expect("release first resolution");
+        let payload = add.join().expect("add join");
+        assert_eq!(attempts_ref.load(Ordering::SeqCst), 2);
+        assert_eq!(payload.tracks.len(), 1);
+        assert_eq!(payload.tracks[0].replaygain_track_gain, Some(-8.5));
+        assert_eq!(payload.tracks[0].replaygain_track_peak, Some(0.75));
+        assert_eq!(
+            payload.tracks[0].normalization_source.as_deref(),
+            Some("analysis")
+        );
+    });
+}
+
+#[test]
+fn queue_add_before_commit_reconcile_is_rekeyed() {
     use crate::audio::player::AudioPlayer;
     use crate::library::path_identity::CanonicalTargetCache;
     use crate::playback::metadata_refresh::test_support::reconcile_playback_tracks_after_commit_for_tests;
     use crate::playback::preferences::PlaybackPreferencesStore;
     use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::test_support::serialize_playback_transition_test;
+    use crate::playback::transition::test_support::{
+        playback_transition_is_locked, serialize_playback_transition_test,
+    };
     use std::sync::{Mutex, mpsc};
     use std::thread;
     use std::time::Duration;
@@ -112,8 +225,8 @@ fn queue_add_resolves_under_transition_lock_before_commit_reconcile() {
     let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
     let queue = QueueState(Mutex::new(PlaybackQueue::new()));
 
-    let (resolved_tx, resolved_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
+    let (published_tx, published_rx) = mpsc::channel();
+    let (release_add_tx, release_add_rx) = mpsc::channel();
     let queue_ref = &queue;
     let db_ref = &db;
     let duplicate_id = duplicate.id.clone();
@@ -124,22 +237,22 @@ fn queue_add_resolves_under_transition_lock_before_commit_reconcile() {
         let add = scope.spawn(move || {
             mutate_queue_with_resolved(
                 queue_ref,
-                || {
-                    let track = resolve_queue_track(db_ref, duplicate_id_ref)?;
-                    resolved_tx.send(()).expect("signal resolved track");
-                    release_rx
-                        .recv_timeout(Duration::from_secs(5))
-                        .expect("wait for merge commit");
-                    Ok(track)
-                },
+                db_ref,
+                || resolve_queue_track(db_ref, duplicate_id_ref),
                 |queue, track| queue.add(track),
-                |_| {},
+                |_| {
+                    assert!(playback_transition_is_locked());
+                    published_tx.send(()).expect("signal add publish");
+                    release_add_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("wait to finish add publication");
+                },
             )
-            .expect("add stale duplicate")
+            .expect("add duplicate")
         });
-        resolved_rx
+        published_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("add resolved duplicate while holding transition lock");
+            .expect("add reached publication under transition lock");
         db.apply_duplicate_alias_reconciliation(&plan)
             .expect("commit merge");
         assert!(
@@ -155,7 +268,7 @@ fn queue_add_resolves_under_transition_lock_before_commit_reconcile() {
             )
             .expect("post-commit reconcile")
         });
-        release_tx.send(()).expect("release queue add");
+        release_add_tx.send(()).expect("release queue add");
         let payload = add.join().expect("add join");
         assert_eq!(payload.tracks.len(), 1);
         assert_eq!(payload.tracks[0].id, "duplicate");
@@ -191,6 +304,7 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
     use std::time::Duration;
 
     let _serial = serialize_playback_transition_test();
+    let db = Database::open(":memory:").expect("open library database");
     let duplicate = sample_track("duplicate", "/music/duplicate.flac");
     let survivor = sample_track("survivor", "/music/survivor.flac");
     let added = sample_track("added", "/music/added.flac");
@@ -210,6 +324,7 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
     let (release_add_tx, release_add_rx) = mpsc::channel();
     let (reconcile_started_tx, reconcile_started_rx) = mpsc::channel();
     let queue_ref = &queue;
+    let db_ref = &db;
     let player_ref = &player;
     let replacements_ref = &replacements;
     let published = &published_tx;
@@ -217,7 +332,8 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
         let add = scope.spawn(move || {
             mutate_queue_with_resolved(
                 queue_ref,
-                || Ok(added),
+                db_ref,
+                || Ok(added.clone()),
                 |queue, track| queue.add(track),
                 |payload| {
                     assert!(playback_transition_is_locked());
