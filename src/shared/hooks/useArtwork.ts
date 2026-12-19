@@ -239,24 +239,35 @@ export function useArtwork(
   const paused = options.paused ?? false;
   const delayMs = options.delayMs ?? 80;
 
-  const [artworkUrl, setArtworkUrl] = useState<string | null>(() => {
-    if (!trackId || !cacheKey) return null;
-    if (hasArtworkSet.has(cacheKey)) {
+  // Key the stored artwork/loading state by cacheKey and derive the return
+  // value synchronously below, so when trackId/size/cacheKey changes the
+  // previous track's artwork can never paint for one frame before the
+  // effect below resets it.
+  const [artworkState, setArtworkState] = useState<{
+    cacheKey: string | null;
+    artworkUrl: string | null;
+  }>(() => {
+    let initialUrl: string | null = null;
+    if (trackId && cacheKey && hasArtworkSet.has(cacheKey)) {
       // On Windows, return cached data URL; on other platforms, return protocol URL
       if (IS_WINDOWS) {
-        return getCachedDataUrl(cacheKey);
+        initialUrl = getCachedDataUrl(cacheKey);
+      } else {
+        rememberArtwork(cacheKey);
+        initialUrl = getArtworkUrl(trackId, size);
       }
-      rememberArtwork(cacheKey);
-      return getArtworkUrl(trackId, size);
     }
-    return null;
+    return { cacheKey, artworkUrl: initialUrl };
   });
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [loadingState, setLoadingState] = useState<{
+    cacheKey: string | null;
+    isLoading: boolean;
+  }>(() => ({ cacheKey, isLoading: false }));
 
   useEffect(() => {
     if (!trackId || !cacheKey) {
-      setArtworkUrl(null);
-      setIsLoading(false);
+      setArtworkState({ cacheKey, artworkUrl: null });
+      setLoadingState({ cacheKey, isLoading: false });
       return;
     }
 
@@ -265,22 +276,22 @@ export function useArtwork(
       if (IS_WINDOWS) {
         const cached = getCachedDataUrl(cacheKey);
         if (cached) {
-          setArtworkUrl(cached);
-          setIsLoading(false);
+          setArtworkState({ cacheKey, artworkUrl: cached });
+          setLoadingState({ cacheKey, isLoading: false });
           return;
         }
         hasArtworkSet.delete(cacheKey);
       } else {
         rememberArtwork(cacheKey);
-        setArtworkUrl(getArtworkUrl(trackId, size));
-        setIsLoading(false);
+        setArtworkState({ cacheKey, artworkUrl: getArtworkUrl(trackId, size) });
+        setLoadingState({ cacheKey, isLoading: false });
         return;
       }
     }
 
-    setArtworkUrl(null);
+    setArtworkState({ cacheKey, artworkUrl: null });
     if (paused) {
-      setIsLoading(false);
+      setLoadingState({ cacheKey, isLoading: false });
       return;
     }
 
@@ -290,12 +301,12 @@ export function useArtwork(
     const timer = setTimeout(() => {
       if (!isMounted) return;
 
-      setIsLoading(true);
+      setLoadingState({ cacheKey, isLoading: true });
 
       requestArtwork(trackId, cacheKey, size).then((url) => {
         if (!isMounted) return;
-        setArtworkUrl(url);
-        setIsLoading(false);
+        setArtworkState({ cacheKey, artworkUrl: url });
+        setLoadingState({ cacheKey, isLoading: false });
       });
     }, delayMs);
 
@@ -305,5 +316,10 @@ export function useArtwork(
     };
   }, [trackId, cacheKey, paused, delayMs, size]);
 
-  return { artworkUrl, isLoading };
+  return {
+    artworkUrl:
+      artworkState.cacheKey === cacheKey ? artworkState.artworkUrl : null,
+    isLoading:
+      loadingState.cacheKey === cacheKey ? loadingState.isLoading : false,
+  };
 }
