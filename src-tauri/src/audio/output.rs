@@ -1,12 +1,12 @@
 use cpal::traits::{DeviceTrait, HostTrait};
-use rodio::{OutputStream, OutputStreamHandle, StreamError};
+use rodio::mixer::Mixer;
+use rodio::{DeviceSinkBuilder, DeviceSinkError, MixerDeviceSink};
 use std::time::Duration;
 
 const COLD_OUTPUT_WARMUP: Duration = Duration::from_millis(150);
 
 pub struct AudioOutput {
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    _stream: MixerDeviceSink,
     summary: OutputSummary,
 }
 
@@ -19,19 +19,21 @@ pub struct OutputSummary {
 }
 
 impl AudioOutput {
-    pub fn open_default() -> Result<Self, StreamError> {
+    pub fn open_default() -> Result<Self, DeviceSinkError> {
         let host = cpal::default_host();
-        let device = host.default_output_device().ok_or(StreamError::NoDevice)?;
+        let device = host
+            .default_output_device()
+            .ok_or(DeviceSinkError::NoDevice)?;
         let config = device
             .default_output_config()
-            .map_err(StreamError::DefaultStreamConfigError)?;
+            .map_err(DeviceSinkError::DefaultSinkConfigError)?;
         open_config(&device, config, None)
     }
 
     pub fn open_for_source(
         source_sample_rate: u32,
         source_channels: u32,
-    ) -> Result<Self, StreamError> {
+    ) -> Result<Self, DeviceSinkError> {
         match open_native_for_source(source_sample_rate, source_channels) {
             Ok(output) => Ok(output),
             Err(native_err) => {
@@ -44,8 +46,8 @@ impl AudioOutput {
         }
     }
 
-    pub fn handle(&self) -> &OutputStreamHandle {
-        &self.handle
+    pub fn mixer(&self) -> &Mixer {
+        self._stream.mixer()
     }
 
     pub fn summary(&self) -> &OutputSummary {
@@ -66,23 +68,25 @@ impl AudioOutput {
 fn open_native_for_source(
     source_sample_rate: u32,
     source_channels: u32,
-) -> Result<AudioOutput, StreamError> {
+) -> Result<AudioOutput, DeviceSinkError> {
     let host = cpal::default_host();
-    let device = host.default_output_device().ok_or(StreamError::NoDevice)?;
+    let device = host
+        .default_output_device()
+        .ok_or(DeviceSinkError::NoDevice)?;
     let default_config = device
         .default_output_config()
-        .map_err(StreamError::DefaultStreamConfigError)?;
+        .map_err(DeviceSinkError::DefaultSinkConfigError)?;
     let default_channels = default_config.channels();
     let default_format = default_config.sample_format();
     let supported = device
         .supported_output_configs()
-        .map_err(StreamError::SupportedStreamConfigsError)?;
+        .map_err(DeviceSinkError::SupportedConfigsError)?;
 
     let mut best = None;
     let mut best_score = None;
     for range in supported {
-        if !(range.min_sample_rate().0 <= source_sample_rate
-            && source_sample_rate <= range.max_sample_rate().0)
+        if !(range.min_sample_rate() <= source_sample_rate
+            && source_sample_rate <= range.max_sample_rate())
         {
             continue;
         }
@@ -96,13 +100,13 @@ fn open_native_for_source(
         );
         if best_score.is_none_or(|current| score > current) {
             best_score = Some(score);
-            best = Some(range.with_sample_rate(cpal::SampleRate(source_sample_rate)));
+            best = Some(range.with_sample_rate(source_sample_rate));
         }
     }
 
     match best {
         Some(config) => open_config(&device, config, None),
-        None => Err(StreamError::NoDevice),
+        None => Err(DeviceSinkError::NoDevice),
     }
 }
 
@@ -110,19 +114,22 @@ fn open_config(
     device: &cpal::Device,
     config: cpal::SupportedStreamConfig,
     fallback_reason: Option<String>,
-) -> Result<AudioOutput, StreamError> {
+) -> Result<AudioOutput, DeviceSinkError> {
     let summary = OutputSummary {
-        sample_rate: config.sample_rate().0,
+        sample_rate: config.sample_rate(),
         channels: u32::from(config.channels()),
         sample_format: config.sample_format().to_string(),
         fallback_reason,
     };
-    let (_stream, handle) = OutputStream::try_from_device_config(device, config)?;
+    let mut sink = DeviceSinkBuilder::default()
+        .with_device(device.clone())
+        .with_supported_config(&config)
+        .open_stream()?;
+    sink.log_on_drop(false);
     // Let a newly started hardware stream consume silence before any track samples.
     std::thread::sleep(COLD_OUTPUT_WARMUP);
     Ok(AudioOutput {
-        _stream,
-        handle,
+        _stream: sink,
         summary,
     })
 }
