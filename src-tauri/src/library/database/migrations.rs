@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Result as SqlResult};
 use std::path::{Path, PathBuf};
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 pub(super) fn schema_version(conn: &Connection) -> SqlResult<u32> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -500,6 +500,31 @@ where
             }),
             version,
             8,
+            backup_path.as_deref(),
+        )?;
+    }
+
+    if version < 9 {
+        // Gains written by Sound Check analysis before the peak-limit fix
+        // were clamped before the target offset was applied, so they are
+        // too quiet after a downward target change at the banked peak.
+        // Clear only analysis-sourced rows so the next analysis round
+        // recomputes them from the raw gain; tag-sourced gains are file
+        // data and stay untouched.
+        with_migration_context(
+            apply_migration(conn, 9, |tx| {
+                tx.execute_batch(
+                    "
+                UPDATE tracks
+                SET replaygain_track_gain = NULL,
+                    replaygain_track_peak = NULL,
+                    normalization_source = NULL
+                WHERE normalization_source = 'analysis';
+                ",
+                )
+            }),
+            8,
+            9,
             backup_path.as_deref(),
         )?;
     }

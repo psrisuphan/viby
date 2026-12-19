@@ -678,7 +678,7 @@ fn v8_migration_converts_second_precision_mtimes_to_nanoseconds() {
         schema_version(&reopened.writer()).unwrap(),
         CURRENT_SCHEMA_VERSION
     );
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
     assert_eq!(
         reopened
             .get_track("dated")
@@ -711,6 +711,47 @@ fn v8_migration_converts_second_precision_mtimes_to_nanoseconds() {
         1_704_067_200
     );
     drop(backup);
+    drop(reopened);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn v9_migration_clears_stale_analysis_gains_only() {
+    let directory = test_database_dir();
+    let database_path = directory.join("library.db");
+    {
+        let db = Database::open(&database_path).unwrap();
+        db.upsert_track(&sample_track("analyzed", "/music/analyzed.mp3"))
+            .unwrap();
+        db.upsert_track(&sample_track("tagged", "/music/tagged.mp3"))
+            .unwrap();
+        // Rewind to the v8 shape: one analysis-sourced gain written with
+        // the old pre-clamp math, one tag-sourced gain that must survive.
+        db.writer()
+            .execute_batch(
+                "UPDATE tracks SET replaygain_track_gain=1.5, replaygain_track_peak=0.9,
+                    normalization_source='analysis' WHERE id='analyzed';
+                 UPDATE tracks SET replaygain_track_gain=-2.0, replaygain_track_peak=0.8,
+                    normalization_source='tag' WHERE id='tagged';
+                 PRAGMA user_version=8;",
+            )
+            .unwrap();
+    }
+
+    let reopened = Database::open(&database_path).unwrap();
+    assert_eq!(
+        schema_version(&reopened.writer()).unwrap(),
+        CURRENT_SCHEMA_VERSION
+    );
+    let analyzed = reopened.get_track("analyzed").unwrap().unwrap();
+    assert_eq!(analyzed.replaygain_track_gain, None);
+    assert_eq!(analyzed.replaygain_track_peak, None);
+    assert_eq!(analyzed.normalization_source, None);
+    let tagged = reopened.get_track("tagged").unwrap().unwrap();
+    assert_eq!(tagged.replaygain_track_gain, Some(-2.0));
+    assert_eq!(tagged.replaygain_track_peak, Some(0.8));
+    assert_eq!(tagged.normalization_source.as_deref(), Some("tag"));
+
     drop(reopened);
     std::fs::remove_dir_all(directory).unwrap();
 }
