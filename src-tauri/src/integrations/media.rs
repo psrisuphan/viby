@@ -61,7 +61,12 @@ pub(crate) fn queue_metadata(app: &AppHandle, track: Option<Track>) {
     let Some(worker) = app.try_state::<NativeMetadataWorker>() else {
         return;
     };
-    if worker.0.lock().unwrap().submit(track) {
+    if worker
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .submit(track)
+    {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || publish_metadata(&app));
     }
@@ -70,7 +75,11 @@ pub(crate) fn queue_metadata(app: &AppHandle, track: Option<Track>) {
 fn publish_metadata(app: &AppHandle) {
     let worker = app.state::<NativeMetadataWorker>();
     loop {
-        let request = worker.0.lock().unwrap().next();
+        let request = worker
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next();
         let Some(MetadataRequest { generation, track }) = request else {
             break;
         };
@@ -111,10 +120,14 @@ fn publish_metadata_if_current<C>(
     generation: MetadataGeneration,
     publish: impl FnOnce(&mut C),
 ) {
-    let Ok(mut controls) = controls.lock() else {
-        return;
-    };
-    if !worker.lock().unwrap().is_current(generation) {
+    let mut controls = controls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !worker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_current(generation)
+    {
         return;
     }
     publish(&mut controls);

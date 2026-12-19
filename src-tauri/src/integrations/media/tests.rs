@@ -154,3 +154,33 @@ fn windows_unc_prefix_uses_server_and_share_in_file_uri() {
         "file://fileserver/Music/Covers/caf%C3%A9%20art.jpg"
     );
 }
+
+#[test]
+fn publish_helper_recovers_from_poisoned_worker_and_controls_locks() {
+    let worker = NativeMetadataWorker::default();
+    assert!(worker.0.lock().unwrap().submit(None));
+    let current = worker.0.lock().unwrap().next().unwrap();
+
+    let controls = std::sync::Mutex::new(Vec::new());
+    poison_mutex(&worker.0);
+    poison_mutex(&controls);
+    assert!(controls.is_poisoned());
+    assert!(worker.0.is_poisoned());
+
+    publish_metadata_if_current(&controls, &worker.0, current.generation, |titles| {
+        titles.push("recovered")
+    });
+    assert_eq!(
+        *controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        vec!["recovered"]
+    );
+}
+
+fn poison_mutex<T>(mutex: &std::sync::Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = mutex.lock().unwrap();
+        panic!("poison mutex");
+    }));
+}
