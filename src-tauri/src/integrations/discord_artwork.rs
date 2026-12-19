@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
-    sync::{Arc, RwLock},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -147,11 +147,19 @@ impl Inner {
         }
     }
 
+    fn to_json(&self) -> Option<String> {
+        serde_json::to_string(&self.entries).ok()
+    }
+
     fn save(&self) {
-        if let Ok(json) = serde_json::to_string(&self.entries) {
-            let _ = std::fs::write(&self.cache_file, json);
+        if let Some(json) = self.to_json() {
+            write_cache_file(&self.cache_file, &json);
         }
     }
+}
+
+fn write_cache_file(path: &Path, json: &str) {
+    let _ = std::fs::write(path, json);
 }
 
 fn read_cache_file(path: &std::path::Path) -> Option<String> {
@@ -171,45 +179,68 @@ fn read_cache_file(path: &std::path::Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub struct DiscordArtworkCache(Arc<RwLock<Inner>>);
+pub struct DiscordArtworkCache {
+    inner: Arc<RwLock<Inner>>,
+    // Serializes file writes so a slower snapshot cannot overwrite a newer
+    // one, without holding the cache state lock across filesystem I/O.
+    save: Mutex<()>,
+}
 
 impl DiscordArtworkCache {
     pub fn load(cache_file: PathBuf) -> Self {
-        Self(Arc::new(RwLock::new(Inner::load(cache_file))))
+        Self {
+            inner: Arc::new(RwLock::new(Inner::load(cache_file))),
+            save: Mutex::new(()),
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<Option<ArtworkInfo>> {
-        self.0
+        self.inner
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .get(key)
     }
 
     pub fn insert_and_save(&self, key: String, info: Option<ArtworkInfo>) {
-        let mut inner = self
-            .0
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.insert(key, info);
-        inner.save();
+        self.update_and_save(|inner| inner.insert(key, info), write_cache_file);
     }
 
     pub fn record_failure(&self, key: String) {
-        let mut inner = self
-            .0
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.insert_failure(key);
-        inner.save();
+        self.update_and_save(|inner| inner.insert_failure(key), write_cache_file);
+    }
+
+    fn update_and_save(&self, update: impl FnOnce(&mut Inner), write: impl FnOnce(&Path, &str)) {
+        let _save_guard = self.save.lock().unwrap_or_else(PoisonError::into_inner);
+        let (cache_file, json) = {
+            let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+            update(&mut inner);
+            (inner.cache_file.clone(), inner.to_json())
+        };
+        if let Some(json) = json {
+            write(&cache_file, &json);
+        }
     }
 }
 
+fn escape_cache_key_field(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '%' => escaped.push_str("%25"),
+            '|' => escaped.push_str("%7C"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 /// Normalised cache key: lowercase, trimmed artist + album separated by "||".
+/// `%` and `|` are escaped so tag text cannot forge the separator.
 pub fn cache_key(artist: &str, album: &str) -> String {
     format!(
         "{}||{}",
-        artist.trim().to_lowercase(),
-        album.trim().to_lowercase()
+        escape_cache_key_field(&artist.trim().to_lowercase()),
+        escape_cache_key_field(&album.trim().to_lowercase())
     )
 }
 
@@ -222,7 +253,6 @@ struct ItunesResponse {
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct ItunesResult {
     #[serde(rename = "artworkUrl100")]
     artwork_url_100: Option<String>,
