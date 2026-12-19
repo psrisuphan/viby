@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::source::SeekError;
-use rodio::{Sample, Sink, Source};
+use rodio::{ChannelCount, Player, SampleRate, Source};
 
 use crate::audio::eq::{EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
@@ -38,7 +38,7 @@ pub(crate) struct SessionRestoreSpec {
 
 pub(crate) struct AudioSession {
     pub(crate) output: AudioOutput,
-    pub(crate) sink: Sink,
+    pub(crate) sink: Player,
 }
 
 /// Stops a queued source before it produces samples once the queue occurrence
@@ -57,14 +57,13 @@ impl<S> PreloadGate<S> {
 impl<S> Iterator for PreloadGate<S>
 where
     S: Source,
-    S::Item: rodio::Sample,
 {
     type Item = S::Item;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.token.gate_state() {
             PreloadGateState::Audible => self.inner.next(),
-            PreloadGateState::Held => Some(<S::Item as Sample>::zero_value()),
+            PreloadGateState::Held => Some(0.0),
             PreloadGateState::Stale => None,
         }
     }
@@ -81,21 +80,20 @@ where
 impl<S> Source for PreloadGate<S>
 where
     S: Source,
-    S::Item: rodio::Sample,
 {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         match self.token.gate_state() {
-            PreloadGateState::Audible => self.inner.current_frame_len(),
+            PreloadGateState::Audible => self.inner.current_span_len(),
             PreloadGateState::Held => Some(1),
             PreloadGateState::Stale => Some(0),
         }
     }
 
-    fn channels(&self) -> u16 {
+    fn channels(&self) -> ChannelCount {
         self.inner.channels()
     }
 
-    fn sample_rate(&self) -> u32 {
+    fn sample_rate(&self) -> SampleRate {
         self.inner.sample_rate()
     }
 
@@ -172,8 +170,8 @@ pub(crate) fn decode_preload_track(
     let source = crate::audio::decoder::SymphoniaDecoder::new(file, extension)
         .map_err(|e| format!("[AudioPlayer] Failed to decode '{path}': {e}"))?;
     let spec = DecodedTrackSpec {
-        sample_rate: source.sample_rate(),
-        channels: source.channels() as u32,
+        sample_rate: source.sample_rate().get(),
+        channels: u32::from(source.channels().get()),
         bits_per_sample: source.bits_per_sample(),
     };
 
@@ -195,7 +193,7 @@ pub(crate) fn decode_preload_track(
 /// Install an already decoded preload source. Callers must have revalidated
 /// the queue occurrence, token, and track identity under the transition lock.
 pub(crate) fn append_preloaded_source(
-    sink: &Sink,
+    sink: &Player,
     track: &Track,
     decoded: DecodedPreloadTrack,
     eq_params: &Arc<EqParams>,
@@ -227,16 +225,15 @@ pub(crate) fn open_session_at(
     let source = crate::audio::decoder::SymphoniaDecoder::new(file, extension)
         .map_err(|e| format!("[AudioPlayer] Failed to decode '{path}' during recovery: {e}"))?;
     let spec = DecodedTrackSpec {
-        sample_rate: source.sample_rate(),
-        channels: source.channels() as u32,
+        sample_rate: source.sample_rate().get(),
+        channels: u32::from(source.channels().get()),
         bits_per_sample: source.bits_per_sample(),
     };
 
     let output = AudioOutput::open_for_source(spec.sample_rate, spec.channels)
         .map_err(|e| format!("[AudioPlayer] Failed to reopen audio output: {e}"))?;
     let output_summary = output.summary().clone();
-    let sink = Sink::try_new(output.handle())
-        .map_err(|e| format!("[AudioPlayer] Failed to recreate audio sink: {e}"))?;
+    let sink = Player::connect_new(output.mixer());
 
     let position_secs = request.position_secs.max(0.0);
     let position = Duration::try_from_secs_f64(position_secs).map_err(|error| error.to_string())?;
@@ -278,15 +275,14 @@ pub(crate) fn open_session_at_by_skip(
         format!("[AudioPlayer] Failed to decode '{path}' during fallback seek: {e}")
     })?;
     let spec = DecodedTrackSpec {
-        sample_rate: source.sample_rate(),
-        channels: source.channels() as u32,
+        sample_rate: source.sample_rate().get(),
+        channels: u32::from(source.channels().get()),
         bits_per_sample: source.bits_per_sample(),
     };
     let output = AudioOutput::open_for_source(spec.sample_rate, spec.channels)
         .map_err(|e| format!("[AudioPlayer] Failed to reopen audio output: {e}"))?;
     let output_summary = output.summary().clone();
-    let sink = Sink::try_new(output.handle())
-        .map_err(|e| format!("[AudioPlayer] Failed to recreate audio sink: {e}"))?;
+    let sink = Player::connect_new(output.mixer());
 
     let position = Duration::try_from_secs_f64(request.position_secs.max(0.0))
         .map_err(|error| error.to_string())?;

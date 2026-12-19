@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rodio::{Sink, Source};
+use rodio::{Player, Source};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::FrontendVisible;
@@ -1079,8 +1079,8 @@ impl AudioRuntime {
         };
 
         let source_spec = DecodedTrackSpec {
-            sample_rate: source.sample_rate(),
-            channels: source.channels() as u32,
+            sample_rate: source.sample_rate().get(),
+            channels: u32::from(source.channels().get()),
             bits_per_sample: source.bits_per_sample(),
         };
         debug_log_event(
@@ -1141,16 +1141,8 @@ impl AudioRuntime {
         let mut output_summary = output.summary().clone();
 
         // Create a fresh sink for the new track
-        debug_log_event("audio_thread", "Creating new Sink for track");
-        let mut sink = match Sink::try_new(output.handle()) {
-            Ok(s) => s,
-            Err(_error) => {
-                debug_log_event("audio_thread", "Failed to create audio sink.");
-                eprintln!("[AudioPlayer][ERROR] Failed to create audio sink.");
-                self.end_session(load_id);
-                return ControlFlow::Continue(());
-            }
-        };
+        debug_log_event("audio_thread", "Creating new audio player for track");
+        let mut sink = Player::connect_new(output.mixer());
         sink.pause();
 
         // Apply volume to the new sink (deferred from coalescing loop,

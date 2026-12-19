@@ -15,16 +15,16 @@ impl Iterator for TestSource {
 }
 
 impl Source for TestSource {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         None
     }
 
-    fn channels(&self) -> u16 {
-        1
+    fn channels(&self) -> rodio::ChannelCount {
+        std::num::NonZero::new(1).expect("non-zero channels")
     }
 
-    fn sample_rate(&self) -> u32 {
-        48_000
+    fn sample_rate(&self) -> rodio::SampleRate {
+        std::num::NonZero::new(48_000).expect("non-zero sample rate")
     }
 
     fn total_duration(&self) -> Option<Duration> {
