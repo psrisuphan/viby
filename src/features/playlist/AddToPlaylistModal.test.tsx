@@ -7,11 +7,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Playlist, Track } from "../../shared/types";
-import AddToPlaylistModal from "./AddToPlaylistModal";
 import { useLibraryStore } from "../library/libraryStore";
+import AddToPlaylistModal from "./AddToPlaylistModal";
 
 const mocks = vi.hoisted(() => ({
   addToSavedPlaylist: vi.fn(),
@@ -48,7 +48,9 @@ function Host() {
   const [id, setId] = useState("A");
   return (
     <>
-      <button onClick={() => setId("B")}>Open B</button>
+      <button type="button" onClick={() => setId("B")}>
+        Open B
+      </button>
       {id && <AddToPlaylistModal track={track(id)} onClose={() => setId("")} />}
     </>
   );
@@ -81,7 +83,8 @@ describe("AddToPlaylistModal async state", () => {
     const request = pending<void>();
     mocks.addToSavedPlaylist.mockReturnValue(request.promise);
     render(<Host />);
-    const button = screen.getByText("Test List").closest("button")!;
+    const button = screen.getByText("Test List").closest("button");
+    if (!button) throw new Error("expected playlist button");
     fireEvent.click(button);
     expect((button as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button);
@@ -110,7 +113,8 @@ describe("AddToPlaylistModal async state", () => {
     fireEvent.change(screen.getByPlaceholderText("Playlist name"), {
       target: { value: "New List" },
     });
-    const form = screen.getByPlaceholderText("Playlist name").closest("form")!;
+    const form = screen.getByPlaceholderText("Playlist name").closest("form");
+    if (!form) throw new Error("expected new playlist form");
     fireEvent.submit(form);
 
     await waitFor(() =>

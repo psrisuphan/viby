@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import type { TopArtist, Track } from "../../shared/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore";
+import type { TopArtist, Track } from "../../shared/types";
 import { useLibraryStore } from "../library/libraryStore";
 import { usePlayerStore } from "../playback/playerStore";
 import HomeView from "./HomeView";

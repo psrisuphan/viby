@@ -372,6 +372,7 @@ export default function HomeView() {
 
   // A successful history clear (e.g. from Settings) drops the history-derived
   // sections immediately; Recently Added is not history and stays untouched.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: historyRevision intentionally re-runs the clear when a history clear succeeds
   useEffect(() => {
     setRecentlyPlayed([]);
     setTopArtists([]);

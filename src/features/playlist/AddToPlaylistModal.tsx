@@ -30,6 +30,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
   const trackIdsKey = trackIds.join("\u0000");
   const sessionCounterRef = useRef(0);
   const activeSessionRef = useRef<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: trackIdsKey intentionally rotates the session when the tracked songs change
   useEffect(() => {
     const session = ++sessionCounterRef.current;
     activeSessionRef.current = session;
