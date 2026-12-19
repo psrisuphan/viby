@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  deleteHeadphoneMeasurement: vi.fn(),
+  deleteTargetCurve: vi.fn(),
+  getHeadphoneMeasurements: vi.fn(),
+  getTargetCurves: vi.fn(),
+  importHeadphoneMeasurement: vi.fn(),
+  importTargetCurve: vi.fn(),
+  pickEqFilterFile: vi.fn(),
+  runAutoEqBackend: vi.fn(),
+  setEq: vi.fn(),
+  setPeq: vi.fn(),
+}));
+
+vi.mock("../../infrastructure/ipc/tauri", () => ({
+  deleteHeadphoneMeasurement: mocks.deleteHeadphoneMeasurement,
+  deleteTargetCurve: mocks.deleteTargetCurve,
+  getHeadphoneMeasurements: mocks.getHeadphoneMeasurements,
+  getTargetCurves: mocks.getTargetCurves,
+  importHeadphoneMeasurement: mocks.importHeadphoneMeasurement,
+  importTargetCurve: mocks.importTargetCurve,
+  pickEqFilterFile: mocks.pickEqFilterFile,
+  runAutoEqBackend: mocks.runAutoEqBackend,
+  setEq: mocks.setEq,
+  setPeq: mocks.setPeq,
+}));
+
+import { useToastStore } from "../../shared/state/toastStore";
+import { type PeqBand, useSettingsStore } from "../settings/settingsStore";
+import { useEqualizerEngine } from "./useEqualizerEngine";
+
+const band = (freq: number, gain = 0): PeqBand => ({
+  enabled: true,
+  filterType: 0,
+  freq,
+  gain,
+  q: 1,
+});
+
+const curve = (name: string) => ({
+  name,
+  points: [
+    [20, -2],
+    [1000, 0],
+    [20000, 2],
+  ] as [number, number][],
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.getTargetCurves.mockResolvedValue([curve("IE Target A")]);
+  mocks.getHeadphoneMeasurements.mockResolvedValue([curve("Measurement A")]);
+  mocks.setEq.mockResolvedValue(undefined);
+  mocks.setPeq.mockResolvedValue(undefined);
+  useSettingsStore.setState({
+    eqEnabled: true,
+    eqMode: "parametric",
+    eqPreamp: 0,
+    eqGains: Array(10).fill(0),
+    eqPresets: [],
+    peqBands: [band(100)],
+    peqPresets: [],
+    selectedPeqPresetName: "",
+    selectedMeasurements: ["Measurement A"],
+    selectedTargets: ["IE Target A"],
+    autoEqConfig: "standard",
+    autoEqSmooth: "none",
+    autoEqSteps: 3000,
+    autoEqFilterCount: 10,
+  });
+  useToastStore.setState({
+    toasts: [],
+    currentAnnouncement: null,
+    pendingAnnouncements: [],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("useEqualizerEngine", () => {
+  it("loads normalized curves and imports measurements into the selected list", async () => {
+    mocks.importHeadphoneMeasurement.mockResolvedValue(curve("Measurement B"));
+    const { result } = renderHook(() => useEqualizerEngine());
+
+    await waitFor(() => {
+      expect(result.current.targets).toHaveLength(1);
+      expect(result.current.measurements).toHaveLength(1);
+    });
+    expect(result.current.canAutoEq).toBe(true);
+
+    await act(async () => {
+      await result.current.handleImportMeasurement();
+    });
+
+    expect(result.current.measurements.map((m) => m.name)).toEqual([
+      "Measurement A",
+      "Measurement B",
+    ]);
+    expect(useSettingsStore.getState().selectedMeasurements).toEqual([
+      "Measurement A",
+      "Measurement B",
+    ]);
+  });
+
+  it("reports import failures through the shared formatted error toast", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    mocks.importHeadphoneMeasurement.mockRejectedValue({
+      kind: "Io",
+      message: "Permission denied",
+    });
+    const { result } = renderHook(() => useEqualizerEngine());
+
+    await act(async () => {
+      await result.current.handleImportMeasurement();
+    });
+
+    expect(consoleError).toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({
+        type: "error",
+        duration: 0,
+        message: "Failed to import curve IO error: Permission denied",
+      }),
+    ]);
+  });
+
+  it("ignores a pending AutoEQ result after the optimizer config changes", async () => {
+    const request = deferred<{ preamp: number; bands: PeqBand[] }>();
+    mocks.runAutoEqBackend.mockReturnValueOnce(request.promise);
+    const { result } = renderHook(() => useEqualizerEngine());
+
+    await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+    act(() => {
+      void result.current.handleAutoEq();
+    });
+    expect(result.current.autoEqRunning).toBe(true);
+
+    act(() => {
+      useSettingsStore.getState().setAutoEqConfig("precise");
+    });
+    expect(result.current.autoEqRunning).toBe(false);
+
+    await act(async () => {
+      request.resolve({ preamp: 4, bands: [band(400, 4)] });
+    });
+
+    expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
+    expect(useSettingsStore.getState().eqPreamp).toBe(0);
+    expect(mocks.setPeq).not.toHaveBeenCalled();
+  });
+});

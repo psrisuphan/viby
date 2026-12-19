@@ -1,0 +1,540 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  deleteHeadphoneMeasurement,
+  deleteTargetCurve,
+  getHeadphoneMeasurements,
+  getTargetCurves,
+  importHeadphoneMeasurement,
+  importTargetCurve,
+  pickEqFilterFile,
+  runAutoEqBackend,
+  setEq,
+  setPeq,
+  type TargetCurve,
+} from "../../infrastructure/ipc/tauri";
+import { useToastStore } from "../../shared/state/toastStore";
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
+import {
+  EQ_BAND_COUNT,
+  type EqPreset,
+  type PeqBand,
+  useSettingsStore,
+} from "../settings/settingsStore";
+import { parseAutoEqFilters } from "./autoeq";
+import { normalizeEqCurveAt1k } from "./curveMath";
+import { round2 } from "./EqNumericField";
+
+export function useEqualizerEngine() {
+  const {
+    eqEnabled,
+    setEqEnabled,
+    eqMode,
+    setEqMode,
+    eqPreamp,
+    setEqPreamp,
+    eqGains,
+    setEqGains,
+    eqPresets,
+    addEqPreset,
+    removeEqPreset,
+    peqBands,
+    setPeqBand,
+    setPeqBands,
+    addPeqBand,
+    removePeqBand,
+    sortPeqBands,
+    selectedMeasurements,
+    setSelectedMeasurements,
+    selectedTargets,
+    setSelectedTargets,
+    autoEqConfig,
+    setAutoEqConfig,
+    autoEqSmooth,
+    setAutoEqSmooth,
+    autoEqSteps,
+    setAutoEqSteps,
+    autoEqFilterCount,
+    setAutoEqFilterCount,
+  } = useSettingsStore();
+
+  const [saving, setSaving] = useState(false);
+  const [autoEqRunning, setAutoEqRunning] = useState(false);
+  const autoEqRequestIdRef = useRef(0);
+  const autoEqPendingRef = useRef(false);
+  const autoEqPendingKeyRef = useRef<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+  const [targets, setTargets] = useState<TargetCurve[]>([]);
+  const [measurements, setMeasurements] = useState<TargetCurve[]>([]);
+
+  const loadHeadphoneMeasurements = useCallback(() => {
+    getHeadphoneMeasurements()
+      .then((res) => {
+        const normalized = res.map((c) => ({
+          name: c.name,
+          points: normalizeEqCurveAt1k(c.points),
+        }));
+        setMeasurements(normalized);
+      })
+      .catch((err) =>
+        console.error("Failed to load headphone measurements:", err),
+      );
+  }, []);
+
+  useEffect(() => {
+    // 1. Load built-in Reference Targets
+    getTargetCurves()
+      .then((res) => {
+        const normalized = res.map((c) => ({
+          name: c.name,
+          points: normalizeEqCurveAt1k(c.points),
+        }));
+        setTargets(normalized);
+      })
+      .catch((err) => console.error("Failed to load target curves:", err));
+
+    // 2. Load Headphone Measurements
+    loadHeadphoneMeasurements();
+  }, [loadHeadphoneMeasurements]);
+
+  const toggleTarget = (name: string) => {
+    setSelectedTargets((prev) =>
+      prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name],
+    );
+  };
+
+  const toggleMeasurement = (name: string) => {
+    setSelectedMeasurements((prev) =>
+      prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name],
+    );
+  };
+
+  const handleImportMeasurement = async () => {
+    try {
+      const newCurve = await importHeadphoneMeasurement();
+      if (!newCurve) return;
+
+      const points = normalizeEqCurveAt1k(newCurve.points);
+
+      const curveWithPoints: TargetCurve = {
+        name: newCurve.name,
+        points,
+      };
+
+      setMeasurements((prev) => {
+        const next = [
+          ...prev.filter((t) => t.name !== curveWithPoints.name),
+          curveWithPoints,
+        ];
+        next.sort((a, b) => a.name.localeCompare(b.name));
+        return next;
+      });
+
+      setSelectedMeasurements((prev) => [
+        ...prev.filter((name) => name !== curveWithPoints.name),
+        curveWithPoints.name,
+      ]);
+      useToastStore
+        .getState()
+        .addToast(
+          `Imported headphone measurement: ${newCurve.name}`,
+          "success",
+        );
+    } catch (err) {
+      console.error(err);
+      notifyActionFailure(err, "Failed to import curve");
+    }
+  };
+
+  const handleDeleteMeasurement = async (name: string) => {
+    try {
+      await deleteHeadphoneMeasurement(name);
+      setMeasurements((prev) => prev.filter((t) => t.name !== name));
+      setSelectedMeasurements((prev) => prev.filter((t) => t !== name));
+      useToastStore
+        .getState()
+        .addToast(`Deleted headphone measurement: ${name}`, "success");
+    } catch (err) {
+      console.error(err);
+      notifyActionFailure(err, "Failed to delete curve");
+    }
+  };
+
+  const handleImportTarget = async () => {
+    try {
+      const newCurve = await importTargetCurve();
+      if (!newCurve) return;
+
+      const points = normalizeEqCurveAt1k(newCurve.points);
+
+      const curveWithPoints: TargetCurve = {
+        name: newCurve.name,
+        points,
+      };
+
+      setTargets((prev) => {
+        const next = [
+          ...prev.filter((t) => t.name !== curveWithPoints.name),
+          curveWithPoints,
+        ];
+        next.sort((a, b) => a.name.localeCompare(b.name));
+        return next;
+      });
+
+      setSelectedTargets((prev) => [
+        ...prev.filter((name) => name !== curveWithPoints.name),
+        curveWithPoints.name,
+      ]);
+      useToastStore
+        .getState()
+        .addToast(`Imported target curve: ${newCurve.name}`, "success");
+    } catch (err) {
+      console.error(err);
+      notifyActionFailure(err, "Failed to import target curve");
+    }
+  };
+
+  const handleDeleteTarget = async (name: string) => {
+    try {
+      await deleteTargetCurve(name);
+      setTargets((prev) => prev.filter((t) => t.name !== name));
+      setSelectedTargets((prev) => prev.filter((t) => t !== name));
+      useToastStore
+        .getState()
+        .addToast(`Deleted target curve: ${name}`, "success");
+    } catch (err) {
+      console.error(err);
+      notifyActionFailure(err, "Failed to delete target curve");
+    }
+  };
+
+  const selectedTargetCurves = targets.filter((t) =>
+    selectedTargets.includes(t.name),
+  );
+  const selectedMeasurementCurves = measurements.filter((m) =>
+    selectedMeasurements.includes(m.name),
+  );
+  const selectedTargetCurve =
+    selectedTargetCurves.length === 1 ? selectedTargetCurves[0] : undefined;
+  const selectedMeasurementCurve =
+    selectedMeasurementCurves.length === 1
+      ? selectedMeasurementCurves[0]
+      : undefined;
+  const canAutoEq = Boolean(selectedTargetCurve && selectedMeasurementCurve);
+  const autoEqInputKey = [
+    selectedMeasurementCurve?.name ?? "",
+    selectedTargetCurve?.name ?? "",
+    autoEqConfig,
+    autoEqSmooth,
+    autoEqSteps,
+    autoEqFilterCount,
+    peqBands
+      .map(
+        (band) =>
+          `${band.enabled}:${band.filterType}:${band.freq}:${band.gain}:${band.q}`,
+      )
+      .join(","),
+    eqPreamp,
+  ].join("\u0000");
+
+  useEffect(() => {
+    if (autoEqPendingKeyRef.current === autoEqInputKey) return;
+    autoEqPendingKeyRef.current = null;
+    autoEqRequestIdRef.current += 1;
+    if (autoEqPendingRef.current) {
+      autoEqPendingRef.current = false;
+      setAutoEqRunning(false);
+    }
+  }, [autoEqInputKey]);
+
+  useEffect(() => {
+    return () => {
+      autoEqRequestIdRef.current += 1;
+    };
+  }, []);
+
+  const handleAutoEq = async () => {
+    if (!selectedTargetCurve || !selectedMeasurementCurve) return;
+    if (autoEqPendingRef.current) return;
+
+    autoEqPendingRef.current = true;
+    autoEqPendingKeyRef.current = autoEqInputKey;
+    const requestId = ++autoEqRequestIdRef.current;
+    const measurementCurve = selectedMeasurementCurve;
+    const targetCurve = selectedTargetCurve;
+    const requestConfig = autoEqConfig;
+    const requestSmooth = autoEqSmooth;
+    const requestSteps = autoEqSteps;
+    const requestFilterCount = autoEqFilterCount;
+    const requestBands = peqBands;
+    const requestPreamp = eqPreamp;
+    const isCurrent = () => {
+      if (requestId !== autoEqRequestIdRef.current) return false;
+      const settings = useSettingsStore.getState();
+      return (
+        settings.selectedMeasurements.length === 1 &&
+        settings.selectedMeasurements[0] === measurementCurve.name &&
+        settings.selectedTargets.length === 1 &&
+        settings.selectedTargets[0] === targetCurve.name &&
+        settings.autoEqConfig === requestConfig &&
+        settings.autoEqSmooth === requestSmooth &&
+        settings.autoEqSteps === requestSteps &&
+        settings.autoEqFilterCount === requestFilterCount &&
+        settings.peqBands === requestBands &&
+        settings.eqPreamp === requestPreamp
+      );
+    };
+    setAutoEqRunning(true);
+
+    try {
+      const result = await runAutoEqBackend(
+        measurementCurve,
+        targetCurve,
+        Array.from({ length: requestFilterCount }, () => ({
+          enabled: true,
+          filterType: 0 as const,
+          freq: 1000,
+          gain: 0,
+          q: 1,
+        })),
+        {
+          config: requestConfig,
+          smooth: requestSmooth,
+          steps: requestSteps,
+        },
+      );
+
+      if (!isCurrent()) return;
+
+      const bands = setPeqBands(result.bands);
+      setEqPreamp(result.preamp);
+      pushPeq({ bands, preamp: result.preamp });
+
+      useToastStore
+        .getState()
+        .addToast(
+          `AutoEQ: Matched ${measurementCurve.name} to ${targetCurve.name}!`,
+          "success",
+        );
+    } catch (err) {
+      if (!isCurrent()) return;
+      console.error(err);
+      notifyActionFailure(err, "AutoEQ optimization failed.");
+    } finally {
+      if (requestId === autoEqRequestIdRef.current) {
+        autoEqPendingRef.current = false;
+        autoEqPendingKeyRef.current = null;
+        setAutoEqRunning(false);
+      }
+    }
+  };
+
+  const handleImportEq = async () => {
+    try {
+      const selected = await pickEqFilterFile();
+      if (!selected) return;
+      const parsed = parseAutoEqFilters(selected.content);
+
+      if (parsed.bands.length === 0) {
+        throw new Error("No valid filters found in the file.");
+      }
+
+      const bands = setPeqBands(parsed.bands);
+      setEqPreamp(parsed.preamp);
+      pushPeq({ bands, preamp: parsed.preamp });
+
+      useToastStore
+        .getState()
+        .addToast(
+          `Imported ${parsed.bands.length} filters from ${selected.name}!`,
+          "success",
+        );
+    } catch (err) {
+      console.error(err);
+      notifyActionFailure(err, "Failed to import EQ filters");
+    }
+  };
+
+  const pushGeq = useCallback(
+    (o?: Partial<{ enabled: boolean; preamp: number; gains: number[] }>) => {
+      setEq(
+        o?.enabled ?? eqEnabled,
+        o?.preamp ?? eqPreamp,
+        o?.gains ?? eqGains,
+      );
+    },
+    [eqEnabled, eqPreamp, eqGains],
+  );
+
+  const pushPeq = useCallback(
+    (o?: Partial<{ enabled: boolean; preamp: number; bands: PeqBand[] }>) => {
+      const bands = o?.bands ?? peqBands;
+      setPeq(
+        o?.enabled ?? eqEnabled,
+        o?.preamp ?? eqPreamp,
+        bands.map((b) => ({
+          enabled: b.enabled,
+          filter_type: b.filterType,
+          freq: b.freq,
+          gain: b.gain,
+          q: b.q,
+        })),
+      );
+    },
+    [eqEnabled, eqPreamp, peqBands],
+  );
+
+  const handleModeChange = (mode: "graphic" | "parametric") => {
+    setEqMode(mode);
+    if (mode === "parametric") {
+      pushPeq({ enabled: eqEnabled });
+    } else {
+      pushGeq({ enabled: eqEnabled });
+    }
+  };
+
+  const handleEnabled = (v: boolean) => {
+    setEqEnabled(v);
+    if (eqMode === "parametric") pushPeq({ enabled: v });
+    else pushGeq({ enabled: v });
+  };
+
+  const handlePreamp = (v: number) => {
+    const r = round2(v);
+    setEqPreamp(r);
+    if (eqMode === "parametric") pushPeq({ preamp: r });
+    else pushGeq({ preamp: r });
+  };
+
+  const handleBand = (index: number, value: number) => {
+    const next = eqGains.slice();
+    next[index] = round2(value);
+    setEqGains(next);
+    pushGeq({ gains: next });
+  };
+
+  const handlePeqBand = (index: number, patch: Partial<PeqBand>) => {
+    const next = setPeqBand(index, patch);
+    pushPeq({ bands: next });
+  };
+
+  const handlePeqSort = () => {
+    const next = sortPeqBands();
+    pushPeq({ bands: next });
+  };
+
+  const handlePeqAdd = () => {
+    const next = addPeqBand();
+    pushPeq({ bands: next });
+  };
+
+  const handlePeqRemove = (index: number) => {
+    const next = removePeqBand(index);
+    pushPeq({ bands: next });
+  };
+
+  const resetFlat = () => {
+    if (eqMode === "parametric") {
+      const next = setPeqBands(peqBands.map((b) => ({ ...b, gain: 0 })));
+      setEqPreamp(0);
+      pushPeq({ preamp: 0, bands: next });
+    } else {
+      const gains = Array(EQ_BAND_COUNT).fill(0);
+      setEqGains(gains);
+      setEqPreamp(0);
+      pushGeq({ gains, preamp: 0 });
+    }
+  };
+
+  const isFlat =
+    eqMode === "parametric"
+      ? eqPreamp === 0 && peqBands.every((b) => b.gain === 0)
+      : eqPreamp === 0 && eqGains.every((g) => g === 0);
+
+  const applyUserPreset = (p: EqPreset) => {
+    setEqPreamp(p.preamp);
+    setEqGains(p.gains.slice());
+    setEqMode("graphic");
+    pushGeq({ preamp: p.preamp, gains: p.gains });
+  };
+
+  const isActiveUserPreset = (p: EqPreset) =>
+    eqMode === "graphic" &&
+    Math.abs(p.preamp - eqPreamp) < 0.05 &&
+    p.gains.every((g, i) => Math.abs((eqGains[i] ?? 0) - g) < 0.05);
+
+  const startSave = () => {
+    setDraftName("");
+    setSaving(true);
+  };
+  const cancelSave = () => {
+    setSaving(false);
+    setDraftName("");
+  };
+  const confirmSave = () => {
+    const name = draftName.trim();
+    if (!name) return;
+    addEqPreset({ name, preamp: eqPreamp, gains: eqGains.slice() });
+    setSaving(false);
+    setDraftName("");
+  };
+
+  const disabled = !eqEnabled;
+  const isPeq = eqMode === "parametric";
+  const geqDisabled = !eqEnabled || isPeq;
+
+  return {
+    eqEnabled,
+    eqMode,
+    eqPreamp,
+    eqGains,
+    eqPresets,
+    removeEqPreset,
+    peqBands,
+    selectedMeasurements,
+    selectedTargets,
+    autoEqConfig,
+    setAutoEqConfig,
+    autoEqSmooth,
+    setAutoEqSmooth,
+    autoEqSteps,
+    setAutoEqSteps,
+    autoEqFilterCount,
+    setAutoEqFilterCount,
+    targets,
+    measurements,
+    loadHeadphoneMeasurements,
+    selectedTargetCurves,
+    selectedMeasurementCurves,
+    canAutoEq,
+    autoEqRunning,
+    toggleTarget,
+    toggleMeasurement,
+    handleImportMeasurement,
+    handleDeleteMeasurement,
+    handleImportTarget,
+    handleDeleteTarget,
+    handleAutoEq,
+    handleImportEq,
+    handleModeChange,
+    handleEnabled,
+    handlePreamp,
+    handleBand,
+    handlePeqBand,
+    handlePeqSort,
+    handlePeqAdd,
+    handlePeqRemove,
+    resetFlat,
+    isFlat,
+    applyUserPreset,
+    isActiveUserPreset,
+    saving,
+    draftName,
+    setDraftName,
+    startSave,
+    cancelSave,
+    confirmSave,
+    disabled,
+    isPeq,
+    geqDisabled,
+  };
+}
