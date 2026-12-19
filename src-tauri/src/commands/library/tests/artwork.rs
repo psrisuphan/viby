@@ -348,8 +348,9 @@ fn artwork_permits_exhaust_at_the_worker_bound() {
         .await;
         assert!(waiting.is_err());
         permits.pop();
-        tokio::time::timeout(std::time::Duration::from_secs(2), acquire_artwork_permit())
-            .await
-            .expect("released artwork permit must be reusable");
+        let _reusable =
+            tokio::time::timeout(std::time::Duration::from_secs(2), acquire_artwork_permit())
+                .await
+                .expect("released artwork permit must be reusable");
     });
 }
