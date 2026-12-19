@@ -68,10 +68,19 @@ async function main() {
   let captured = "";
   const child = spawn(
     process.execPath,
-    [viteBin, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    [
+      viteBin,
+      "--mode",
+      "browser-test",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--strictPort",
+    ],
     {
       cwd: ROOT,
-      env: { ...process.env, VIBY_BROWSER_TEST: "1" },
+      env: { ...process.env },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
