@@ -15,15 +15,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
-import {
-  cycleRepeatPlayback,
-  nextTrack,
-  previousTrack,
-  seekTo,
-  showTheaterMode,
-  toggleMutePlayback,
-  toggleShufflePlayback,
-} from "../../infrastructure/ipc/tauri";
+import { seekTo, showTheaterMode } from "../../infrastructure/ipc/tauri";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
@@ -40,10 +32,10 @@ import {
 import TrackGraphicEqModal from "../equalizer/TrackGraphicEqModal";
 import { useLibraryStore } from "../library/libraryStore";
 import { useSettingsStore } from "../settings/settingsStore";
-import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useTrackEqModal } from "./useTrackEqModal";
+import { useTransportControls } from "./useTransportControls";
 import { useVolumeInteraction } from "./useVolumeInteraction";
 import "./PlayerBar.css";
 
@@ -202,6 +194,14 @@ export default function PlayerBar({
     useVolumeInteraction(isMuted ? 0 : volume, { keepCommitPreview: true });
   const currentTrackId = currentTrack?.id;
   const trackEqModal = useTrackEqModal(currentTrackId);
+  const {
+    handlePlayPause,
+    handleShuffle,
+    handleRepeat,
+    handlePrevious,
+    handleNext,
+    handleMuteToggle,
+  } = useTransportControls();
   const currentTrackRef = useRef<string | undefined>(currentTrackId);
   const { artworkUrl } = useArtwork(currentTrackId || null, { size: 128 });
 
@@ -213,11 +213,6 @@ export default function PlayerBar({
       currentTrackRef.current = currentTrack.id;
     }
   }, [currentTrack]);
-
-  const handlePlayPause = () => {
-    if (!currentTrack) return;
-    void togglePlayback(isPlaying);
-  };
 
   const handleAlbumClick = () => {
     if (!currentTrack || !currentTrack.album) return;
@@ -248,21 +243,6 @@ export default function PlayerBar({
       setSelectedArtist(artistObj);
     }
   };
-
-  const handleMuteToggle = () =>
-    runActionWithFeedback(() => toggleMutePlayback(), {
-      failureMessage: "Could not change volume.",
-    });
-
-  const handleShuffle = () =>
-    runActionWithFeedback(() => toggleShufflePlayback(), {
-      failureMessage: "Could not change shuffle mode.",
-    });
-
-  const handleRepeat = () =>
-    runActionWithFeedback(() => cycleRepeatPlayback(), {
-      failureMessage: "Could not change repeat mode.",
-    });
 
   const volumePercent = displayVolume * 100;
 
@@ -358,16 +338,7 @@ export default function PlayerBar({
               className="icon-btn"
               title={`Restart / previous track (${modifierKey}+←)`}
               aria-label="Previous track"
-              onClick={() => {
-                void runActionWithFeedback(
-                  async () => {
-                    if (usePlaybackProgressStore.getState().positionSecs > 3)
-                      await seekTo(0);
-                    else await previousTrack(true);
-                  },
-                  { failureMessage: "Could not go to the previous track." },
-                );
-              }}
+              onClick={handlePrevious}
             >
               <SkipBack size={20} />
             </button>
@@ -390,11 +361,7 @@ export default function PlayerBar({
               className="icon-btn"
               title={`Next track (${modifierKey}+→)`}
               aria-label="Next track"
-              onClick={() => {
-                void runActionWithFeedback(() => nextTrack(true), {
-                  failureMessage: "Could not go to the next track.",
-                });
-              }}
+              onClick={handleNext}
             >
               <SkipForward size={20} />
             </button>
