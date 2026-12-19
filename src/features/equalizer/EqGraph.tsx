@@ -351,7 +351,9 @@ export default function EqGraph(props: EqGraphProps) {
   const propsRef = useRef(props);
   const responseRef = useRef<number[]>(Array.from({ length: N }, () => 0));
   const requestSeq = useRef(0);
+  const hasSuccessfulResponseRef = useRef(false);
   const [responseDb, setResponseDb] = useState<number[]>(responseRef.current);
+  const [responseError, setResponseError] = useState(false);
   propsRef.current = props;
   responseRef.current = responseDb;
 
@@ -393,14 +395,21 @@ export default function EqGraph(props: EqGraphProps) {
     })
       .then((values) => {
         if (seq !== requestSeq.current) return;
-        setResponseDb(
-          values.length === N ? values : Array.from({ length: N }, () => 0),
-        );
+        if (values.length === N) {
+          hasSuccessfulResponseRef.current = true;
+          setResponseDb(values);
+          setResponseError(false);
+        } else {
+          // Keep the last good response instead of flattening to zero.
+          setResponseError(true);
+        }
       })
       .catch((error) => {
         console.error("Failed to calculate EQ response:", error);
         if (seq === requestSeq.current) {
-          setResponseDb(Array.from({ length: N }, () => 0));
+          // Keep the last good response; on first load this stays at the
+          // initial flat zeros, with the error indicator below explaining it.
+          setResponseError(true);
         }
       });
   }, [responseKey]);
@@ -440,6 +449,13 @@ export default function EqGraph(props: EqGraphProps) {
   return (
     <div className="eq-graph-wrap">
       <canvas ref={canvasRef} className="eq-graph-canvas" />
+      {responseError && (
+        <div className="eq-graph-error" role="alert">
+          {hasSuccessfulResponseRef.current
+            ? "Couldn't update EQ response — showing previous curve."
+            : "Couldn't calculate EQ response."}
+        </div>
+      )}
     </div>
   );
 }

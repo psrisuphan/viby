@@ -21,3 +21,16 @@
   height: 100%;
   font-size: var(--font-size-xs);
 }
+
+.eq-graph-error {
+  position: absolute;
+  top: var(--space-xs);
+  right: var(--space-xs);
+  padding: 0.2rem 0.5rem;
+  font-size: var(--font-size-xs);
+  color: var(--danger);
+  background: var(--bg-glass-heavy);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
