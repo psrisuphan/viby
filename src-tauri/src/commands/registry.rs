@@ -96,6 +96,8 @@ pub fn ipc_builder() -> Builder<tauri::Wry> {
             background_app::hide_to_background,
             app_cmds::set_discord_rpc_enabled,
             app_cmds::set_discord_rpc_quality_enabled,
+            app_cmds::set_diagnostics_enabled,
+            app_cmds::get_diagnostics_snapshot,
             app_cmds::set_frontend_visible,
             app_cmds::set_renderer_suspension_enabled,
             app_cmds::frontend_ready,
