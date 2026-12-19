@@ -135,6 +135,7 @@ mod history;
 mod overlapping_pruning;
 mod reveal;
 mod scan_lifecycle;
+mod search;
 
 fn insert_rejection_trigger(db_path: &Path) {
     let conn = rusqlite::Connection::open(db_path).unwrap();

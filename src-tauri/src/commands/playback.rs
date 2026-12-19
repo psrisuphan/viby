@@ -341,36 +341,44 @@ pub fn set_eq(
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_track_eq_override(
+pub async fn get_track_eq_override(
     track_id: String,
     db: State<'_, Database>,
 ) -> Result<Option<TrackEqOverride>, AppError> {
-    db.get_track_eq_override(&track_id).map_err(AppError::from)
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Track EQ override load", move || {
+        db.get_track_eq_override(&track_id).map_err(AppError::from)
+    })
+    .await?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_track_eq_override(
+pub async fn save_track_eq_override(
     track_id: String,
     enabled: bool,
     preamp_db: f32,
     gains: Vec<f32>,
-    player: State<'_, AudioPlayer>,
-    db: State<'_, Mutex<Database>>,
+    app: AppHandle,
 ) -> Result<TrackEqOverride, AppError> {
     validate_graphic_eq(preamp_db, &gains).map_err(AppError::Other)?;
     let gains_db = gains_array(gains);
-    let override_ = TrackEqOverride {
-        track_id: track_id.clone(),
-        enabled,
-        preamp_db,
-        gains: gains_db.to_vec(),
-        updated_at: crate::utils::current_timestamp(),
-    };
-    // Persistence targets the requested track even if playback moved on; the
-    // runtime update only applies when that track is still active.
-    persist_track_eq_override(&db, &player, &override_)?;
-    Ok(override_)
+    super::worker::run_blocking_app("Track EQ override save", move || {
+        let override_ = TrackEqOverride {
+            track_id,
+            enabled,
+            preamp_db,
+            gains: gains_db.to_vec(),
+            updated_at: crate::utils::current_timestamp(),
+        };
+        let player = app.state::<AudioPlayer>();
+        let db = app.state::<Mutex<Database>>();
+        // Persistence targets the requested track even if playback moved on; the
+        // runtime update only applies when that track is still active.
+        persist_track_eq_override(&db, &player, &override_)?;
+        Ok(override_)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -400,13 +408,13 @@ pub fn clear_track_eq_override(
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_track_eq_override(
-    track_id: String,
-    player: State<'_, AudioPlayer>,
-    db: State<'_, Mutex<Database>>,
-) -> Result<(), AppError> {
-    remove_track_eq_override(&db, &player, &track_id)?;
-    Ok(())
+pub async fn delete_track_eq_override(track_id: String, app: AppHandle) -> Result<(), AppError> {
+    super::worker::run_blocking_app("Track EQ override delete", move || {
+        let player = app.state::<AudioPlayer>();
+        let db = app.state::<Mutex<Database>>();
+        remove_track_eq_override(&db, &player, &track_id)
+    })
+    .await?
 }
 
 /// Per-band parameters for the parametric EQ.
@@ -793,34 +801,41 @@ pub fn play_queue_index(
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_gpu_acceleration(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&app_data_dir).map_err(|e| e.to_string())?;
-    let gpu_settings_path = app_data_dir.join("gpu_settings.json");
-    let json = serde_json::json!({
-        "gpu_acceleration": enabled
-    });
-    std::fs::write(
-        &gpu_settings_path,
-        serde_json::to_string_pretty(&json).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+pub async fn set_gpu_acceleration(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    super::worker::run_blocking("GPU settings save", move || {
+        let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&app_data_dir).map_err(|e| e.to_string())?;
+        let gpu_settings_path = app_data_dir.join("gpu_settings.json");
+        let json = serde_json::json!({
+            "gpu_acceleration": enabled
+        });
+        std::fs::write(
+            &gpu_settings_path,
+            serde_json::to_string_pretty(&json).unwrap(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_gpu_acceleration(app: tauri::AppHandle) -> Result<bool, String> {
-    let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let gpu_settings_path = app_data_dir.join("gpu_settings.json");
-    if gpu_settings_path.exists() {
-        let content = std::fs::read_to_string(&gpu_settings_path).map_err(|e| e.to_string())?;
-        let json: serde_json::Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
-        if let Some(enabled) = json.get("gpu_acceleration").and_then(|v| v.as_bool()) {
-            return Ok(enabled);
+pub async fn get_gpu_acceleration(app: tauri::AppHandle) -> Result<bool, String> {
+    super::worker::run_blocking("GPU settings load", move || {
+        let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let gpu_settings_path = app_data_dir.join("gpu_settings.json");
+        if gpu_settings_path.exists() {
+            let content = std::fs::read_to_string(&gpu_settings_path).map_err(|e| e.to_string())?;
+            let json: serde_json::Value =
+                serde_json::from_str(&content).map_err(|e| e.to_string())?;
+            if let Some(enabled) = json.get("gpu_acceleration").and_then(|v| v.as_bool()) {
+                return Ok(enabled);
+            }
         }
-    }
-    Ok(!cfg!(target_os = "linux"))
+        Ok(!cfg!(target_os = "linux"))
+    })
+    .await?
 }
 
 #[cfg(test)]

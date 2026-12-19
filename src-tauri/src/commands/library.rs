@@ -32,9 +32,9 @@ use crate::library::path_identity;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::library::scanner;
 use crate::models::{
-    Album, Artist, ArtworkCacheInvalidated, NormalizationAnalysisStatus, NormalizationProgress,
-    ScanComplete, ScanIssue, ScanPayload, ScanProgress, ScanRootOutcome, ScanRootStatus,
-    ScanStatus, SearchResults, TopArtist, Track,
+    Album, AlbumKey, Artist, ArtworkCacheInvalidated, NormalizationAnalysisStatus,
+    NormalizationProgress, ScanComplete, ScanIssue, ScanPayload, ScanProgress, ScanRootOutcome,
+    ScanRootStatus, ScanStatus, SearchResults, TopArtist, Track,
 };
 use crate::playback::metadata_refresh;
 use image::{ImageReader, Limits};
@@ -100,22 +100,13 @@ impl OwnedScanGuard {
     }
 }
 
-async fn run_blocking_worker<T: Send + 'static>(
-    label: &'static str,
-    task: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, AppError> {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|error| AppError::Other(format!("{label} worker failed: {error}")))
-}
-
 async fn run_guarded_worker<T: Send + 'static>(
     guard: Option<&OwnedScanGuard>,
     label: &'static str,
     task: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, AppError> {
     let guard = guard.cloned();
-    run_blocking_worker(label, move || {
+    super::worker::run_blocking_app(label, move || {
         let _guard = guard;
         task()
     })
@@ -128,11 +119,7 @@ async fn run_guarded_worker<T: Send + 'static>(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn pick_library_folders(
-    app: AppHandle,
-    db: State<'_, Database>,
-    scan_lock: State<'_, ScanLock>,
-) -> Result<Vec<String>, AppError> {
+pub async fn pick_library_folders(app: AppHandle) -> Result<Vec<String>, AppError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     #[cfg(target_os = "linux")]
@@ -167,21 +154,30 @@ pub async fn pick_library_folders(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut canonical_paths = Vec::with_capacity(paths.len());
-    for path in paths {
-        let path = path
-            .canonicalize()
-            .map_err(|e| AppError::Other(format!("Invalid music folder: {e}")))?;
-        if !path.is_dir() {
-            return Err(AppError::Other(
-                "Selected path is not a directory".to_string(),
-            ));
-        }
-        canonical_paths.push(path.to_string_lossy().into_owned());
-    }
+    let worker_app = app.clone();
+    super::worker::run_blocking_app(
+        "Library folder registration",
+        move || -> Result<Vec<String>, AppError> {
+            let mut canonical_paths = Vec::with_capacity(paths.len());
+            for path in paths {
+                let path = path
+                    .canonicalize()
+                    .map_err(|e| AppError::Other(format!("Invalid music folder: {e}")))?;
+                if !path.is_dir() {
+                    return Err(AppError::Other(
+                        "Selected path is not a directory".to_string(),
+                    ));
+                }
+                canonical_paths.push(path.to_string_lossy().into_owned());
+            }
 
-    register_library_folders(db.inner(), scan_lock.inner(), &canonical_paths)?;
-    Ok(canonical_paths)
+            let db = worker_app.state::<Database>();
+            let scan_lock = worker_app.state::<ScanLock>();
+            register_library_folders(db.inner(), scan_lock.inner(), &canonical_paths)?;
+            Ok(canonical_paths)
+        },
+    )
+    .await?
 }
 
 fn register_library_folders(
@@ -198,12 +194,13 @@ fn register_library_folders(
 /// Frontend: `invoke('remove_library_folder', { path: '/Users/me/Music' })`
 #[tauri::command]
 #[specta::specta]
-pub fn remove_library_folder(
-    path: String,
-    db: State<'_, Database>,
-    scan_lock: State<'_, ScanLock>,
-) -> Result<(), AppError> {
-    unregister_library_folder(db.inner(), scan_lock.inner(), &path)
+pub async fn remove_library_folder(path: String, app: AppHandle) -> Result<(), AppError> {
+    super::worker::run_blocking_app("Library folder removal", move || {
+        let db = app.state::<Database>();
+        let scan_lock = app.state::<ScanLock>();
+        unregister_library_folder(db.inner(), scan_lock.inner(), &path)
+    })
+    .await?
 }
 
 fn unregister_library_folder(
@@ -220,8 +217,12 @@ fn unregister_library_folder(
 /// Frontend: `const folders = await invoke('get_library_folders')`
 #[tauri::command]
 #[specta::specta]
-pub fn get_library_folders(db: State<'_, Database>) -> Result<Vec<String>, AppError> {
-    db.get_library_folders().map_err(AppError::from)
+pub async fn get_library_folders(db: State<'_, Database>) -> Result<Vec<String>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load library folders", move || {
+        db.get_library_folders().map_err(AppError::from)
+    })
+    .await?
 }
 
 fn resolve_track_path_to_reveal(db: &Database, track_id: &str) -> Result<PathBuf, AppError> {
@@ -347,17 +348,18 @@ fn reveal_path_in_file_manager(path: &Path) -> Result<(), AppError> {
 /// Reveal a library track using its database ID, never a frontend-provided path.
 #[tauri::command]
 #[specta::specta]
-pub fn reveal_track_in_folder(
-    track_id: String,
-    db: State<'_, Mutex<Database>>,
-) -> Result<(), AppError> {
-    let path = {
-        let db = db
-            .lock()
-            .map_err(|error| AppError::Other(error.to_string()))?;
-        resolve_track_path_to_reveal(&db, &track_id)?
-    };
-    reveal_path_in_file_manager(&path)
+pub async fn reveal_track_in_folder(track_id: String, app: AppHandle) -> Result<(), AppError> {
+    super::worker::run_blocking_app("Reveal track in folder", move || {
+        let path = {
+            let db = app.state::<Mutex<Database>>();
+            let db = db
+                .lock()
+                .map_err(|error| AppError::Other(error.to_string()))?;
+            resolve_track_path_to_reveal(&db, &track_id)?
+        };
+        reveal_path_in_file_manager(&path)
+    })
+    .await?
 }
 
 // =============================================================================
@@ -1199,12 +1201,20 @@ pub fn analyze_missing_normalization(
             }
         };
 
-        let tracks = match task_app.try_state::<Database>() {
-            Some(db) => db.get_tracks_missing_normalization().unwrap_or_default(),
-            None => {
-                release_lock();
-                return;
-            }
+        let tracks = {
+            let load_app = task_app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                load_app
+                    .try_state::<Database>()
+                    .map(|db| db.get_tracks_missing_normalization().unwrap_or_default())
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let Some(tracks) = tracks else {
+            release_lock();
+            return;
         };
 
         let total = tracks.len();
@@ -1229,20 +1239,22 @@ pub fn analyze_missing_normalization(
 
             match result {
                 Ok(Ok(Some(analysis))) => {
-                    if let Some(db) = task_app.try_state::<Database>() {
-                        if db
-                            .update_track_normalization(
+                    let update_app = task_app.clone();
+                    let updated = tauri::async_runtime::spawn_blocking(move || {
+                        update_app.try_state::<Database>().is_some_and(|db| {
+                            db.update_track_normalization(
                                 &track_id,
                                 analysis.gain_db,
                                 analysis.peak,
                                 "analysis",
                             )
                             .is_ok()
-                        {
-                            analyzed += 1;
-                        } else {
-                            failed += 1;
-                        }
+                        })
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if updated {
+                        analyzed += 1;
                     } else {
                         failed += 1;
                     }
@@ -1288,8 +1300,12 @@ pub fn analyze_missing_normalization(
 /// Frontend: `const tracks = await invoke('get_all_tracks')`
 #[tauri::command]
 #[specta::specta]
-pub fn get_all_tracks(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
-    db.get_all_tracks().map_err(AppError::from)
+pub async fn get_all_tracks(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load all tracks", move || {
+        db.get_all_tracks().map_err(AppError::from)
+    })
+    .await?
 }
 
 /// Get all tracks for a specific album, sorted by disc then track number.
@@ -1298,13 +1314,17 @@ pub fn get_all_tracks(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
 /// Frontend: `const tracks = await invoke('get_album_tracks', { album, albumArtist })`
 #[tauri::command]
 #[specta::specta]
-pub fn get_album_tracks(
+pub async fn get_album_tracks(
     album: String,
     album_artist: String,
     db: State<'_, Database>,
 ) -> Result<Vec<Track>, AppError> {
-    db.get_tracks_by_album_and_artist(&album, &album_artist)
-        .map_err(AppError::from)
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load album tracks", move || {
+        db.get_tracks_by_album_and_artist(&album, &album_artist)
+            .map_err(AppError::from)
+    })
+    .await?
 }
 
 /// Get all albums in the library.
@@ -1312,8 +1332,12 @@ pub fn get_album_tracks(
 /// Frontend: `const albums = await invoke('get_albums')`
 #[tauri::command]
 #[specta::specta]
-pub fn get_albums(db: State<'_, Database>) -> Result<Vec<Album>, AppError> {
-    db.get_albums().map_err(AppError::from)
+pub async fn get_albums(db: State<'_, Database>) -> Result<Vec<Album>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load albums", move || {
+        db.get_albums().map_err(AppError::from)
+    })
+    .await?
 }
 
 /// Get all artists in the library.
@@ -1321,8 +1345,12 @@ pub fn get_albums(db: State<'_, Database>) -> Result<Vec<Album>, AppError> {
 /// Frontend: `const artists = await invoke('get_artists')`
 #[tauri::command]
 #[specta::specta]
-pub fn get_artists(db: State<'_, Database>) -> Result<Vec<Artist>, AppError> {
-    db.get_artists().map_err(AppError::from)
+pub async fn get_artists(db: State<'_, Database>) -> Result<Vec<Artist>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load artists", move || {
+        db.get_artists().map_err(AppError::from)
+    })
+    .await?
 }
 
 /// Get all genre names in the library.
@@ -1330,8 +1358,12 @@ pub fn get_artists(db: State<'_, Database>) -> Result<Vec<Artist>, AppError> {
 /// Frontend: `const genres = await invoke('get_genres')`
 #[tauri::command]
 #[specta::specta]
-pub fn get_genres(db: State<'_, Database>) -> Result<Vec<String>, AppError> {
-    db.get_genres().map_err(AppError::from)
+pub async fn get_genres(db: State<'_, Database>) -> Result<Vec<String>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load genres", move || {
+        db.get_genres().map_err(AppError::from)
+    })
+    .await?
 }
 
 /// Search across tracks, albums, and artists.
@@ -1341,15 +1373,18 @@ pub fn get_genres(db: State<'_, Database>) -> Result<Vec<String>, AppError> {
 /// Returns a SearchResults object with matching tracks, albums, and artists.
 #[tauri::command]
 #[specta::specta]
-pub fn search(query: String, db: State<'_, Database>) -> Result<SearchResults, AppError> {
-    // Search tracks
-    let tracks = db.search_tracks(&query).map_err(AppError::from)?;
+pub async fn search(query: String, db: State<'_, Database>) -> Result<SearchResults, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Library search", move || search_library(&db, &query)).await?
+}
+
+fn search_library(db: &Database, query: &str) -> Result<SearchResults, AppError> {
+    let tracks = db.search_tracks(query).map_err(AppError::from)?;
 
     // Derive matching albums from the found tracks, counting tracks per album
-    let mut album_map: std::collections::HashMap<String, Album> = std::collections::HashMap::new();
+    let mut album_map: HashMap<AlbumKey, Album> = HashMap::new();
     for track in &tracks {
-        let key = format!("{}|{}", track.album, track.album_artist);
-        let entry = album_map.entry(key).or_insert_with(|| Album {
+        let entry = album_map.entry(track.album_key()).or_insert_with(|| Album {
             name: track.album.clone(),
             artist: track.album_artist.clone(),
             year: track.year,
@@ -1364,16 +1399,15 @@ pub fn search(query: String, db: State<'_, Database>) -> Result<SearchResults, A
     // Derive matching artists, counting tracks and unique albums per artist
     struct ArtistAcc {
         track_count: u32,
-        albums: std::collections::HashSet<String>,
+        albums: HashSet<String>,
     }
-    let mut artist_map: std::collections::HashMap<String, ArtistAcc> =
-        std::collections::HashMap::new();
+    let mut artist_map: HashMap<String, ArtistAcc> = HashMap::new();
     for track in &tracks {
         let acc = artist_map
             .entry(track.artist.clone())
             .or_insert_with(|| ArtistAcc {
                 track_count: 0,
-                albums: std::collections::HashSet::new(),
+                albums: HashSet::new(),
             });
         acc.track_count += 1;
         acc.albums.insert(track.album.clone());
@@ -1622,11 +1656,10 @@ fn fetch_artwork(
 /// `data:${mime_type};base64,${data}`
 #[tauri::command]
 #[specta::specta]
-pub fn get_track_artwork(
+pub async fn get_track_artwork(
+    app: AppHandle,
     track_id: String,
     size: Option<u32>,
-    db: State<'_, Database>,
-    artwork_cache: State<'_, Mutex<ArtworkCache>>,
 ) -> Result<Option<ArtworkPayload>, AppError> {
     let size = size
         .filter(|size| {
@@ -1636,11 +1669,19 @@ pub fn get_track_artwork(
             )
         })
         .unwrap_or(STANDARD_ARTWORK_SIZE);
-    let raw = fetch_sized_artwork(&track_id, size, &db, &artwork_cache)?;
-    Ok(raw.map(|(bytes, mime_type)| ArtworkPayload {
-        data: base64_encode(&bytes),
-        mime_type,
-    }))
+    super::worker::run_blocking_app(
+        "Track artwork",
+        move || -> Result<Option<ArtworkPayload>, AppError> {
+            let db = app.state::<Database>();
+            let artwork_cache = app.state::<Mutex<ArtworkCache>>();
+            let raw = fetch_sized_artwork(&track_id, size, db.inner(), artwork_cache.inner())?;
+            Ok(raw.map(|(bytes, mime_type)| ArtworkPayload {
+                data: base64_encode(&bytes),
+                mime_type,
+            }))
+        },
+    )
+    .await?
 }
 
 #[tauri::command]
@@ -1723,25 +1764,37 @@ async fn run_clear_play_history_blocking<T>(
 where
     T: Send + 'static,
 {
-    run_blocking_worker("Play history clear", task).await?
+    super::worker::run_blocking_app("Play history clear", task).await?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_recently_played(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
-    db.get_recently_played(20).map_err(AppError::from)
+pub async fn get_recently_played(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load recently played tracks", move || {
+        db.get_recently_played(20).map_err(AppError::from)
+    })
+    .await?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_top_artists_played(db: State<'_, Database>) -> Result<Vec<TopArtist>, AppError> {
-    db.get_top_artists_played(8).map_err(AppError::from)
+pub async fn get_top_artists_played(db: State<'_, Database>) -> Result<Vec<TopArtist>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load top artists", move || {
+        db.get_top_artists_played(8).map_err(AppError::from)
+    })
+    .await?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_recently_added_tracks(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
-    db.get_recently_added_tracks(20).map_err(AppError::from)
+pub async fn get_recently_added_tracks(db: State<'_, Database>) -> Result<Vec<Track>, AppError> {
+    let db = db.inner().clone();
+    super::worker::run_blocking_app("Load recently added tracks", move || {
+        db.get_recently_added_tracks(20).map_err(AppError::from)
+    })
+    .await?
 }
 
 #[cfg(test)]
