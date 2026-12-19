@@ -323,3 +323,24 @@ it("pass2 stale preset references must not silently discard AutoEQ", async () =>
       .toasts.some((toast) => toast.message.includes("Deleted")),
   ).toBe(true);
 });
+
+it("pass2 rejects band eleven before persisting", async () => {
+  useSettingsStore.setState({
+    peqBands: Array.from({ length: 10 }, (_, i) => band(100 + i)),
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => result.current.handlePeqAdd());
+  expect(useSettingsStore.getState().peqBands.length).toBeLessThanOrEqual(10);
+});
+
+it("turning EQ off still pushes legacy over-limit bands to the backend", async () => {
+  useSettingsStore.setState({
+    peqBands: Array.from({ length: 11 }, (_, i) => band(100 + i)),
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => result.current.handleEnabled(false));
+  expect(lastSetPeqCall()?.[0]).toBe(false);
+  expect(lastSetPeqCall()?.[2]).toHaveLength(11);
+});
