@@ -338,8 +338,16 @@ The native application data directory is normally:
 
 Depending on the features used, this directory can contain:
 * `viby.db` — SQLite library, playlists, play history, and per-track EQ overrides.
+* `viby.db.pre-migration-<uuid>.bak` — Verified SQLite snapshots created beside the
+  live database before upgrading an existing library schema; kept until removed
+  manually.
 * `playback-preferences.json` — Volume, mute, shuffle, and repeat preferences.
+* `window_state.json` — Main window position and size, updated on move or resize.
 * `gpu_settings.json` — Hardware rendering configuration file.
+* `headphone-measurements/` — Imported and user-created headphone measurement
+  files (`.txt` or `.csv`).
+* `target-reference/` — Bundled target-curve files copied into this folder on
+  startup when missing, plus user-imported target curves (`.txt` or `.csv`).
 * `discord_artwork_cache.json` — Cached lookup file for Discord RPC rich presence artwork.
 * `mpris-artwork/` — Local cover images exposed to system media controls on macOS, Windows, or Linux when those controls are active (best-effort pruning toward 96 files and 64 MiB).
 * `viby_profiler.log` — Local diagnostics and panic reports.
