@@ -65,6 +65,8 @@ const topArtist: TopArtist = {
   name: "Top Artist",
   play_count: 3,
   artwork_track_id: null,
+  artwork_album: null,
+  artwork_album_artist: null,
 };
 
 beforeEach(() => {
