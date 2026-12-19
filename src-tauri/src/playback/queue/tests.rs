@@ -829,3 +829,260 @@ fn jump_to_entry_follows_shuffle_play_order() {
     );
     assert_eq!(q.get_current_index(), Some(0));
 }
+
+#[test]
+fn add_many_advances_revision_and_invalidates_preload_token() {
+    let mut q = PlaybackQueue::new();
+    q.replace(vec![
+        make_track("A", "A"),
+        make_track("B", "B"),
+        make_track("C", "C"),
+    ]);
+    let (token, _) = q.preload_candidate().unwrap();
+    let revision = q.revision();
+
+    q.add_many(vec![make_track("D", "D")]);
+
+    assert!(q.revision() > revision);
+    assert!(!token.is_current());
+    assert!(q.commit_preloaded_next(token).is_none());
+}
+
+#[test]
+fn add_many_matches_sequential_add_in_natural_order() {
+    let mut batch = PlaybackQueue::new();
+    batch.add(make_track("1", "A"));
+    batch.add(make_track("2", "B"));
+    batch.current_index = Some(1);
+
+    let mut sequential = batch.clone();
+    for track in batch_tracks() {
+        sequential.add(track);
+    }
+    batch.add_many(batch_tracks());
+
+    assert_eq!(queue_snapshot(&batch), queue_snapshot(&sequential));
+    assert_eq!(batch.get_current_index(), Some(1));
+}
+
+#[test]
+fn add_many_next_matches_sequential_insertions_in_natural_order() {
+    let mut batch = PlaybackQueue::new();
+    for id in ["1", "2", "3"] {
+        batch.add(make_track(id, id));
+    }
+    batch.current_index = Some(0);
+
+    let mut sequential = batch.clone();
+    for (insert_at, track) in (1..).zip(batch_tracks()) {
+        sequential.insert_at_play_order(insert_at, track);
+    }
+    batch.add_many_next(batch_tracks());
+
+    assert_eq!(queue_snapshot(&batch), queue_snapshot(&sequential));
+    assert_eq!(
+        batch
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["1", "3", "2", "4", "2", "3"]
+    );
+    assert_eq!(batch.get_current_index(), Some(0));
+}
+
+#[test]
+fn add_many_next_under_shuffle_inserts_one_block_in_play_order() {
+    let shuffled = || {
+        let mut q = PlaybackQueue::new();
+        for id in ["1", "2", "3", "4"] {
+            q.add(make_track(id, id));
+        }
+        q.shuffle = true;
+        // Play order: C, A, D, B
+        q.shuffle_indices = vec![2, 0, 3, 1];
+        q.current_index = Some(1); // playing A
+        q
+    };
+
+    let mut batch = shuffled();
+    let mut sequential = shuffled();
+    for (insert_at, track) in (2..).zip(batch_tracks()) {
+        sequential.insert_at_play_order(insert_at, track);
+    }
+    batch.add_many_next(batch_tracks());
+
+    assert_eq!(queue_snapshot(&batch), queue_snapshot(&sequential));
+    // New natural indices form one block after the current play position.
+    assert_eq!(batch.shuffle_indices, vec![2, 0, 4, 5, 6, 3, 1]);
+    // Natural order appends the batch in input order, duplicates included.
+    assert_eq!(
+        batch
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["1", "2", "3", "4", "3", "2", "4"]
+    );
+    assert_eq!(batch.entry_ids, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(batch.get_current_index(), Some(1));
+}
+
+#[test]
+fn add_many_next_without_current_appends_and_keeps_current_none() {
+    let mut batch = PlaybackQueue::new();
+    batch.add(make_track("1", "A"));
+    batch.add(make_track("2", "B"));
+    batch.current_index = None; // playback finished
+
+    let mut sequential = batch.clone();
+    let start = sequential.tracks.len();
+    for (insert_at, track) in (start..).zip([make_track("3", "C"), make_track("4", "D")]) {
+        sequential.insert_at_play_order(insert_at, track);
+    }
+    batch.add_many_next(vec![make_track("3", "C"), make_track("4", "D")]);
+
+    assert_eq!(queue_snapshot(&batch), queue_snapshot(&sequential));
+    assert_eq!(batch.get_current_index(), None);
+
+    let mut empty = PlaybackQueue::new();
+    empty.add_many_next(vec![make_track("1", "A"), make_track("2", "B")]);
+    assert_eq!(
+        empty
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["1", "2"]
+    );
+    assert_eq!(empty.get_current_index(), None);
+    assert_eq!(empty.shuffle_indices, vec![0, 1]);
+}
+
+#[test]
+fn add_many_to_empty_queue_sets_current_like_sequential_add() {
+    let mut batch = PlaybackQueue::new();
+    let mut sequential = PlaybackQueue::new();
+    for track in batch_tracks() {
+        sequential.add(track);
+    }
+    batch.add_many(batch_tracks());
+
+    assert_eq!(queue_snapshot(&batch), queue_snapshot(&sequential));
+    assert_eq!(batch.get_current_index(), Some(0));
+}
+
+#[test]
+fn add_many_under_shuffle_preserves_play_order_and_appends_new_indices() {
+    let shuffled = || {
+        let mut q = PlaybackQueue::new();
+        for id in ["1", "2", "3", "4"] {
+            q.add(make_track(id, id));
+        }
+        q.shuffle = true;
+        // Play order: C, A, D, B
+        q.shuffle_indices = vec![2, 0, 3, 1];
+        q.current_index = Some(1); // playing A
+        q
+    };
+
+    let mut batch = shuffled();
+    let mut sequential = shuffled();
+    for track in batch_tracks() {
+        sequential.add(track);
+    }
+    batch.add_many(batch_tracks());
+
+    assert_eq!(queue_snapshot(&batch), queue_snapshot(&sequential));
+    assert_eq!(batch.shuffle_indices, vec![2, 0, 3, 1, 4, 5, 6]);
+    assert_eq!(
+        batch
+            .get_play_order_tracks()
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["3", "1", "4", "2", "3", "2", "4"]
+    );
+    assert_eq!(batch.get_current_index(), Some(1));
+    assert_eq!(batch.current().map(|track| track.id.as_str()), Some("1"));
+}
+
+#[test]
+fn add_many_when_finished_keeps_current_index_none() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("1", "A"));
+    q.current_index = None; // playback finished
+    q.add_many(batch_tracks());
+
+    assert_eq!(q.tracks.len(), 4);
+    assert_eq!(q.get_current_index(), None);
+}
+
+fn batch_tracks() -> Vec<Track> {
+    vec![
+        make_track("3", "C"),
+        make_track("2", "B again"), // duplicate ID, distinct entry
+        make_track("4", "D"),
+    ]
+}
+
+#[test]
+fn empty_batch_additions_are_noops_and_keep_preload_current() {
+    let mut q = PlaybackQueue::new();
+    q.replace(vec![make_track("A", "A"), make_track("B", "B")]);
+    let (token, _) = q.preload_candidate().unwrap();
+    let before = queue_snapshot(&q);
+    let revision = q.revision();
+
+    q.add_many(Vec::new());
+    q.add_many_next(Vec::new());
+
+    assert_eq!(queue_snapshot(&q), before);
+    assert_eq!(q.revision(), revision);
+    assert!(token.is_current());
+}
+
+// Opt-in, intentionally ignored: run with
+// `cargo test --lib --release queue_scale_benchmark -- --ignored --nocapture`.
+// Measures only `add_many` into an empty queue (shuffle off), tracks are
+// prepared before timing; medians of 3 runs per size.
+#[ignore = "opt-in queue scale benchmark; see test documentation"]
+#[test]
+fn queue_scale_benchmark() {
+    for n in [1000, 2000, 4000, 8000] {
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let mut q = PlaybackQueue::new();
+            let tracks = vec![make_track("A", "A"); n];
+            let now = std::time::Instant::now();
+            q.add_many(tracks);
+            times.push(now.elapsed());
+            std::hint::black_box(&q);
+        }
+        times.sort();
+        eprintln!("{n} tracks median {:?}", times[1]);
+    }
+}
+
+/// Observable queue state a batch must reproduce exactly: natural order,
+/// entry identities, play-order indices, cursor, and the next entry ID.
+type QueueSnapshot = (
+    Vec<(String, String)>,
+    Vec<u64>,
+    Vec<usize>,
+    Option<usize>,
+    u64,
+);
+
+fn queue_snapshot(q: &PlaybackQueue) -> QueueSnapshot {
+    (
+        q.tracks
+            .iter()
+            .map(|track| (track.id.clone(), track.title.clone()))
+            .collect(),
+        q.entry_ids.clone(),
+        q.shuffle_indices.clone(),
+        q.current_index,
+        q.next_entry_id,
+    )
+}
