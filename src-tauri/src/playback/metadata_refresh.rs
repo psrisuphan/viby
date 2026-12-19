@@ -132,17 +132,6 @@ fn apply_playback_metadata_tracks(
     })
 }
 
-/// Re-reads the rows for tracks held by the player or queue and applies them to both.
-/// Kept free of Tauri handles so tests can drive rows written by a rescan through this path.
-fn refresh_playback_metadata_from_database(
-    db: &Database,
-    player: &AudioPlayer,
-    queue: &QueueState,
-) -> Result<MetadataRefresh, AppError> {
-    let snapshot = load_playback_metadata_snapshot(db, player, queue)?;
-    apply_playback_metadata_tracks(player, queue, &snapshot.tracks)
-}
-
 fn refresh_playback_metadata_with_publish(
     db: &Database,
     player: &AudioPlayer,

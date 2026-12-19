@@ -7,10 +7,11 @@ use super::apply_playback_alias_merge_with_install;
 use super::test_support;
 use super::test_support::{
     reconcile_committed_playback_tracks_with_publish, reconcile_playback_tracks_after_commit,
+    refresh_playback_metadata_from_database,
 };
 use super::{
-    refresh_playback_metadata_from_database, refresh_playback_metadata_with_publish,
-    rekey_playback_tracks_from_replacements, restore_playback_tracks,
+    refresh_playback_metadata_with_publish, rekey_playback_tracks_from_replacements,
+    restore_playback_tracks,
 };
 use crate::audio::player::AudioPlayer;
 use crate::library::database::Database;
