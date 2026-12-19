@@ -1015,7 +1015,7 @@ impl AudioRuntime {
         });
         let LoadIntent {
             play_after_load,
-            mut seek_after_load,
+            seek_after_load,
             skipped_loads,
         } = match intent {
             Ok(intent) => intent,
@@ -1133,6 +1133,8 @@ impl AudioRuntime {
                 Ok(new_output) => output = new_output,
                 Err(_err) => {
                     eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
+                    self.end_session(load_id);
+                    return ControlFlow::Continue(());
                 }
             }
         }
@@ -1200,9 +1202,11 @@ impl AudioRuntime {
                     gain_db: track.replaygain_track_gain,
                     peak: track.replaygain_track_peak,
                 };
+                sink.stop();
+                drop(sink);
+                drop(output);
                 match open_session_at(&fallback_request, &track_eq, &self.normalization_params) {
                     Ok((new_session, _, reopened_summary, used_fallback)) => {
-                        sink.stop();
                         output = new_session.output;
                         sink = new_session.sink;
                         output_summary = reopened_summary;
@@ -1210,7 +1214,8 @@ impl AudioRuntime {
                     }
                     Err(_fallback_error) => {
                         eprintln!("[AudioPlayer][ERROR] Initial fallback seek failed.");
-                        seek_after_load = None;
+                        self.end_session(load_id);
+                        return ControlFlow::Continue(());
                     }
                 }
             }
