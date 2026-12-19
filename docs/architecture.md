@@ -105,8 +105,9 @@ A user can add a folder or start a rescan. On startup the main shell records a
 missing auto-scan timestamp or checks whether an existing timestamp is due.
 This is not a continuous filesystem watcher.
 
-1. [Library commands](../src-tauri/src/commands/library.rs) acquire an owned
-   scan guard. A competing scan returns a busy error without sending a second
+1. The [library scan service](../src-tauri/src/library/scan/) (behind the
+   thin [library commands](../src-tauri/src/commands/library.rs) adapter)
+   acquires an owned scan guard. A competing scan returns a busy error without sending a second
    stream of progress events. Root mutations share the guard. The guard stays
    held through terminal events; if the command caller is cancelled,
    worker-held guard clones keep it until blocking SQLite work finishes.

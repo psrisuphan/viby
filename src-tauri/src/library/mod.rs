@@ -16,3 +16,7 @@ pub mod database;
 
 /// Ordered, bounded background writes for noncritical playback history.
 pub mod play_history;
+
+/// Library scan service — discovery, admission, reconciliation, pruning
+/// and the bounded runner behind the library scan commands.
+pub(crate) mod scan;
