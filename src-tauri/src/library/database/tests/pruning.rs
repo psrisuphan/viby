@@ -29,7 +29,12 @@ fn pruning_uses_real_scan_results_and_respects_path_boundaries() {
     let scan = crate::library::scanner::scan_directory_with_subtrees(&root_string).unwrap();
     assert_eq!(scan.audio_files, vec![keep_string.clone()]);
     let removed = db
-        .remove_missing_tracks_from_scanned_roots(&[(root_string, scan.audio_files)], &[], &[])
+        .remove_missing_tracks_from_scanned_roots(
+            &[(root_string, scan.audio_files)],
+            &[],
+            &[],
+            &HashSet::new(),
+        )
         .unwrap();
 
     assert_eq!(removed, 1);
@@ -109,6 +114,7 @@ fn nested_audio_empty_subtrees_preserve_tracks_and_user_data() {
             &[(root_string.clone(), parent_scan.audio_files.clone())],
             &parent_scan.audio_empty_subtrees,
             &[],
+            &HashSet::new(),
         )
         .unwrap(),
         0
@@ -124,6 +130,7 @@ fn nested_audio_empty_subtrees_preserve_tracks_and_user_data() {
             ],
             &parent_scan.audio_empty_subtrees,
             &[],
+            &HashSet::new(),
         )
         .unwrap(),
         0
@@ -173,7 +180,7 @@ fn unavailable_and_empty_roots_preserve_tracks_and_user_data() {
     let unavailable = std::env::temp_dir().join(format!("viby-offline-{}", uuid::Uuid::new_v4()));
     assert!(crate::library::scanner::scan_directory(unavailable.to_str().unwrap()).is_err());
     assert_eq!(
-        db.remove_missing_tracks_from_scanned_roots(&[], &[], &[])
+        db.remove_missing_tracks_from_scanned_roots(&[], &[], &[], &HashSet::new())
             .unwrap(),
         0
     );
@@ -182,6 +189,7 @@ fn unavailable_and_empty_roots_preserve_tracks_and_user_data() {
             &[("/offline/music".to_string(), Vec::new())],
             &[],
             &[],
+            &HashSet::new(),
         )
         .unwrap(),
         0
@@ -219,7 +227,12 @@ fn completed_non_empty_descendant_root_waives_failed_ancestor_protection() {
     let failed_roots = vec!["/music/bad".to_string()];
 
     let removed = db
-        .remove_missing_tracks_from_scanned_roots(&scanned_roots, &[], &failed_roots)
+        .remove_missing_tracks_from_scanned_roots(
+            &scanned_roots,
+            &[],
+            &failed_roots,
+            &HashSet::new(),
+        )
         .unwrap();
 
     assert_eq!(removed, 2);
@@ -252,6 +265,7 @@ fn pruning_is_transactional_when_one_delete_fails() {
             &[("/music".to_string(), vec!["/music/present.mp3".to_string()])],
             &[],
             &[],
+            &HashSet::new(),
         )
         .is_err()
     );

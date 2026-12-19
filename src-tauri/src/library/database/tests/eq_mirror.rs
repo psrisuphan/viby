@@ -169,6 +169,7 @@ fn pruning_stale_tracks_evicts_their_cached_eq_profiles() {
             &[("/music".to_string(), vec!["/music/keep.mp3".to_string()])],
             &[],
             &[],
+            &HashSet::new(),
         )
         .unwrap();
 
