@@ -4,11 +4,23 @@ import { resolve } from "node:path";
 import { compareDiagnostics } from "./biome-budget.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const biome = resolve(root, "node_modules", ".bin", "biome");
-const result = spawnSync(biome, ["check", "--reporter=json", "."], {
-  cwd: root,
-  encoding: "utf8",
-});
+// Run Biome's Node entry point so Windows does not need the `.cmd` shim.
+const biome = resolve(
+  root,
+  "node_modules",
+  "@biomejs",
+  "biome",
+  "bin",
+  "biome",
+);
+const result = spawnSync(
+  process.execPath,
+  [biome, "check", "--reporter=json", "."],
+  {
+    cwd: root,
+    encoding: "utf8",
+  },
+);
 
 if (result.error) {
   console.error(`Could not run Biome: ${result.error.message}`);
