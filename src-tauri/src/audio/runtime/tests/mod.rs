@@ -1,7 +1,7 @@
+use super::decisions::update_position_from_sink_fields;
 use super::{PreloadHandoff, SourceOwnership, apply_preload_handoff, finish_gapless_promotion};
 use super::{
     pending_state_emit_due, progress_publication_due, refresh_state_progress_for_publication,
-    update_position_from_sink_fields,
 };
 use crate::audio::player::{AudioPlayer, LoadId, initial_inner_state, tests::test_track};
 use crate::playback::preferences::PlaybackPreferences;
