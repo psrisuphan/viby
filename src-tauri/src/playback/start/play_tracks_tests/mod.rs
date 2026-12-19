@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::OpenedFileLookup;
 use super::{
     AppError, PlayTracksPlan, PlaybackQueue, apply_play_tracks_after_handoff, handoff_loaded_track,
     handoff_opened_tracks, load_prepared_open_audio_locked, replace_queue_for_play_tracks,
