@@ -776,6 +776,10 @@ impl AudioPlayer {
         self.normalization_params.set_enabled(enabled);
     }
 
+    pub fn sound_check_enabled(&self) -> bool {
+        self.normalization_params.enabled()
+    }
+
     pub fn set_sound_check_target_lufs(&self, target_lufs: f32) {
         self.normalization_params.set_target_lufs(target_lufs);
     }

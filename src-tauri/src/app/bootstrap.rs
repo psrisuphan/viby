@@ -92,7 +92,7 @@ pub fn run() {
             external_launch::start_worker(app);
             media_controls::initialize(app);
             app.manage(ScanLock(AtomicBool::new(false)));
-            app.manage(NormalizationAnalysisLock(AtomicBool::new(false)));
+            app.manage(NormalizationAnalysisLock::new());
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
 
