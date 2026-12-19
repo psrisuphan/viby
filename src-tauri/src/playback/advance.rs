@@ -5,10 +5,11 @@ use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::{database::Database, play_history::PlayHistoryWriter};
 use crate::models::Track;
+use crate::utils::{debug_log_event, playback_debug_enabled};
 
 use super::events::{emit_queue_position_changed, queue_position_payload};
 use super::queue::{PlaybackQueue, QueueState};
-use super::support::{playback_debug_enabled, record_play, track_eq_override_for_play};
+use super::support::{record_play, track_eq_override_for_play};
 use super::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
     lock_playback_transition, request_playback_transition, run_latest_transition,
@@ -236,12 +237,6 @@ fn advance_to_next_impl(
 
 #[cfg(test)]
 mod tests;
-
-fn debug_log_event(event_type: &str, message: &str) {
-    if playback_debug_enabled() {
-        crate::utils::log_rust_event(event_type, message);
-    }
-}
 
 pub(crate) fn previous_track(
     app: &AppHandle,

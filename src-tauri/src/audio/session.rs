@@ -5,6 +5,7 @@ use std::time::Duration;
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Player, SampleRate, Source};
 
+use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::eq::{EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
@@ -211,74 +212,38 @@ pub(crate) fn append_preloaded_source(
     decoded.spec
 }
 
-pub(crate) fn open_session_at(
-    request: &SessionRestoreSpec,
-    eq_params: &Arc<EqParams>,
-    normalization_params: &Arc<NormalizationParams>,
-) -> Result<(AudioSession, DecodedTrackSpec, OutputSummary, bool), String> {
-    let path = request.path.as_str();
-    let file =
-        File::open(path).map_err(|e| format!("[AudioPlayer] Failed to reopen '{path}': {e}"))?;
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str());
-    let source = crate::audio::decoder::SymphoniaDecoder::new(file, extension)
-        .map_err(|e| format!("[AudioPlayer] Failed to decode '{path}' during recovery: {e}"))?;
-    let spec = DecodedTrackSpec {
-        sample_rate: source.sample_rate().get(),
-        channels: u32::from(source.channels().get()),
-        bits_per_sample: source.bits_per_sample(),
-    };
-
-    let output = AudioOutput::open_for_source(spec.sample_rate, spec.channels)
-        .map_err(|e| format!("[AudioPlayer] Failed to reopen audio output: {e}"))?;
-    let output_summary = output.summary().clone();
-    let sink = Player::connect_new(output.mixer());
-
-    let position_secs = request.position_secs.max(0.0);
-    let position = Duration::try_from_secs_f64(position_secs).map_err(|error| error.to_string())?;
-    sink.pause();
-    sink.set_volume(request.volume);
-    let normalized_source = NormalizationSource::new(
-        source,
-        Arc::clone(normalization_params),
-        request.gain_db,
-        request.peak,
-    );
-    sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
-    if let Err(err) = sink.try_seek(position) {
-        eprintln!(
-            "[AudioPlayer] Native seek to {position_secs:.3}s failed: {err:?}; using sequential fallback"
-        );
-        // Release the first output/sink before opening the fallback stream so
-        // exclusive-mode devices do not see two active output streams.
-        sink.stop();
-        drop(sink);
-        drop(output);
-        return open_session_at_by_skip(request, eq_params, normalization_params);
-    }
-    Ok((AudioSession { output, sink }, spec, output_summary, false))
+struct ReopenedSession {
+    session: AudioSession,
+    spec: DecodedTrackSpec,
+    output_summary: OutputSummary,
+    position: Duration,
 }
 
-pub(crate) fn open_session_at_by_skip(
+fn open_reopened_session<S>(
     request: &SessionRestoreSpec,
     eq_params: &Arc<EqParams>,
     normalization_params: &Arc<NormalizationParams>,
-) -> Result<(AudioSession, DecodedTrackSpec, OutputSummary, bool), String> {
+    decode_stage: &str,
+    prepare_source: impl FnOnce(SymphoniaDecoder, Duration) -> S,
+) -> Result<ReopenedSession, String>
+where
+    S: Source<Item = f32> + Send + 'static,
+{
     let path = request.path.as_str();
     let file =
         File::open(path).map_err(|e| format!("[AudioPlayer] Failed to reopen '{path}': {e}"))?;
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str());
-    let source = crate::audio::decoder::SymphoniaDecoder::new(file, extension).map_err(|e| {
-        format!("[AudioPlayer] Failed to decode '{path}' during fallback seek: {e}")
+    let source = SymphoniaDecoder::new(file, extension).map_err(|e| {
+        format!("[AudioPlayer] Failed to decode '{path}' during {decode_stage}: {e}")
     })?;
     let spec = DecodedTrackSpec {
         sample_rate: source.sample_rate().get(),
         channels: u32::from(source.channels().get()),
         bits_per_sample: source.bits_per_sample(),
     };
+
     let output = AudioOutput::open_for_source(spec.sample_rate, spec.channels)
         .map_err(|e| format!("[AudioPlayer] Failed to reopen audio output: {e}"))?;
     let output_summary = output.summary().clone();
@@ -288,7 +253,7 @@ pub(crate) fn open_session_at_by_skip(
         .map_err(|error| error.to_string())?;
     sink.pause();
     sink.set_volume(request.volume);
-    let source = source.skip_duration(position);
+    let source = prepare_source(source, position);
     let normalized_source = NormalizationSource::new(
         source,
         Arc::clone(normalization_params),
@@ -296,7 +261,65 @@ pub(crate) fn open_session_at_by_skip(
         request.peak,
     );
     sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
-    Ok((AudioSession { output, sink }, spec, output_summary, true))
+    Ok(ReopenedSession {
+        session: AudioSession { output, sink },
+        spec,
+        output_summary,
+        position,
+    })
+}
+
+pub(crate) fn open_session_at(
+    request: &SessionRestoreSpec,
+    eq_params: &Arc<EqParams>,
+    normalization_params: &Arc<NormalizationParams>,
+) -> Result<(AudioSession, DecodedTrackSpec, OutputSummary, bool), String> {
+    let ReopenedSession {
+        session,
+        spec,
+        output_summary,
+        position,
+    } = open_reopened_session(
+        request,
+        eq_params,
+        normalization_params,
+        "recovery",
+        |source, _| source,
+    )?;
+    if let Err(err) = session.sink.try_seek(position) {
+        eprintln!(
+            "[AudioPlayer] Native seek to {:.3}s failed: {err:?}; using sequential fallback",
+            request.position_secs.max(0.0)
+        );
+        // Release the first output/sink before opening the fallback stream so
+        // exclusive-mode devices do not see two active output streams.
+        session.sink.stop();
+        let AudioSession { output, sink } = session;
+        drop(sink);
+        drop(output);
+        return open_session_at_by_skip(request, eq_params, normalization_params);
+    }
+    Ok((session, spec, output_summary, false))
+}
+
+pub(crate) fn open_session_at_by_skip(
+    request: &SessionRestoreSpec,
+    eq_params: &Arc<EqParams>,
+    normalization_params: &Arc<NormalizationParams>,
+) -> Result<(AudioSession, DecodedTrackSpec, OutputSummary, bool), String> {
+    let ReopenedSession {
+        session,
+        spec,
+        output_summary,
+        ..
+    } = open_reopened_session(
+        request,
+        eq_params,
+        normalization_params,
+        "fallback seek",
+        |source, position| source.skip_duration(position),
+    )?;
+    Ok((session, spec, output_summary, true))
 }
 
 #[cfg(test)]

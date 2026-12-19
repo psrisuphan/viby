@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::RepeatMode;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackPreferences {
@@ -39,10 +41,17 @@ impl PlaybackPreferences {
         if self.is_muted {
             self.volume = 0.0;
         }
-        if !matches!(self.repeat_mode.as_str(), "off" | "one" | "all") {
-            self.repeat_mode = "off".to_string();
-        }
+        self.repeat_mode = parse_repeat_mode(&self.repeat_mode).as_str().to_string();
         self
+    }
+}
+
+/// Parse a persisted repeat mode, defaulting unknown values to `Off`.
+pub(crate) fn parse_repeat_mode(value: &str) -> RepeatMode {
+    match value {
+        "one" => RepeatMode::One,
+        "all" => RepeatMode::All,
+        _ => RepeatMode::Off,
     }
 }
 
@@ -189,12 +198,8 @@ impl PlaybackPreferencesStore {
     }
 
     pub fn set_repeat_mode(&self, repeat_mode: &str) {
-        let repeat_mode = if matches!(repeat_mode, "off" | "one" | "all") {
-            repeat_mode.to_string()
-        } else {
-            "off".to_string()
-        };
-        self.update(|preferences| preferences.repeat_mode = repeat_mode);
+        let repeat_mode = parse_repeat_mode(repeat_mode).as_str();
+        self.update(|preferences| preferences.repeat_mode = repeat_mode.to_string());
     }
 
     pub fn flush(&self) -> Result<(), String> {

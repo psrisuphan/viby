@@ -1,4 +1,4 @@
-use super::eq::EqSnapshot;
+use super::eq::{BandType, EqSnapshot};
 
 /// Render a PEQ snapshot without depending on the player or IPC.
 pub(crate) fn format_peq(format: &str, snap: &EqSnapshot) -> Result<String, String> {
@@ -13,13 +13,7 @@ pub(crate) fn format_peq(format: &str, snap: &EqSnapshot) -> Result<String, Stri
         .filter(|b| b.enabled)
         .map(|b| {
             let bq = math_audio_iir_fir::Biquad::new(
-                match b.filter_type {
-                    1 => math_audio_iir_fir::BiquadFilterType::Lowshelf,
-                    2 => math_audio_iir_fir::BiquadFilterType::Highshelf,
-                    3 => math_audio_iir_fir::BiquadFilterType::Lowpass,
-                    4 => math_audio_iir_fir::BiquadFilterType::Highpass,
-                    _ => math_audio_iir_fir::BiquadFilterType::Peak,
-                },
+                BandType::from_u8(b.filter_type).to_biquad_filter_type(),
                 b.freq as f64,
                 48000.0,
                 b.q.max(0.01) as f64,

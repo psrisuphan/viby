@@ -4,11 +4,11 @@ use tauri::{AppHandle, Emitter};
 
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
-use crate::models::{PlaybackState, QueuePayload, RepeatMode};
+use crate::models::{PlaybackState, RepeatMode};
 
 use super::events::{emit_queue_payload_changed, queue_changed_payload};
-use super::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use super::queue::QueueState;
+use super::preferences::{PlaybackPreferences, PlaybackPreferencesStore, parse_repeat_mode};
+use super::queue::{PlaybackQueue, QueueState};
 use super::transition::{
     PLAYBACK_TRANSITION_TICKETS, lock_playback_transition, run_stop_transition,
 };
@@ -56,7 +56,7 @@ pub(crate) fn initialize_playback_preferences(
         player.restore_volume_preferences(restored)?;
         let mut q = queue.0.lock().map_err(|error| error.to_string())?;
         q.set_shuffle(restored.shuffle);
-        q.set_repeat_mode(RepeatMode::from_str(&restored.repeat_mode));
+        q.set_repeat_mode(parse_repeat_mode(&restored.repeat_mode));
         Ok(())
     })
     .map_err(AppError::Other)?;
@@ -74,6 +74,26 @@ pub(crate) fn toggle_mute(
     Ok(())
 }
 
+fn update_queue_controls(
+    app: &AppHandle,
+    player: &AudioPlayer,
+    queue: &QueueState,
+    preferences: &PlaybackPreferencesStore,
+    update: impl FnOnce(&mut PlaybackQueue, &PlaybackPreferencesStore),
+) -> Result<(), AppError> {
+    let _controls = preferences.lock_controls().map_err(AppError::Other)?;
+    preferences.ensure_initialized().map_err(AppError::Other)?;
+    let _transition = lock_playback_transition()?;
+    let payload = {
+        let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+        update(&mut q, preferences);
+        queue_changed_payload(&q)
+    };
+    emit_queue_payload_changed(app, &payload);
+    emit_current_playback_state(app, player, queue);
+    Ok(())
+}
+
 pub(crate) fn set_shuffle(
     app: &AppHandle,
     enabled: bool,
@@ -81,18 +101,10 @@ pub(crate) fn set_shuffle(
     queue: &QueueState,
     preferences: &PlaybackPreferencesStore,
 ) -> Result<(), AppError> {
-    let _controls = preferences.lock_controls().map_err(AppError::Other)?;
-    preferences.ensure_initialized().map_err(AppError::Other)?;
-    let _transition = lock_playback_transition()?;
-    let payload = {
-        let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+    update_queue_controls(app, player, queue, preferences, |q, preferences| {
         q.set_shuffle(enabled);
         preferences.set_shuffle(enabled);
-        queue_changed_payload(&q)
-    };
-    emit_queue_payload_changed(app, &payload);
-    emit_current_playback_state(app, player, queue);
-    Ok(())
+    })
 }
 
 pub(crate) fn toggle_shuffle(
@@ -101,19 +113,11 @@ pub(crate) fn toggle_shuffle(
     queue: &QueueState,
     preferences: &PlaybackPreferencesStore,
 ) -> Result<(), AppError> {
-    let _controls = preferences.lock_controls().map_err(AppError::Other)?;
-    preferences.ensure_initialized().map_err(AppError::Other)?;
-    let _transition = lock_playback_transition()?;
-    let payload = {
-        let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+    update_queue_controls(app, player, queue, preferences, |q, preferences| {
         let enabled = !q.is_shuffle();
         q.set_shuffle(enabled);
         preferences.set_shuffle(enabled);
-        queue_changed_payload(&q)
-    };
-    emit_queue_payload_changed(app, &payload);
-    emit_current_playback_state(app, player, queue);
-    Ok(())
+    })
 }
 
 pub(crate) fn set_repeat(
@@ -123,18 +127,10 @@ pub(crate) fn set_repeat(
     queue: &QueueState,
     preferences: &PlaybackPreferencesStore,
 ) -> Result<(), AppError> {
-    let _controls = preferences.lock_controls().map_err(AppError::Other)?;
-    preferences.ensure_initialized().map_err(AppError::Other)?;
-    let _transition = lock_playback_transition()?;
-    let payload = {
-        let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+    update_queue_controls(app, player, queue, preferences, |q, preferences| {
         q.set_repeat_mode(mode);
         preferences.set_repeat_mode(mode.as_str());
-        queue_changed_payload(&q)
-    };
-    emit_queue_payload_changed(app, &payload);
-    emit_current_playback_state(app, player, queue);
-    Ok(())
+    })
 }
 
 pub(crate) fn cycle_repeat(
@@ -143,23 +139,11 @@ pub(crate) fn cycle_repeat(
     queue: &QueueState,
     preferences: &PlaybackPreferencesStore,
 ) -> Result<(), AppError> {
-    let _controls = preferences.lock_controls().map_err(AppError::Other)?;
-    preferences.ensure_initialized().map_err(AppError::Other)?;
-    let _transition = lock_playback_transition()?;
-    let payload = {
-        let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
+    update_queue_controls(app, player, queue, preferences, |q, preferences| {
         let next_mode = next_repeat_mode(q.get_repeat_mode());
         q.set_repeat_mode(next_mode);
         preferences.set_repeat_mode(next_mode.as_str());
-        QueuePayload {
-            tracks: q.get_play_order_tracks(),
-            current_index: q.get_current_index(),
-            revision: q.revision(),
-        }
-    };
-    emit_queue_payload_changed(app, &payload);
-    emit_current_playback_state(app, player, queue);
-    Ok(())
+    })
 }
 
 fn next_repeat_mode(mode: RepeatMode) -> RepeatMode {
