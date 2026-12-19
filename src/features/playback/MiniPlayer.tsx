@@ -27,9 +27,7 @@ import {
   cycleRepeatPlayback,
   hideToBackground,
   nextTrack,
-  pausePlayback,
   previousTrack,
-  resumePlayback,
   seekTo,
   toggleMutePlayback,
   toggleShufflePlayback,
@@ -42,6 +40,7 @@ import { formatTime } from "../../shared/utils/formatTime";
 import { getPlatform } from "../../shared/utils/platform";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
+import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import QueuePanel from "./QueuePanel";
@@ -633,10 +632,8 @@ export default function MiniPlayer({ onExpand }: Props) {
             type="button"
             className={`play-pause-btn ${isPlaying ? "is-playing" : ""}`}
             onClick={() => {
-              void runActionWithFeedback(
-                () => (isPlaying ? pausePlayback() : resumePlayback()),
-                { failureMessage: "Could not change playback state." },
-              );
+              if (!currentTrack) return;
+              void togglePlayback(isPlaying);
             }}
             disabled={!currentTrack}
             aria-label={isPlaying ? "Pause" : "Play"}

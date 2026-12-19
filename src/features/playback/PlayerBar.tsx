@@ -18,9 +18,7 @@ import { useUiStore } from "../../app/state/uiStore";
 import {
   cycleRepeatPlayback,
   nextTrack,
-  pausePlayback,
   previousTrack,
-  resumePlayback,
   seekTo,
   showTheaterMode,
   toggleMutePlayback,
@@ -37,6 +35,7 @@ import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import TrackGraphicEqModal from "../equalizer/TrackGraphicEqModal";
 import { useLibraryStore } from "../library/libraryStore";
 import { useSettingsStore } from "../settings/settingsStore";
+import { togglePlayback } from "./playbackActions";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useTrackEqModal } from "./useTrackEqModal";
@@ -164,7 +163,6 @@ export default function PlayerBar({
   const sampleRate = usePlayerStore((s) => s.sampleRate);
   const bitsPerSample = usePlayerStore((s) => s.bitsPerSample);
   const audioPath = usePlayerStore((s) => s.audioPath);
-  const setIsPlaying = usePlayerStore((s) => s.setIsPlaying);
 
   const isQueueOpen = useUiStore((s) => s.isQueueOpen);
   const setQueueOpen = useUiStore((s) => s.setQueueOpen);
@@ -198,20 +196,10 @@ export default function PlayerBar({
     }
   }, [currentTrack]);
 
-  const handlePlayPause = () =>
-    runActionWithFeedback(
-      async () => {
-        if (!currentTrack) return;
-        if (isPlaying) {
-          setIsPlaying(false);
-          await pausePlayback();
-        } else {
-          setIsPlaying(true);
-          await resumePlayback();
-        }
-      },
-      { failureMessage: "Could not change playback state." },
-    );
+  const handlePlayPause = () => {
+    if (!currentTrack) return;
+    void togglePlayback(isPlaying);
+  };
 
   const handleAlbumClick = () => {
     if (!currentTrack || !currentTrack.album) return;
