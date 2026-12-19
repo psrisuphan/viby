@@ -106,11 +106,11 @@ interface SettingsState {
 
   // Parametric EQ
   peqBands: PeqBand[];
-  setPeqBand: (index: number, patch: Partial<PeqBand>) => void;
-  setPeqBands: (bands: PeqBand[]) => void;
-  addPeqBand: () => void;
-  removePeqBand: (index: number) => void;
-  sortPeqBands: () => void;
+  setPeqBand: (index: number, patch: Partial<PeqBand>) => PeqBand[];
+  setPeqBands: (bands: PeqBand[]) => PeqBand[];
+  addPeqBand: () => PeqBand[];
+  removePeqBand: (index: number) => PeqBand[];
+  sortPeqBands: () => PeqBand[];
 
   // PEQ Presets
   peqPresets: PeqPreset[];
@@ -155,6 +155,10 @@ interface PendingBackendWrite {
   version: number;
   confirmedValue: unknown;
   chain: Promise<boolean> | null;
+}
+
+function sortPeqBandsByFreq(bands: PeqBand[]): PeqBand[] {
+  return [...bands].sort((a, b) => a.freq - b.freq);
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -314,35 +318,41 @@ export const useSettingsStore = create<SettingsState>()(
           })),
 
         peqBands: DEFAULT_PEQ_BANDS,
-        setPeqBand: (index, patch) =>
-          set((s) => {
-            const next = s.peqBands.slice();
-            next[index] = { ...next[index], ...patch };
-            return { peqBands: next };
-          }),
-        setPeqBands: (bands) =>
-          set({ peqBands: [...bands].sort((a, b) => a.freq - b.freq) }),
-        addPeqBand: () =>
-          set((s) => ({
-            peqBands: [
-              ...s.peqBands,
-              {
-                enabled: true,
-                filterType: 0 as const,
-                freq: 1000,
-                gain: 0,
-                q: 1.0,
-              },
-            ].sort((a, b) => a.freq - b.freq),
-          })),
-        removePeqBand: (index) =>
-          set((s) => ({
-            peqBands: s.peqBands.filter((_, i) => i !== index),
-          })),
-        sortPeqBands: () =>
-          set((s) => ({
-            peqBands: [...s.peqBands].sort((a, b) => a.freq - b.freq),
-          })),
+        setPeqBand: (index, patch) => {
+          const next = get().peqBands.slice();
+          next[index] = { ...next[index], ...patch };
+          set({ peqBands: next });
+          return next;
+        },
+        setPeqBands: (bands) => {
+          const next = sortPeqBandsByFreq(bands);
+          set({ peqBands: next });
+          return next;
+        },
+        addPeqBand: () => {
+          const next = sortPeqBandsByFreq([
+            ...get().peqBands,
+            {
+              enabled: true,
+              filterType: 0 as const,
+              freq: 1000,
+              gain: 0,
+              q: 1.0,
+            },
+          ]);
+          set({ peqBands: next });
+          return next;
+        },
+        removePeqBand: (index) => {
+          const next = get().peqBands.filter((_, i) => i !== index);
+          set({ peqBands: next });
+          return next;
+        },
+        sortPeqBands: () => {
+          const next = sortPeqBandsByFreq(get().peqBands);
+          set({ peqBands: next });
+          return next;
+        },
 
         peqPresets: [],
         selectedPeqPresetName: "",
