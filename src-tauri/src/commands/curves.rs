@@ -302,18 +302,30 @@ fn delete_curve_files(
     use std::fs;
 
     let name = validate_file_stem(name)?;
-    let txt_path = dir.join(format!("{name}.txt"));
-    let csv_path = dir.join(format!("{name}.csv"));
-
-    let mut removed = false;
-    for path in [txt_path, csv_path] {
-        if path.exists() {
-            fs::remove_file(&path).map_err(|error| format!("Failed to delete file: {error}"))?;
-            removed = true;
+    let entries = fs::read_dir(dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            missing_message.to_string()
+        } else {
+            format!("Failed to inspect curve folder: {error}")
+        }
+    })?;
+    let mut paths = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_curve_file(&path)
+            && path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem == name)
+        {
+            paths.push(path);
         }
     }
-    if !removed {
+    if paths.is_empty() {
         return Err(missing_message.to_string());
+    }
+    for path in &paths {
+        fs::remove_file(path).map_err(|error| format!("Failed to delete file: {error}"))?;
     }
     Ok(())
 }

@@ -146,6 +146,25 @@ fn deletes_every_supported_format_for_a_curve_name() {
 }
 
 #[test]
+fn deletes_curve_files_with_uppercase_extensions() {
+    let dir = temp_curve_dir("curve-delete-case");
+    std::fs::write(dir.join("X.CSV"), "20 1").unwrap();
+    std::fs::write(dir.join("X.Txt"), "20 2").unwrap();
+    std::fs::write(dir.join("Keep.txt"), "20 3").unwrap();
+    std::fs::write(dir.join("X.CSV.bak"), "20 4").unwrap();
+    std::fs::write(dir.join("Y.csv"), "20 5").unwrap();
+
+    super::delete_curve_files(&dir, "X", "Curve file not found").unwrap();
+
+    assert!(!dir.join("X.CSV").exists());
+    assert!(!dir.join("X.Txt").exists());
+    assert!(dir.join("Keep.txt").exists());
+    assert!(dir.join("X.CSV.bak").exists());
+    assert!(dir.join("Y.csv").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn rejects_overwriting_existing_curve_files_when_copying() {
     let root = temp_curve_dir("curve-copy");
     let source_dir = root.join("source");
