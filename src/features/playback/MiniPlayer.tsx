@@ -357,6 +357,7 @@ function MiniVolumeControl({
           persistVolume(newVol, { immediate: true });
         }}
         title={`Volume: ${Math.round(baseVolume * 100)}%`}
+        aria-label={isMuted || volume === 0 ? "Unmute" : "Mute"}
       >
         {isMuted || volume === 0 ? (
           <VolumeX size={18} />
@@ -566,6 +567,12 @@ export default function MiniPlayer({ onExpand }: Props) {
                 ? "Always on top (on)"
                 : "Always on top (off)"
             }
+            aria-label={
+              miniPlayerAlwaysOnTop
+                ? "Always on top (on)"
+                : "Always on top (off)"
+            }
+            aria-pressed={miniPlayerAlwaysOnTop}
           >
             <Pin size={11} />
           </button>
@@ -574,6 +581,7 @@ export default function MiniPlayer({ onExpand }: Props) {
             className="mini-wc-btn"
             onClick={onExpand}
             title="Expand"
+            aria-label="Expand"
           >
             <Maximize2 size={11} />
           </button>
@@ -582,6 +590,7 @@ export default function MiniPlayer({ onExpand }: Props) {
             className="mini-wc-btn mini-wc-btn--close"
             onClick={handleClose}
             title={closeToTray ? backgroundCloseTitle : "Close"}
+            aria-label={closeToTray ? backgroundCloseTitle : "Close"}
           >
             <X size={11} />
           </button>
@@ -608,6 +617,8 @@ export default function MiniPlayer({ onExpand }: Props) {
             className={`mini-icon-btn${shuffle ? " active" : ""}`}
             onClick={handleShuffle}
             title="Shuffle"
+            aria-label="Shuffle"
+            aria-pressed={shuffle}
           >
             <Shuffle size={17} />
           </button>
@@ -625,6 +636,7 @@ export default function MiniPlayer({ onExpand }: Props) {
               );
             }}
             title={`Restart / previous track (${modifierKey}+←)`}
+            aria-label="Previous track"
           >
             <SkipBack size={19} fill="currentColor" />
           </button>
@@ -654,6 +666,7 @@ export default function MiniPlayer({ onExpand }: Props) {
               });
             }}
             title={`Next track (${modifierKey}+→)`}
+            aria-label="Next track"
           >
             <SkipForward size={19} fill="currentColor" />
           </button>
@@ -662,6 +675,7 @@ export default function MiniPlayer({ onExpand }: Props) {
             className={`mini-icon-btn${repeatMode !== "off" ? " active" : ""}`}
             onClick={handleRepeat}
             title={`Repeat: ${repeatMode}`}
+            aria-label={`Repeat: ${repeatMode}`}
           >
             <Repeat size={17} />
             {repeatMode === "one" && (

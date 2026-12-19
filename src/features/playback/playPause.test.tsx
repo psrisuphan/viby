@@ -131,6 +131,31 @@ afterEach(() => {
 describe.each(players)(
   "$name play/pause failure handling",
   ({ render: renderPlayer }) => {
+    it("exposes accessible names and toggle states on transport controls", () => {
+      usePlayerStore.setState({
+        shuffle: true,
+        repeatMode: "all",
+        volume: 0.5,
+        isMuted: false,
+        isPlaying: true,
+      });
+      const { getByRole } = renderPlayer();
+
+      const shuffleButton = getByRole("button", { name: "Shuffle" });
+      expect(shuffleButton.getAttribute("aria-pressed")).toBe("true");
+      expect(getByRole("button", { name: "Previous track" })).toBeTruthy();
+      expect(getByRole("button", { name: "Pause" })).toBeTruthy();
+      expect(getByRole("button", { name: "Next track" })).toBeTruthy();
+      expect(getByRole("button", { name: "Repeat: all" })).toBeTruthy();
+      expect(getByRole("button", { name: "Mute" })).toBeTruthy();
+    });
+
+    it("labels the volume control Unmute while muted", () => {
+      usePlayerStore.setState({ volume: 0.5, isMuted: true });
+      const { getByRole } = renderPlayer();
+      expect(getByRole("button", { name: "Unmute" })).toBeTruthy();
+    });
+
     it("keeps controls in the playing state when pause fails", async () => {
       mocks.pausePlayback.mockRejectedValueOnce(new Error("device busy"));
       const { getByRole } = renderPlayer();

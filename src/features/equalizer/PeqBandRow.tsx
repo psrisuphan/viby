@@ -58,6 +58,7 @@ export default function PeqBandRow({
       {/* Type selector */}
       <Dropdown
         className="eq-band-row-type-dropdown"
+        ariaLabel={`Filter type for band ${index + 1}`}
         value={String(band.filterType)}
         options={FILTER_TYPE_OPTIONS}
         disabled={disabled || !band.enabled}

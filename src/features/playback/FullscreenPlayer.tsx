@@ -678,6 +678,8 @@ export default function FullscreenPlayer({
               className={`fs-ctrl-btn${shuffle ? " active" : ""}`}
               onClick={handleShuffle}
               title="Shuffle"
+              aria-label="Shuffle"
+              aria-pressed={shuffle}
             >
               <Shuffle size={20} />
             </button>
@@ -685,6 +687,7 @@ export default function FullscreenPlayer({
               type="button"
               className="fs-ctrl-btn"
               title={`Restart / previous track (${modifierKey}+←)`}
+              aria-label="Previous track"
               onClick={() => {
                 void runActionWithFeedback(
                   async () => {
@@ -715,6 +718,7 @@ export default function FullscreenPlayer({
               type="button"
               className="fs-ctrl-btn"
               title={`Next track (${modifierKey}+→)`}
+              aria-label="Next track"
               onClick={() => {
                 void runActionWithFeedback(() => nextTrack(true), {
                   failureMessage: "Could not go to the next track.",
@@ -728,6 +732,7 @@ export default function FullscreenPlayer({
               className={`fs-ctrl-btn${repeatMode !== "off" ? " active" : ""}`}
               onClick={handleRepeat}
               title={`Repeat: ${repeatMode}`}
+              aria-label={`Repeat: ${repeatMode}`}
             >
               <Repeat size={20} />
               {repeatMode === "one" && (

@@ -95,6 +95,7 @@ export default function Titlebar() {
             className="mac-btn close-btn"
             onClick={handleClose}
             title={closeToTray ? backgroundCloseTitle : "Close"}
+            aria-label={closeToTray ? backgroundCloseTitle : "Close"}
           >
             {isHoveringControls && <X size={10} />}
           </button>
@@ -107,6 +108,7 @@ export default function Titlebar() {
               });
             }}
             title="Minimize"
+            aria-label="Minimize"
           >
             {isHoveringControls && <Minus size={10} />}
           </button>
@@ -119,6 +121,7 @@ export default function Titlebar() {
               });
             }}
             title={isMaximized ? "Restore" : "Maximize"}
+            aria-label={isMaximized ? "Restore" : "Maximize"}
           >
             {isHoveringControls && <Square size={8} />}
           </button>
@@ -152,6 +155,7 @@ export default function Titlebar() {
             });
           }}
           title="Minimize"
+          aria-label="Minimize"
         >
           <Minus size={14} />
         </button>
@@ -164,6 +168,7 @@ export default function Titlebar() {
             });
           }}
           title={isMaximized ? "Restore" : "Maximize"}
+          aria-label={isMaximized ? "Restore" : "Maximize"}
         >
           <Square size={12} />
         </button>
@@ -172,6 +177,7 @@ export default function Titlebar() {
           className="win-btn close-win"
           onClick={handleClose}
           title={closeToTray ? backgroundCloseTitle : "Close"}
+          aria-label={closeToTray ? backgroundCloseTitle : "Close"}
         >
           <X size={14} />
         </button>

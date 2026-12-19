@@ -167,7 +167,7 @@ describe("EqualizerTab AutoEQ async state", () => {
     );
 
     const autoEqButton = screen.getByRole("button", {
-      name: /AutoEQ/,
+      name: /^AutoEQ$/,
     }) as HTMLButtonElement;
     fireEvent.click(autoEqButton);
     expect(mocks.runAutoEqBackend).toHaveBeenCalledTimes(1);
@@ -180,7 +180,7 @@ describe("EqualizerTab AutoEQ async state", () => {
     fireEvent.click(screen.getByRole("button", { name: "Measurement A" }));
     await waitFor(() =>
       expect(
-        (screen.getByRole("button", { name: /AutoEQ/ }) as HTMLButtonElement)
+        (screen.getByRole("button", { name: /^AutoEQ$/ }) as HTMLButtonElement)
           .disabled,
       ).toBe(false),
     );
@@ -192,7 +192,7 @@ describe("EqualizerTab AutoEQ async state", () => {
     expect(useSettingsStore.getState().eqPreamp).toBe(0);
     expect(mocks.setPeq).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /AutoEQ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^AutoEQ$/ }));
     expect(mocks.runAutoEqBackend).toHaveBeenCalledTimes(2);
     await act(async () => {
       second.resolve({
@@ -238,7 +238,7 @@ describe("EqualizerTab AutoEQ async state", () => {
         screen.getByRole("button", { name: "Measurement B" }),
       ).toBeTruthy(),
     );
-    fireEvent.click(screen.getByRole("button", { name: /AutoEQ/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^AutoEQ$/ }));
     fireEvent.click(screen.getByRole("button", { name: "Measurement B" }));
     fireEvent.click(screen.getByRole("button", { name: "Measurement A" }));
 

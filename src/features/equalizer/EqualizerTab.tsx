@@ -645,6 +645,7 @@ export default function EqualizerTab({
                   <div className="eq-autoeq-field-group">
                     <span className="eq-autoeq-label">Config</span>
                     <Dropdown
+                      ariaLabel="AutoEQ config"
                       value={autoEqConfig}
                       options={AUTO_EQ_CONFIG_OPTIONS}
                       disabled={disabled}
@@ -657,6 +658,7 @@ export default function EqualizerTab({
                   <div className="eq-autoeq-field-group">
                     <span className="eq-autoeq-label">Smooth</span>
                     <Dropdown
+                      ariaLabel="AutoEQ smooth"
                       value={autoEqSmooth}
                       options={AUTO_EQ_SMOOTH_OPTIONS}
                       disabled={disabled || autoEqConfig === "precise"}

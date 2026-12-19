@@ -149,6 +149,10 @@ export default function Sidebar() {
           onMouseEnter={() => setIsToggleHovered(true)}
           onMouseLeave={() => setIsToggleHovered(false)}
           title={isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
+          aria-label={
+            isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar"
+          }
+          aria-expanded={!isSidebarCollapsed}
         >
           <span
             className={`sidebar-toggle-icon sidebar-toggle-logo-wrap ${
@@ -229,6 +233,7 @@ export default function Sidebar() {
                   className="icon-btn section-action"
                   onClick={() => setCreateModalOpen(true)}
                   title="New Playlist"
+                  aria-label="New Playlist"
                 >
                   <FolderPlus size={16} />
                 </button>
