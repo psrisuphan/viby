@@ -1,6 +1,6 @@
 //! Playback queue reads and edits, including lookup of requested library IDs.
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
 use crate::library::database::Database;
@@ -9,7 +9,8 @@ use crate::models::{QueuePayload, Track};
 use super::events::{emit_queue_payload_changed, queue_changed_payload};
 use super::queue::{PlaybackQueue, QueueState};
 use super::transition::{
-    PLAYBACK_TRANSITION_TICKETS, lock_playback_transition, run_latest_transition,
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
+    lock_playback_transition, run_latest_transition,
 };
 
 fn mutate_queue<R>(
@@ -25,17 +26,30 @@ fn mutate_queue<R>(
     Ok((result, payload))
 }
 
+/// Resolve outside the transition lock, then revalidate both the track-row
+/// epoch and the ingress ticket under the lock before mutating. A ticket
+/// captured at IPC ingress (see `playback_ipc_ingress_ticket`) makes the
+/// batch the latest queue edit; if a newer play, stop, or queue edit was
+/// issued while the database wait/resolution ran, the batch is dropped
+/// instead of applying stale tracks to the superseded queue state. Returns
+/// `None` in that case (mirroring dropped queue clears) and publishes
+/// nothing. Production callers pass the global tickets with `Some(ticket)`.
 fn mutate_queue_with_resolved<T>(
+    tickets: &PlaybackTransitionTickets,
+    ticket: Option<PlaybackTransitionTicket>,
     queue: &QueueState,
     db: &Database,
     mut resolve: impl FnMut() -> Result<T, AppError>,
     apply: impl FnOnce(&mut PlaybackQueue, T),
     publish: impl FnOnce(&QueuePayload),
-) -> Result<QueuePayload, AppError> {
+) -> Result<Option<QueuePayload>, AppError> {
     // Resolve requested rows outside the transition lock, then validate their
     // track-row epoch under the lock so a rescan or alias merge that committed
     // while resolving forces a reload instead of a stale queue insertion.
     let (resolved, transition) = loop {
+        if ticket.is_some_and(|ticket| !tickets.is_current(ticket)) {
+            return Ok(None);
+        }
         db.wait_for_track_rows_idle();
         let epoch = db.track_rows_epoch();
         let resolved = resolve()?;
@@ -44,6 +58,10 @@ fn mutate_queue_with_resolved<T>(
             continue;
         }
         let transition = lock_playback_transition()?;
+        if ticket.is_some_and(|ticket| !tickets.is_current(ticket)) {
+            drop(transition);
+            return Ok(None);
+        }
         if !db.track_rows_epoch_is_stable(epoch) {
             drop(transition);
             db.wait_for_track_rows_idle();
@@ -56,7 +74,7 @@ fn mutate_queue_with_resolved<T>(
     let (_, payload) = mutate_queue(queue, |q| apply(q, resolved))?;
     publish(&payload);
     drop(transition);
-    Ok(payload)
+    Ok(Some(payload))
 }
 
 pub(super) fn resolve_queue_track(db: &Database, track_id: &str) -> Result<Track, AppError> {
@@ -84,13 +102,16 @@ pub(crate) fn get_queue(queue: &QueueState) -> Result<QueuePayload, AppError> {
     Ok(queue_changed_payload(&q))
 }
 
-pub(crate) fn add_to_queue(
+fn add_to_queue_blocking(
     app: &AppHandle,
     track_id: String,
     queue: &QueueState,
     db: &Database,
+    ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    mutate_queue_with_resolved(
+    let _ = mutate_queue_with_resolved(
+        &PLAYBACK_TRANSITION_TICKETS,
+        Some(ticket),
         queue,
         db,
         || resolve_queue_track(db, &track_id),
@@ -100,13 +121,16 @@ pub(crate) fn add_to_queue(
     Ok(())
 }
 
-pub(crate) fn add_to_queue_next(
+fn add_to_queue_next_blocking(
     app: &AppHandle,
     track_id: String,
     queue: &QueueState,
     db: &Database,
+    ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    mutate_queue_with_resolved(
+    let _ = mutate_queue_with_resolved(
+        &PLAYBACK_TRANSITION_TICKETS,
+        Some(ticket),
         queue,
         db,
         || resolve_queue_track(db, &track_id),
@@ -116,13 +140,16 @@ pub(crate) fn add_to_queue_next(
     Ok(())
 }
 
-pub(crate) fn add_tracks_to_queue(
+fn add_tracks_to_queue_blocking(
     app: &AppHandle,
     track_ids: Vec<String>,
     queue: &QueueState,
     db: &Database,
+    ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    mutate_queue_with_resolved(
+    let _ = mutate_queue_with_resolved(
+        &PLAYBACK_TRANSITION_TICKETS,
+        Some(ticket),
         queue,
         db,
         || resolve_queue_tracks(db, &track_ids),
@@ -132,13 +159,16 @@ pub(crate) fn add_tracks_to_queue(
     Ok(())
 }
 
-pub(crate) fn add_tracks_to_queue_next(
+fn add_tracks_to_queue_next_blocking(
     app: &AppHandle,
     track_ids: Vec<String>,
     queue: &QueueState,
     db: &Database,
+    ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    mutate_queue_with_resolved(
+    let _ = mutate_queue_with_resolved(
+        &PLAYBACK_TRANSITION_TICKETS,
+        Some(ticket),
         queue,
         db,
         || resolve_queue_tracks(db, &track_ids),
@@ -146,6 +176,74 @@ pub(crate) fn add_tracks_to_queue_next(
         |payload| emit_queue_payload_changed(app, payload),
     )?;
     Ok(())
+}
+
+/// Run a resolved queue addition on a blocking worker so the database idle
+/// wait and ID resolution never occupy the IPC thread. The worker still
+/// resolves outside the transition/queue locks, revalidates the track-row
+/// epoch and ingress ticket under the transition lock, and publishes under
+/// that lock; only the waiting/resolution phase moved off the command path.
+async fn run_queue_blocking<T>(
+    task: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError>
+where
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| AppError::Other(format!("Queue worker failed: {error}")))?
+}
+
+pub(crate) async fn add_to_queue(
+    app: AppHandle,
+    track_id: String,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    run_queue_blocking(move || {
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        add_to_queue_blocking(&app, track_id, &queue, &db, ticket)
+    })
+    .await
+}
+
+pub(crate) async fn add_to_queue_next(
+    app: AppHandle,
+    track_id: String,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    run_queue_blocking(move || {
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        add_to_queue_next_blocking(&app, track_id, &queue, &db, ticket)
+    })
+    .await
+}
+
+pub(crate) async fn add_tracks_to_queue(
+    app: AppHandle,
+    track_ids: Vec<String>,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    run_queue_blocking(move || {
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        add_tracks_to_queue_blocking(&app, track_ids, &queue, &db, ticket)
+    })
+    .await
+}
+
+pub(crate) async fn add_tracks_to_queue_next(
+    app: AppHandle,
+    track_ids: Vec<String>,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    run_queue_blocking(move || {
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        add_tracks_to_queue_next_blocking(&app, track_ids, &queue, &db, ticket)
+    })
+    .await
 }
 
 fn remove_queue_entry_from_state(
