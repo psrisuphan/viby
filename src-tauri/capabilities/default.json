@@ -29,8 +29,6 @@
     "core:window:allow-center",
     "core:webview:allow-set-webview-focus",
     "core:tray:allow-get-by-id",
-    "core:tray:allow-set-icon",
-    "dialog:default",
-    "dialog:allow-open"
+    "core:tray:allow-set-icon"
   ]
 }
