@@ -779,12 +779,12 @@ pub fn add_tracks_to_queue_next(
 
 #[tauri::command]
 #[specta::specta]
-pub fn remove_from_queue(
+pub fn remove_queue_entry(
     app: tauri::AppHandle,
-    index: usize,
+    entry_id: u64,
     queue: State<'_, QueueState>,
 ) -> Result<(), AppError> {
-    queue_service::remove_from_queue(&app, index, &queue)
+    queue_service::remove_queue_entry(&app, entry_id, &queue)
 }
 
 #[tauri::command]
@@ -793,9 +793,10 @@ pub fn reorder_queue(
     app: tauri::AppHandle,
     from: usize,
     to: usize,
+    expected_revision: u64,
     queue: State<'_, QueueState>,
 ) -> Result<(), AppError> {
-    queue_service::reorder_queue(&app, from, to, &queue)
+    queue_service::reorder_queue(&app, from, to, expected_revision, &queue)
 }
 
 #[tauri::command]

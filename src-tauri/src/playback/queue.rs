@@ -206,7 +206,12 @@ impl PlaybackQueue {
             .state_revision
             .max(snapshot.state_revision)
             .wrapping_add(1);
+        // Entry IDs are exposed to frontends as removal identity, so they
+        // must never be reused for a different occurrence after a rollback
+        // restores an older allocation counter.
+        let next_entry_id = self.data.next_entry_id.max(snapshot.data.next_entry_id);
         self.data = snapshot.data;
+        self.data.next_entry_id = next_entry_id;
         self.state_revision = next_state_revision;
         self.order_revision.invalidate();
     }
@@ -319,6 +324,29 @@ impl PlaybackQueue {
         }
 
         Some(removed)
+    }
+
+    /// Play-order position of the occurrence with `entry_id`, if it is still
+    /// queued. Entry IDs are unique per occurrence, so this also distinguishes
+    /// repeated entries of the same track.
+    pub(crate) fn play_order_index_of_entry_id(&self, entry_id: u64) -> Option<usize> {
+        let actual_index = self.entry_ids.iter().position(|&id| id == entry_id)?;
+        if self.shuffle {
+            self.shuffle_indices
+                .iter()
+                .position(|&actual| actual == actual_index)
+        } else {
+            Some(actual_index)
+        }
+    }
+
+    /// Remove the occurrence identified by `entry_id`, wherever it now sits in
+    /// play order. Returns `None` (leaving the queue untouched) when the entry
+    /// is no longer queued, so a stale frontend request can never remove a
+    /// different track that shifted into the originally clicked index.
+    pub fn remove_by_entry_id(&mut self, entry_id: u64) -> Option<Track> {
+        let index = self.play_order_index_of_entry_id(entry_id)?;
+        self.remove(index)
     }
 
     /// Clear the entire queue (completely empty it).
@@ -675,6 +703,18 @@ impl PlaybackQueue {
                 .collect()
         } else {
             self.tracks.clone()
+        }
+    }
+
+    /// Get entry IDs in play order, parallel to [`Self::get_play_order_tracks`].
+    pub fn get_play_order_entry_ids(&self) -> Vec<u64> {
+        if self.shuffle {
+            self.shuffle_indices
+                .iter()
+                .map(|&idx| self.entry_ids[idx])
+                .collect()
+        } else {
+            self.entry_ids.clone()
         }
     }
 

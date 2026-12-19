@@ -392,6 +392,12 @@ impl RepeatMode {
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct QueuePayload {
     pub tracks: Vec<Track>,
+    /// Per-occurrence entry identities parallel to `tracks` in play order.
+    /// Unlike a track ID or index, an entry ID identifies one queued
+    /// occurrence (duplicates of the same track have distinct entry IDs),
+    /// so removal can resolve the clicked occurrence under the queue lock
+    /// even if an earlier removal from another window shifted indices.
+    pub entry_ids: Vec<u64>,
     pub current_index: Option<usize>,
     /// Backend queue revision for ordering events and snapshots.
     pub revision: u64,

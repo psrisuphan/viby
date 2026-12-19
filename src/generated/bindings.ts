@@ -317,10 +317,10 @@ export const commands = {
     __TAURI_INVOKE<null>("add_tracks_to_queue", { trackIds }),
   addTracksToQueueNext: (trackIds: string[]) =>
     __TAURI_INVOKE<null>("add_tracks_to_queue_next", { trackIds }),
-  removeFromQueue: (index: number) =>
-    __TAURI_INVOKE<null>("remove_from_queue", { index }),
-  reorderQueue: (from: number, to: number) =>
-    __TAURI_INVOKE<null>("reorder_queue", { from, to }),
+  removeQueueEntry: (entryId: number) =>
+    __TAURI_INVOKE<null>("remove_queue_entry", { entryId }),
+  reorderQueue: (from: number, to: number, expectedRevision: number) =>
+    __TAURI_INVOKE<null>("reorder_queue", { from, to, expectedRevision }),
   clearAll: () => __TAURI_INVOKE<null>("clear_all"),
   clearUpNext: () => __TAURI_INVOKE<null>("clear_up_next"),
   clearHistory: () => __TAURI_INVOKE<null>("clear_history"),
@@ -683,6 +683,14 @@ export type QueueChanged = QueuePayload;
 
 export type QueuePayload = {
   tracks: Track[];
+  /**
+   *  Per-occurrence entry identities parallel to `tracks` in play order.
+   *  Unlike a track ID or index, an entry ID identifies one queued
+   *  occurrence (duplicates of the same track have distinct entry IDs),
+   *  so removal can resolve the clicked occurrence under the queue lock
+   *  even if an earlier removal from another window shifted indices.
+   */
+  entry_ids: number[];
   current_index: number | null;
   /**  Backend queue revision for ordering events and snapshots. */
   revision: number;

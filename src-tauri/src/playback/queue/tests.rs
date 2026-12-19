@@ -569,6 +569,132 @@ fn remove_uses_play_order_index_when_it_differs_from_natural_index() {
 }
 
 #[test]
+fn play_order_entry_ids_are_parallel_to_tracks_under_shuffle() {
+    let mut q = PlaybackQueue::new();
+    for id in ["a", "b", "a", "c"] {
+        q.add(make_track(id, id));
+    }
+    q.shuffle = true;
+    // Play order: second "a", first "a", "c", "b" (entry IDs 3, 1, 4, 2).
+    q.shuffle_indices = vec![2, 0, 3, 1];
+    q.current_index = Some(1);
+
+    assert_eq!(
+        q.get_play_order_tracks()
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "a", "c", "b"]
+    );
+    assert_eq!(q.get_play_order_entry_ids(), vec![3, 1, 4, 2]);
+}
+
+#[test]
+fn remove_by_entry_id_removes_the_clicked_duplicate_occurrence() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("x", "X first"));
+    q.add(make_track("x", "X second"));
+    q.add(make_track("y", "Y"));
+
+    let removed = q.remove_by_entry_id(2).expect("second occurrence exists");
+
+    assert_eq!(removed.title, "X second");
+    assert_eq!(q.get_play_order_entry_ids(), vec![1, 3]);
+    assert_eq!(
+        q.get_play_order_tracks()
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["X first", "Y"]
+    );
+}
+
+#[test]
+fn remove_by_entry_id_after_earlier_removal_still_hits_the_intended_track() {
+    // A17 race: [A, B, C, D] rendered in two windows. One window removes B;
+    // the other then removes the entry it rendered as index 2 (C). By entry
+    // ID it must remove C, not D which shifted into index 2.
+    let mut q = PlaybackQueue::new();
+    for id in ["A", "B", "C", "D"] {
+        q.add(make_track(id, id));
+    }
+    let rendered_entry_ids = q.get_play_order_entry_ids();
+
+    q.remove_by_entry_id(rendered_entry_ids[1])
+        .expect("B still queued");
+    let removed = q
+        .remove_by_entry_id(rendered_entry_ids[2])
+        .expect("C still queued");
+
+    assert_eq!(removed.id, "C");
+    assert_eq!(
+        q.get_play_order_tracks()
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A", "D"]
+    );
+    assert_eq!(
+        q.get_play_order_entry_ids(),
+        vec![rendered_entry_ids[0], rendered_entry_ids[3]]
+    );
+}
+
+#[test]
+fn remove_by_entry_id_under_shuffle_uses_entry_identity_not_position() {
+    let mut q = PlaybackQueue::new();
+    for id in ["1", "2", "3", "4"] {
+        q.add(make_track(id, id));
+    }
+    q.shuffle = true;
+    // Play order: C, A, D, B (entry IDs 3, 1, 4, 2); playing A.
+    q.shuffle_indices = vec![2, 0, 3, 1];
+    q.current_index = Some(1);
+
+    let removed = q.remove_by_entry_id(4).expect("D still queued");
+
+    assert_eq!(removed.id, "4");
+    assert_eq!(q.get_play_order_entry_ids(), vec![3, 1, 2]);
+    assert_eq!(q.current().map(|t| t.id.as_str()), Some("1"));
+    assert_eq!(q.current_index, Some(1));
+}
+
+#[test]
+fn remove_by_unknown_entry_id_is_a_no_op() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("A", "A"));
+    q.add(make_track("B", "B"));
+
+    assert!(q.remove_by_entry_id(999).is_none());
+    assert_eq!(q.len(), 2);
+
+    // The second removal of an already-removed entry is also a no-op.
+    assert!(q.remove_by_entry_id(1).is_some());
+    assert!(q.remove_by_entry_id(1).is_none());
+    assert_eq!(
+        q.get_play_order_tracks()
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["B"]
+    );
+}
+
+#[test]
+fn restore_never_reuses_entry_ids_allocated_before_the_snapshot() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("A", "A"));
+    q.add(make_track("B", "B"));
+    let snapshot = q.clone();
+    q.add(make_track("C", "C")); // entry ID 3, then rolled back below
+
+    q.restore(snapshot);
+    q.add(make_track("D", "D"));
+
+    assert_eq!(q.get_play_order_entry_ids(), vec![1, 2, 4]);
+}
+
+#[test]
 fn clear_up_next_under_shuffle_keeps_history_and_current_only() {
     let mut q = PlaybackQueue::new();
     for id in ["1", "2", "3", "4"] {

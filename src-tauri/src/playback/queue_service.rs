@@ -148,25 +148,62 @@ pub(crate) fn add_tracks_to_queue_next(
     Ok(())
 }
 
-pub(crate) fn remove_from_queue(
+fn remove_queue_entry_from_state(
+    queue: &QueueState,
+    entry_id: u64,
+) -> Result<QueuePayload, AppError> {
+    let _transition = lock_playback_transition()?;
+    let (removed, payload) = mutate_queue(queue, |q| q.remove_by_entry_id(entry_id))?;
+    // A stale entry ID must be an explicit no-op: never fall back to removing
+    // whichever track now sits at the index the user originally clicked.
+    removed
+        .map(|_| payload)
+        .ok_or_else(|| AppError::Other("This queued track was already removed.".to_string()))
+}
+
+pub(crate) fn remove_queue_entry(
     app: &AppHandle,
-    index: usize,
+    entry_id: u64,
     queue: &QueueState,
 ) -> Result<(), AppError> {
-    let _transition = lock_playback_transition()?;
-    let (_, payload) = mutate_queue(queue, |q| q.remove(index))?;
+    let payload = remove_queue_entry_from_state(queue, entry_id)?;
     emit_queue_payload_changed(app, &payload);
     Ok(())
+}
+
+fn reorder_queue_from_state(
+    queue: &QueueState,
+    from: usize,
+    to: usize,
+    expected_revision: u64,
+) -> Result<QueuePayload, AppError> {
+    let _transition = lock_playback_transition()?;
+    let (applied, payload) = mutate_queue(queue, |q| {
+        // Drag indices are only meaningful for the exact queue revision the
+        // frontend rendered; reject stale drags instead of mis-ordering
+        // whatever now occupies those indices.
+        if q.revision() != expected_revision {
+            return false;
+        }
+        q.move_item(from, to);
+        true
+    })?;
+    if !applied {
+        return Err(AppError::Other(
+            "Queue changed since the drag started; reorder cancelled.".to_string(),
+        ));
+    }
+    Ok(payload)
 }
 
 pub(crate) fn reorder_queue(
     app: &AppHandle,
     from: usize,
     to: usize,
+    expected_revision: u64,
     queue: &QueueState,
 ) -> Result<(), AppError> {
-    let _transition = lock_playback_transition()?;
-    let (_, payload) = mutate_queue(queue, |q| q.move_item(from, to))?;
+    let payload = reorder_queue_from_state(queue, from, to, expected_revision)?;
     emit_queue_payload_changed(app, &payload);
     Ok(())
 }
