@@ -31,6 +31,7 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
   useArtwork: () => ({ artworkUrl: null, isLoading: false }),
 }));
 
+import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore";
 import { useToastStore } from "../../shared/state/toastStore";
 import SettingsModal from "./SettingsModal";
 
@@ -105,6 +106,7 @@ describe("SettingsModal storage clears", () => {
   });
 
   it("does not report all caches cleared when artwork invalidation fails", async () => {
+    const revisionBefore = useHistoryRevisionStore.getState().revision;
     mocks.invalidateArtwork.mockRejectedValueOnce(new Error("cache locked"));
     render(<SettingsModal isOpen initialTab="storage" onClose={vi.fn()} />);
 
@@ -123,7 +125,9 @@ describe("SettingsModal storage clears", () => {
           .toasts.some(
             (toast) =>
               toast.type === "error" &&
-              toast.message.includes("Couldn't clear the caches"),
+              toast.message.includes(
+                "Play history cleared, but the artwork cache couldn't be cleared",
+              ),
           ),
       ).toBe(true),
     );
@@ -133,5 +137,27 @@ describe("SettingsModal storage clears", () => {
         .toasts.some((toast) => toast.message === "All caches cleared"),
     ).toBe(false);
     expect(screen.getByText(/2 cached entries/i)).toBeTruthy();
+    // History was cleared before artwork failed, so history views invalidate.
+    expect(useHistoryRevisionStore.getState().revision).toBe(
+      revisionBefore + 1,
+    );
+  });
+
+  it("bumps the history revision after clearing play history", async () => {
+    const revisionBefore = useHistoryRevisionStore.getState().revision;
+    render(<SettingsModal isOpen initialTab="storage" onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^Clear$/i })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+
+    await waitFor(() =>
+      expect(mocks.clearPlayHistory).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(useHistoryRevisionStore.getState().revision).toBe(
+        revisionBefore + 1,
+      ),
+    );
+    expect(screen.getByText(/Cleared/i)).toBeTruthy();
   });
 });
