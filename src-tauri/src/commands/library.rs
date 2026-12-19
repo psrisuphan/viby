@@ -842,9 +842,19 @@ pub async fn scan_library(
     // A busy call must not emit events for a scan it did not start. The scan
     // runs inside the command future, so caller cancellation stops events;
     // blocking workers keep guard clones until their SQLite work finishes.
+    let started = std::time::Instant::now();
     let guard = OwnedScanGuard::acquire(&app, scan_lock.inner())?;
     let db = db.inner().clone();
-    run_guarded_library_scan(app, db, guard).await
+    let result = run_guarded_library_scan(app.clone(), db, guard).await;
+    if let Ok(payload) = &result {
+        crate::diagnostics::record_diagnostic(
+            &app,
+            crate::diagnostics::DiagnosticKind::ScanCompleted,
+            Some(crate::diagnostics::duration_ms_since(started)),
+            Some(payload.total_files as u64),
+        );
+    }
+    result
 }
 
 async fn run_guarded_library_scan(
