@@ -52,6 +52,9 @@ const isPlatformSensitive = (path) =>
   path.startsWith("src-tauri/src/integrations/") ||
   path === "src-tauri/src/app/window_lifecycle.rs" ||
   path.startsWith("src-tauri/src/app/window_lifecycle/") ||
+  path === "src-tauri/src/app/runtime.rs" ||
+  path === "src-tauri/src/app/media_controls.rs" ||
+  path === "src-tauri/src/commands/library.rs" ||
   /^src-tauri\/tauri[^/]*\.json$/.test(path) ||
   path === "src-tauri/Cargo.toml" ||
   path === "src-tauri/Cargo.lock" ||
