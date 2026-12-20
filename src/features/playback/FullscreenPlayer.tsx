@@ -1,7 +1,6 @@
 import {
   closestCenter,
   DndContext,
-  type DragEndEvent,
   type DraggableAttributes,
   type DraggableSyntheticListeners,
   KeyboardSensor,
@@ -41,7 +40,6 @@ import {
   leaveTheaterMode,
   playQueueIndex,
   removeQueueEntry,
-  reorderQueue,
   seekTo,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
@@ -58,6 +56,7 @@ import { useSettingsStore } from "../settings/settingsStore";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
+import { queueSortableId, useQueueReorder } from "./useQueueReorder";
 import { useTransportControls } from "./useTransportControls";
 import { useVolumeInteraction } from "./useVolumeInteraction";
 import VisualizerSeekBar from "./VisualizerSeekBar";
@@ -284,7 +283,6 @@ export default function FullscreenPlayer({
   const audioPath = usePlayerStore((s) => s.audioPath);
   const tracks = useQueueStore((s) => s.tracks);
   const entryIds = useQueueStore((s) => s.entryIds);
-  const queueRevision = useQueueStore((s) => s.revision);
   const currentIndex = useQueueStore((s) => s.currentIndex);
   const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
   const prefersReducedMotion = usePrefersReducedMotion();
@@ -368,19 +366,9 @@ export default function FullscreenPlayer({
       failureMessage: "Couldn't clear upcoming tracks.",
     });
 
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (over && active.id !== over.id) {
-      const oldIdx = parseInt((active.id as string).split("-").pop()!, 10);
-      const newIdx = parseInt((over.id as string).split("-").pop()!, 10);
-      void runActionWithFeedback(
-        () => reorderQueue(oldIdx, newIdx, queueRevision),
-        {
-          failureMessage: "Could not reorder the queue.",
-        },
-      );
-    }
-  };
+  const { onDragStart, onDragEnd, onDragCancel } = useQueueReorder(
+    "Could not reorder the queue.",
+  );
   const queueScrollRef = useRef<HTMLDivElement>(null);
   const upNextListRef = useRef<HTMLDivElement>(null);
   const [queueScrollMargin, setQueueScrollMargin] = useState(0);
@@ -406,7 +394,9 @@ export default function FullscreenPlayer({
     .map((virtualRow) => {
       const actualIdx = upNextStart + virtualRow.index;
       const track = tracks[actualIdx];
-      return track ? `${track.id}-${actualIdx}` : null;
+      return track
+        ? queueSortableId(entryIds[actualIdx], track.id, actualIdx)
+        : null;
     })
     .filter((id): id is string => id !== null);
 
@@ -668,7 +658,9 @@ export default function FullscreenPlayer({
                   <DndContext
                     sensors={sensors}
                     collisionDetection={closestCenter}
-                    onDragEnd={handleDragEnd}
+                    onDragStart={onDragStart}
+                    onDragEnd={onDragEnd}
+                    onDragCancel={onDragCancel}
                     autoScroll={false}
                   >
                     <SortableContext
@@ -686,7 +678,11 @@ export default function FullscreenPlayer({
                           const actualIdx = upNextStart + vRow.index;
                           const track = tracks[actualIdx];
                           if (!track) return null;
-                          const id = `${track.id}-${actualIdx}`;
+                          const id = queueSortableId(
+                            entryIds[actualIdx],
+                            track.id,
+                            actualIdx,
+                          );
                           return (
                             <VirtualSortableFsQueueItem
                               key={id}

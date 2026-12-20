@@ -16,7 +16,6 @@ import {
   clearUpNext,
   playQueueIndex,
   removeQueueEntry,
-  reorderQueue,
 } from "../../infrastructure/ipc/tauri";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
@@ -25,12 +24,12 @@ import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
+import { queueSortableId, useQueueReorder } from "./useQueueReorder";
 import "./QueuePanel.css";
 
 import {
   closestCenter,
   DndContext,
-  type DragEndEvent,
   type DraggableAttributes,
   type DraggableSyntheticListeners,
   KeyboardSensor,
@@ -211,7 +210,6 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
   const isHomeOverlay = !compact && activeSection === "home";
   const tracks = useQueueStore((s) => s.tracks);
   const entryIds = useQueueStore((s) => s.entryIds);
-  const queueRevision = useQueueStore((s) => s.revision);
   const currentIndex = useQueueStore((s) => s.currentIndex);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
@@ -289,7 +287,9 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
     .map((virtualRow) => {
       const actualIdx = upNextStart + virtualRow.index;
       const track = tracks[actualIdx];
-      return track ? `${track.id}-${actualIdx}` : null;
+      return track
+        ? queueSortableId(entryIds[actualIdx], track.id, actualIdx)
+        : null;
     })
     .filter((id): id is string => id !== null);
 
@@ -335,24 +335,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
       failureMessage: "Couldn't play this queued track.",
     });
 
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (over && active.id !== over.id) {
-      const oldIdxStr = (active.id as string).split("-").pop();
-      const newIdxStr = (over.id as string).split("-").pop();
-      if (oldIdxStr && newIdxStr) {
-        void runActionWithFeedback(
-          () =>
-            reorderQueue(
-              parseInt(oldIdxStr, 10),
-              parseInt(newIdxStr, 10),
-              queueRevision,
-            ),
-          { failureMessage: "Couldn't reorder the queue." },
-        );
-      }
-    }
-  };
+  const { onDragStart, onDragEnd, onDragCancel } = useQueueReorder();
 
   return (
     <aside
@@ -512,7 +495,9 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
               <DndContext
                 sensors={sensors}
                 collisionDetection={closestCenter}
-                onDragEnd={handleDragEnd}
+                onDragStart={onDragStart}
+                onDragEnd={onDragEnd}
+                onDragCancel={onDragCancel}
                 autoScroll={false}
               >
                 <SortableContext
@@ -531,7 +516,11 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                       const actualIdx = upNextStart + virtualRow.index;
                       const track = tracks[actualIdx];
                       if (!track) return null;
-                      const id = `${track.id}-${actualIdx}`;
+                      const id = queueSortableId(
+                        entryIds[actualIdx],
+                        track.id,
+                        actualIdx,
+                      );
 
                       return (
                         <VirtualSortableQueueItemRow
