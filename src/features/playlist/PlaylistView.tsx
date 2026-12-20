@@ -8,7 +8,7 @@ import {
   Shuffle,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useUiStore } from "../../app/state/uiStore";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
 import {
@@ -30,9 +30,11 @@ import {
 } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { randomIndex } from "../../shared/utils/randomize";
+import { useLibraryStore } from "../library/libraryStore";
 import SongTable from "../library/SongTable";
 import { useSettingsStore } from "../settings/settingsStore";
 import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
+import { usePlaylistRevisionStore } from "./playlistRevisionStore";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
 import "./PlaylistView.css";
 
@@ -41,6 +43,8 @@ type PlaylistLoad = {
   playlistId: string;
   status: "loading" | "ready" | "error";
   entries: PlaylistEntry[];
+  revision: number;
+  scanEpoch: number;
 };
 const EMPTY_ENTRIES: PlaylistEntry[] = [];
 
@@ -169,6 +173,18 @@ function PlaylistArtwork({ tracks }: { tracks: Track[] }) {
 export default function PlaylistView() {
   const activePlaylist = useUiStore((s) => s.activePlaylist);
   const playlistId = activePlaylist?.id;
+  const revision = usePlaylistRevisionStore((s) =>
+    playlistId ? (s.revisions[playlistId] ?? 0) : 0,
+  );
+  const isScanning = useLibraryStore((s) => s.isScanning);
+  const [scanEpoch, setScanEpoch] = useState(0);
+  const wasScanningRef = useRef(isScanning);
+  // A completed rescan can change entries, so reload once when scanning ends.
+  useEffect(() => {
+    const wasScanning = wasScanningRef.current;
+    wasScanningRef.current = isScanning;
+    if (wasScanning && !isScanning) setScanEpoch((epoch) => epoch + 1);
+  }, [isScanning]);
   const addToast = useToastStore((s) => s.addToast);
   const [load, setLoad] = useState<PlaylistLoad | null>(null);
   const [menuPos, setMenuPos] = useState<{
@@ -191,18 +207,36 @@ export default function PlaylistView() {
     let isCurrent = true;
 
     if (playlistId) {
-      setLoad({ playlistId, status: "loading", entries: [] });
+      setLoad({
+        playlistId,
+        status: "loading",
+        entries: [],
+        revision,
+        scanEpoch,
+      });
       getPlaylistEntries(playlistId)
         .then((entries) => {
           if (isCurrent) {
-            setLoad({ playlistId, status: "ready", entries });
+            setLoad({
+              playlistId,
+              status: "ready",
+              entries,
+              revision,
+              scanEpoch,
+            });
           }
         })
         .catch((err) => {
           if (isCurrent) {
             console.error("Failed to fetch playlist tracks:", err);
             notifyActionFailure(err, "Couldn't load songs in this playlist.");
-            setLoad({ playlistId, status: "error", entries: [] });
+            setLoad({
+              playlistId,
+              status: "error",
+              entries: [],
+              revision,
+              scanEpoch,
+            });
           }
         });
     }
@@ -210,16 +244,25 @@ export default function PlaylistView() {
     return () => {
       isCurrent = false;
     };
-  }, [playlistId]);
+  }, [playlistId, revision, scanEpoch]);
 
   const currentLoad =
     activePlaylist && load?.playlistId === activePlaylist.id ? load : null;
+  // A load captured before the latest mutation/rescan is stale: block actions
+  // until the reload for the current revision lands.
+  const loadIsCurrent =
+    !!currentLoad &&
+    currentLoad.revision === revision &&
+    currentLoad.scanEpoch === scanEpoch;
   const isLoading =
-    !!activePlaylist && (!currentLoad || currentLoad.status === "loading");
+    !!activePlaylist && (!loadIsCurrent || currentLoad?.status === "loading");
   const entries =
-    currentLoad?.status === "ready" ? currentLoad.entries : EMPTY_ENTRIES;
+    loadIsCurrent && currentLoad?.status === "ready"
+      ? currentLoad.entries
+      : EMPTY_ENTRIES;
   const tracks = useMemo(() => entries.map((entry) => entry.track), [entries]);
-  const canPlay = currentLoad?.status === "ready" && tracks.length > 0;
+  const canPlay =
+    loadIsCurrent && currentLoad?.status === "ready" && tracks.length > 0;
 
   const handleDeletePlaylist = async () => {
     if (activePlaylist && (await deleteSavedPlaylist(activePlaylist))) {

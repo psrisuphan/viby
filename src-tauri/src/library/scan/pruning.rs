@@ -1,5 +1,8 @@
 //! Pruning: remove stale tracks only under roots with sufficient evidence.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+
 use crate::error::AppError;
 use crate::library::database::Database;
 use crate::models::ScanIssue;
@@ -10,6 +13,7 @@ pub(crate) fn prune_scanned_roots(
     audio_empty_subtrees: &[String],
     folder_errors: &[ScanIssue],
     file_errors: &[ScanIssue],
+    seen_canonical_targets: &HashSet<PathBuf>,
 ) -> Result<usize, AppError> {
     let roots_without_file_errors: Vec<_> = scanned_roots
         .iter()
@@ -28,6 +32,7 @@ pub(crate) fn prune_scanned_roots(
         &roots_without_file_errors,
         audio_empty_subtrees,
         &failed_roots,
+        seen_canonical_targets,
     )
     .map_err(AppError::from)
 }

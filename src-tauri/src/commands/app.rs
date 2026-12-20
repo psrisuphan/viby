@@ -3,7 +3,6 @@ use tauri::{AppHandle, State};
 use crate::NativeWindowTheme;
 use crate::app::state::RendererLifecycleState;
 use crate::audio::player::AudioPlayer;
-use crate::integrations::discord::DiscordRpcState;
 use crate::{DiscordRpcQualityEnabled, PresenceState};
 
 #[tauri::command]
@@ -18,10 +17,9 @@ pub fn set_discord_rpc_enabled(
     app: AppHandle,
     enabled: bool,
     rpc_enabled: State<'_, PresenceState>,
-    rpc: State<'_, DiscordRpcState>,
     player: State<'_, AudioPlayer>,
 ) {
-    crate::app::set_discord_rpc_enabled(app, enabled, rpc_enabled, rpc, player);
+    crate::app::set_discord_rpc_enabled(app, enabled, rpc_enabled, player);
 }
 
 #[tauri::command]

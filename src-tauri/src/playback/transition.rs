@@ -279,7 +279,7 @@ pub(crate) fn playback_ipc_ingress_ticket(
     tickets: &PlaybackTransitionTickets,
     command: &str,
 ) -> Option<PlaybackTransitionTicket> {
-    matches!(command, "play_track" | "play_tracks").then(|| tickets.issue_play())
+    matches!(command, "play_track" | "play_tracks" | "play_album").then(|| tickets.issue_play())
 }
 
 pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(

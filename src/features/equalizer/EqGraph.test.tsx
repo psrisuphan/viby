@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ vi.mock("../../infrastructure/ipc/tauri", () => ({
   calculateEqResponseBackend: mocks.calculateEqResponseBackend,
 }));
 
+import { usePlayerStore } from "../playback/playerStore";
 import EqGraph from "./EqGraph";
 
 const RESPONSE_LENGTH = 360;
@@ -22,6 +23,7 @@ function renderGraph(gains: number[]) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, "error").mockImplementation(() => {});
+  usePlayerStore.setState({ sampleRate: undefined });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -70,5 +72,26 @@ describe("EqGraph response calculation failures", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Couldn't calculate EQ response.");
     expect(alert.textContent).not.toContain("previous curve");
+  });
+
+  it("calculates the response at the current track's sample rate (S11)", async () => {
+    mocks.calculateEqResponseBackend.mockResolvedValue(goodResponse());
+    usePlayerStore.setState({ sampleRate: 44100 });
+
+    renderGraph([1, 0]);
+
+    await waitFor(() =>
+      expect(mocks.calculateEqResponseBackend).toHaveBeenCalledWith(
+        expect.objectContaining({ sampleRate: 44100 }),
+      ),
+    );
+
+    // A track/rate change redraws at the new rate.
+    act(() => usePlayerStore.setState({ sampleRate: 96000 }));
+    await waitFor(() =>
+      expect(mocks.calculateEqResponseBackend).toHaveBeenCalledWith(
+        expect.objectContaining({ sampleRate: 96000 }),
+      ),
+    );
   });
 });

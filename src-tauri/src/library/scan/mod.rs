@@ -22,6 +22,8 @@ pub(crate) use runner::run_guarded_library_scan_with;
 pub(crate) use summary::{ScanEvent, ScanSummary};
 
 #[cfg(test)]
+pub(crate) use admission::collect_scan_candidates;
+#[cfg(test)]
 pub(crate) use discovery::scan_folders;
 #[cfg(test)]
 pub(crate) use guard::run_guarded_worker;

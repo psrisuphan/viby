@@ -1,12 +1,17 @@
 //! Audio preparation and queue handoff for playback starts.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use tauri::{AppHandle, Manager};
 
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
-use crate::library::{database::Database, metadata, play_history::PlayHistoryWriter, scanner};
+use crate::library::{
+    database::Database, metadata, path_identity, play_history::PlayHistoryWriter, scanner,
+};
 use crate::models::{QueuePayload, Track};
 
 use super::events::emit_queue_payload_changed;
@@ -74,6 +79,36 @@ fn validate_and_prepare_play_tracks<Prepared>(
     let track_path = plan.tracks[plan.start_index].file_path.clone();
     let prepared = prepare(&track_path).map_err(AppError::Other)?;
     Ok((plan, track_path, prepared))
+}
+
+/// Resolve an album's ordered track IDs from the DB. Runs inside the album
+/// play prepare step, after the ingress ticket has been issued, so a newer
+/// play/stop/album command supersedes this resolution instead of racing it.
+fn resolve_play_album_track_ids(
+    db: &Database,
+    album: &str,
+    album_artist: &str,
+) -> Result<Vec<String>, AppError> {
+    let tracks = db
+        .get_tracks_by_album_and_artist(album, album_artist)
+        .map_err(AppError::from)?;
+    if tracks.is_empty() {
+        return Err(AppError::Other(format!(
+            "Album \"{album}\" by \"{album_artist}\" has no tracks to play"
+        )));
+    }
+    Ok(tracks.into_iter().map(|track| track.id).collect())
+}
+
+fn validate_and_prepare_play_album<Prepared>(
+    db: &Database,
+    album: &str,
+    album_artist: &str,
+    shuffle: bool,
+    prepare: impl FnOnce(&str) -> Result<Prepared, String>,
+) -> Result<(PlayTracksPlan, String, Prepared), AppError> {
+    let track_ids = resolve_play_album_track_ids(db, album, album_artist)?;
+    validate_and_prepare_play_tracks(db, &track_ids, 0, shuffle, prepare)
 }
 
 fn replace_queue_for_play_tracks(queue: &mut PlaybackQueue, plan: PlayTracksPlan) {
@@ -209,6 +244,55 @@ pub(crate) async fn play_track_with_ticket(
     .await?
 }
 
+fn commit_prepared_play_tracks(
+    app: &AppHandle,
+    ticket: PlaybackTransitionTicket,
+    plan: PlayTracksPlan,
+    prepared_path: String,
+    prepared_source: crate::audio::decoder::SymphoniaDecoder,
+    history_source: &str,
+) -> Result<(), AppError> {
+    let player = app.state::<AudioPlayer>();
+    let queue = app.state::<QueueState>();
+    let db = app.state::<Database>();
+    let selected = &plan.tracks[plan.start_index];
+    if selected.file_path != prepared_path {
+        return Err(AppError::Other(
+            "Selected track changed while audio was being prepared; retry playback".to_string(),
+        ));
+    }
+    let track_eq_override = track_eq_override_for_play(&db, &selected.id);
+    let track = plan.tracks[plan.start_index].clone();
+    let track_id = track.id.clone();
+    let path = track.file_path.clone();
+    let mut queue = queue
+        .0
+        .lock()
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    let payload = apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
+        let loaded = PLAYBACK_TRANSITION_TICKETS
+            .commit_source_with_load(ticket, || {
+                player.load_prepared_track(
+                    &path,
+                    selected.clone(),
+                    prepared_source,
+                    track_eq_override,
+                    ticket,
+                )
+            })
+            .map_err(AppError::Other)?;
+        Ok(loaded.is_some())
+    })?;
+    drop(queue);
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+
+    record_play(&app.state::<PlayHistoryWriter>(), &track_id, history_source);
+    emit_queue_payload_changed(app, &payload);
+    Ok(())
+}
+
 pub(crate) async fn play_tracks_with_ticket(
     track_ids: Vec<String>,
     start_index: usize,
@@ -217,8 +301,6 @@ pub(crate) async fn play_tracks_with_ticket(
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
     run_playback_blocking(move || {
-        let player = app.state::<AudioPlayer>();
-        let queue = app.state::<QueueState>();
         let db = app.state::<Database>();
 
         let _ = run_latest_prepare_and_apply_with_tickets(
@@ -238,48 +320,152 @@ pub(crate) async fn play_tracks_with_ticket(
             },
             |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
             |(_, plan, prepared_path, prepared_source)| {
-                let selected = &plan.tracks[plan.start_index];
-                if selected.file_path != prepared_path {
-                    return Err(AppError::Other(
-                        "Selected track changed while audio was being prepared; retry playback"
-                            .to_string(),
-                    ));
-                }
-                let track_eq_override = track_eq_override_for_play(&db, &selected.id);
-                let track = plan.tracks[plan.start_index].clone();
-                let track_id = track.id.clone();
-                let path = track.file_path.clone();
-                let mut queue = queue
-                    .0
-                    .lock()
-                    .map_err(|error| AppError::Other(error.to_string()))?;
-                let payload = apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
-                    let loaded = PLAYBACK_TRANSITION_TICKETS
-                        .commit_source_with_load(ticket, || {
-                            player.load_prepared_track(
-                                &path,
-                                selected.clone(),
-                                prepared_source,
-                                track_eq_override,
-                                ticket,
-                            )
-                        })
-                        .map_err(AppError::Other)?;
-                    Ok(loaded.is_some())
-                })?;
-                drop(queue);
-                let Some(payload) = payload else {
-                    return Ok(());
-                };
-
-                record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_tracks");
-                emit_queue_payload_changed(&app, &payload);
-                Ok(())
+                commit_prepared_play_tracks(
+                    &app,
+                    ticket,
+                    plan,
+                    prepared_path,
+                    prepared_source,
+                    "play_tracks",
+                )
             },
         )?;
         Ok(())
     })
     .await?
+}
+
+/// Play an album by name + album artist as one use case. The caller issues
+/// the transition ticket at IPC ingress before this resolves any tracks, so
+/// a newer play/stop/album command always supersedes this request even if
+/// it finishes resolving and preparing first.
+pub(crate) async fn play_album_with_ticket(
+    album: String,
+    album_artist: String,
+    shuffle: bool,
+    app: tauri::AppHandle,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    run_playback_blocking(move || {
+        let db = app.state::<Database>();
+
+        let _ = run_latest_prepare_and_apply_with_tickets(
+            &PLAYBACK_TRANSITION_TICKETS,
+            ticket,
+            || {
+                db.wait_for_track_rows_idle();
+                let epoch = db.track_rows_epoch();
+                let (plan, prepared_path, prepared_source) = validate_and_prepare_play_album(
+                    &db,
+                    &album,
+                    &album_artist,
+                    shuffle,
+                    crate::audio::decoder::open_track,
+                )?;
+                Ok((epoch, plan, prepared_path, prepared_source))
+            },
+            |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+            |(_, plan, prepared_path, prepared_source)| {
+                commit_prepared_play_tracks(
+                    &app,
+                    ticket,
+                    plan,
+                    prepared_path,
+                    prepared_source,
+                    "play_album",
+                )
+            },
+        )?;
+        Ok(())
+    })
+    .await?
+}
+
+/// Resolve opened files to indexed tracks by lexical identity, falling back
+/// to canonical-alias matching for opens that arrive under a different
+/// spelling than the scanned one (for example the real target of a symlinked
+/// library folder opened from a file manager).
+///
+/// The caller-provided lexical path is tried first, then the canonical path
+/// (the fast path when the input is already canonical and indexed), then —
+/// only on a miss — a lazily built index of stored track paths grouped by
+/// canonical target, built once per opened batch. Duplicate aliases for one
+/// physical file resolve through the same direct-spelling preference as scan
+/// admission (see [`path_identity::preferred_spelling`]).
+struct OpenedFileLookup<'a> {
+    db: &'a Database,
+    canonical_targets: path_identity::CanonicalTargetCache,
+    aliases_by_target: Option<HashMap<PathBuf, Vec<Track>>>,
+}
+
+impl<'a> OpenedFileLookup<'a> {
+    fn new(db: &'a Database) -> Self {
+        Self {
+            db,
+            canonical_targets: path_identity::CanonicalTargetCache::default(),
+            aliases_by_target: None,
+        }
+    }
+
+    fn find_indexed(
+        &mut self,
+        lexical_path: &Path,
+        canonical_path: &Path,
+    ) -> Result<Option<Track>, AppError> {
+        let lexical = lexical_path.to_string_lossy();
+        if let Some(track) = self
+            .db
+            .get_track_by_path(&lexical)
+            .map_err(AppError::from)?
+        {
+            return Ok(Some(track));
+        }
+        let canonical = canonical_path.to_string_lossy().into_owned();
+        if canonical.as_str() != lexical.as_ref()
+            && let Some(track) = self
+                .db
+                .get_track_by_path(&canonical)
+                .map_err(AppError::from)?
+        {
+            return Ok(Some(track));
+        }
+        if self.aliases_by_target.is_none() {
+            self.aliases_by_target = Some(Self::build_alias_index(
+                self.db,
+                &mut self.canonical_targets,
+            )?);
+        }
+        Ok(self
+            .aliases_by_target
+            .as_ref()
+            .and_then(|by_target| by_target.get(canonical_path))
+            .and_then(|candidates| preferred_alias_track(candidates, canonical_path))
+            .cloned())
+    }
+
+    fn build_alias_index(
+        db: &Database,
+        canonical_targets: &mut path_identity::CanonicalTargetCache,
+    ) -> Result<HashMap<PathBuf, Vec<Track>>, AppError> {
+        let mut by_target: HashMap<PathBuf, Vec<Track>> = HashMap::new();
+        for track in db.get_all_tracks().map_err(AppError::from)? {
+            if let Some(target) = canonical_targets.target(Path::new(&track.file_path)) {
+                by_target.entry(target).or_default().push(track);
+            }
+        }
+        Ok(by_target)
+    }
+}
+
+fn preferred_alias_track<'a>(
+    candidates: &'a [Track],
+    canonical_target: &Path,
+) -> Option<&'a Track> {
+    let preferred = path_identity::preferred_spelling(
+        candidates.iter().map(|track| track.file_path.as_str()),
+        canonical_target,
+    )?;
+    candidates.iter().find(|track| track.file_path == preferred)
 }
 
 // Called by the dedicated OpenFilesWorker in app/bootstrap.rs; keep file association and
@@ -312,27 +498,31 @@ fn open_audio_files_inner(
             let epoch = db.track_rows_epoch();
             let mut seen = HashSet::new();
             let mut tracks = Vec::new();
+            let mut opened_lookup = OpenedFileLookup::new(&db);
 
             for path in &paths {
-                let Ok(path) = path.canonicalize() else {
+                let Ok(canonical_path) = path.canonicalize() else {
                     continue;
                 };
-                if !path.is_file() || !scanner::is_audio_file(&path) {
+                if !canonical_path.is_file() || !scanner::is_audio_file(&canonical_path) {
                     continue;
                 }
-                let path = path.to_string_lossy().into_owned();
-                if !seen.insert(path.clone()) {
+                let canonical = canonical_path.to_string_lossy().into_owned();
+                if !seen.insert(canonical.clone()) {
                     continue;
                 }
 
-                let existing = db.get_track_by_path(&path).map_err(AppError::from)?;
+                // Lexical identity first, then canonical, then alias; the
+                // indexed track keeps its stored file_path for decoding
+                // below, so symlink spellings never re-key the track.
+                let existing = opened_lookup.find_indexed(path, &canonical_path)?;
                 let (track, indexed) = if let Some(track) = existing {
                     (track, true)
                 } else {
-                    let metadata = match metadata::extract_metadata_no_artwork(&path) {
+                    let metadata = match metadata::extract_metadata_no_artwork(&canonical) {
                         Ok(metadata) => metadata,
                         Err(error) => {
-                            eprintln!("[Viby] Could not open {path}: {error}");
+                            eprintln!("[Viby] Could not open {canonical}: {error}");
                             continue;
                         }
                     };

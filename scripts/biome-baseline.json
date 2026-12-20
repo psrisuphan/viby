@@ -1,6 +1,6 @@
 {
   "baselineCommit": "29eab23b397a44b7f6a05b7133ccd843e16da7ed",
-  "biomeVersion": "2.6.10",
+  "biomeVersion": "2.6.11",
   "diagnosticsByFile": {
     ".github/labeler.yml": {
       "format": 1

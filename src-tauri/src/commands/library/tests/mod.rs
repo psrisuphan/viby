@@ -23,7 +23,7 @@ use crate::library::scan::{
 use crate::models::{ScanIssue, ScanPayload, ScanRootOutcome, ScanRootStatus, ScanStatus, Track};
 use crate::{ArtworkCache, ScanLock};
 use image::{DynamicImage, ImageFormat};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Cursor;
 use std::path::Path;

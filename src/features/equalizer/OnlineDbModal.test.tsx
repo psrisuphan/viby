@@ -134,3 +134,74 @@ describe("OnlineDbModal", () => {
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 });
+it("pass2 failed manifest load cannot report a usable database", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.downloadDatabase.mockResolvedValue(20);
+  mocks.fetchManifest.mockRejectedValue(new Error("manifest read failed"));
+  render(
+    <OnlineDbModal isOpen onClose={vi.fn()} onMeasurementAdded={vi.fn()} />,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /Download Database/i }));
+  });
+  expect(useToastStore.getState().toasts.map((t) => t.type)).toEqual(["error"]);
+});
+
+it("reports a usable database only after the manifest loads", async () => {
+  mocks.downloadDatabase.mockResolvedValue(20);
+  mocks.fetchManifest.mockResolvedValue([
+    { id: "s::A", brand: "Brand", name: "A", price: null, source: "s" },
+  ]);
+  render(
+    <OnlineDbModal isOpen onClose={vi.fn()} onMeasurementAdded={vi.fn()} />,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /Download Database/i }));
+  });
+  expect(useToastStore.getState().toasts.map((t) => t.type)).toEqual([
+    "success",
+  ]);
+  expect(
+    screen.getByPlaceholderText("Search brand, model, or source..."),
+  ).toBeTruthy();
+});
+
+it("retries the manifest on reopen without downloading again", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.downloadDatabase.mockResolvedValue(20);
+  mocks.fetchManifest
+    .mockRejectedValueOnce(new Error("manifest read failed"))
+    .mockResolvedValue([
+      { id: "s::A", brand: "Brand", name: "A", price: null, source: "s" },
+    ]);
+  const { rerender } = render(
+    <OnlineDbModal isOpen onClose={vi.fn()} onMeasurementAdded={vi.fn()} />,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /Download Database/i }));
+  });
+  expect(useToastStore.getState().toasts.map((t) => t.type)).toEqual(["error"]);
+  expect(mocks.downloadDatabase).toHaveBeenCalledTimes(1);
+
+  mocks.isDatabaseDownloaded.mockResolvedValue(true);
+  rerender(
+    <OnlineDbModal
+      isOpen={false}
+      onClose={vi.fn()}
+      onMeasurementAdded={vi.fn()}
+    />,
+  );
+  rerender(
+    <OnlineDbModal isOpen onClose={vi.fn()} onMeasurementAdded={vi.fn()} />,
+  );
+
+  const searchInput = await screen.findByPlaceholderText(
+    "Search brand, model, or source...",
+  );
+  await act(async () => {
+    fireEvent.change(searchInput, { target: { value: "Brand" } });
+  });
+  expect(screen.getByText("Brand A")).toBeTruthy();
+  expect(mocks.fetchManifest).toHaveBeenCalledTimes(2);
+  expect(mocks.downloadDatabase).toHaveBeenCalledTimes(1);
+});

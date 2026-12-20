@@ -59,6 +59,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+const lastSetPeqCall = () =>
+  mocks.setPeq.mock.calls[mocks.setPeq.mock.calls.length - 1];
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getTargetCurves.mockResolvedValue([curve("IE Target A")]);
@@ -252,4 +255,125 @@ describe("useEqualizerEngine", () => {
     expect(useSettingsStore.getState().eqPreamp).toBe(0);
     expect(mocks.setPeq).not.toHaveBeenCalled();
   });
+});
+it("pass2 AutoEQ cannot turn processing back on after disable", async () => {
+  const pending = deferred<{ preamp: number; bands: PeqBand[] }>();
+  mocks.runAutoEqBackend.mockReturnValueOnce(pending.promise);
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => {
+    void result.current.handleAutoEq();
+  });
+  act(() => result.current.handleEnabled(false));
+  await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
+  expect(useSettingsStore.getState().eqEnabled).toBe(false);
+  expect(lastSetPeqCall()?.[0]).toBe(false);
+});
+
+it("AutoEQ applies with the latest enabled state after enable mid-run", async () => {
+  useSettingsStore.setState({ eqEnabled: false });
+  const pending = deferred<{ preamp: number; bands: PeqBand[] }>();
+  mocks.runAutoEqBackend.mockReturnValueOnce(pending.promise);
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => {
+    void result.current.handleAutoEq();
+  });
+  act(() => result.current.handleEnabled(true));
+  await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
+  expect(useSettingsStore.getState().eqEnabled).toBe(true);
+  expect(lastSetPeqCall()?.[0]).toBe(true);
+  expect(lastSetPeqCall()?.[2]).toEqual([
+    expect.objectContaining({ freq: 200, gain: 2 }),
+  ]);
+});
+
+it("AutoEQ does not push PEQ after switching to Graphic mid-run", async () => {
+  const pending = deferred<{ preamp: number; bands: PeqBand[] }>();
+  mocks.runAutoEqBackend.mockReturnValueOnce(pending.promise);
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => {
+    void result.current.handleAutoEq();
+  });
+  act(() => result.current.handleModeChange("graphic"));
+  await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
+  expect(useSettingsStore.getState().eqMode).toBe("graphic");
+  expect(useSettingsStore.getState().peqBands).toEqual([band(200, 2)]);
+  expect(mocks.setPeq).not.toHaveBeenCalled();
+});
+
+it("pass2 stale preset references must not silently discard AutoEQ", async () => {
+  useSettingsStore.setState({
+    selectedMeasurements: ["Measurement A", "Deleted"],
+  });
+  mocks.runAutoEqBackend.mockResolvedValue({
+    preamp: -2,
+    bands: [band(200, 2)],
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.measurements.length).toBe(1));
+  expect(result.current.missingMeasurementNames).toEqual(["Deleted"]);
+  if (!result.current.canAutoEq) return;
+  await act(async () => result.current.handleAutoEq());
+  expect(mocks.setPeq).toHaveBeenCalled();
+  expect(
+    useToastStore
+      .getState()
+      .toasts.some((toast) => toast.message.includes("Deleted")),
+  ).toBe(true);
+});
+
+it("pass2 rejects band eleven before persisting", async () => {
+  useSettingsStore.setState({
+    peqBands: Array.from({ length: 10 }, (_, i) => band(100 + i)),
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => result.current.handlePeqAdd());
+  expect(useSettingsStore.getState().peqBands.length).toBeLessThanOrEqual(10);
+});
+
+it("turning EQ off still pushes legacy over-limit bands to the backend", async () => {
+  useSettingsStore.setState({
+    peqBands: Array.from({ length: 11 }, (_, i) => band(100 + i)),
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  act(() => result.current.handleEnabled(false));
+  expect(lastSetPeqCall()?.[0]).toBe(false);
+  expect(lastSetPeqCall()?.[2]).toHaveLength(11);
+});
+
+it("pass2 rejected imports preserve confirmed settings", async () => {
+  mocks.pickEqFilterFile.mockResolvedValue({
+    name: "filter.txt",
+    content: "Preamp: -5 dB\nFilter 1: ON PK Fc 1000 Hz Gain 17 dB Q 1.4",
+  });
+  mocks.setPeq.mockRejectedValueOnce(new Error("invalid parametric EQ band"));
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  await act(async () => result.current.handleImportEq());
+  expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
+  expect(useSettingsStore.getState().eqPreamp).toBe(0);
+});
+
+it("pass2 old load does not erase newly imported measurement", async () => {
+  const pending = deferred<ReturnType<typeof curve>[]>();
+  mocks.getHeadphoneMeasurements.mockReturnValueOnce(pending.promise);
+  mocks.importHeadphoneMeasurement.mockResolvedValue(curve("B"));
+  const { result } = renderHook(() => useEqualizerEngine());
+  await act(async () => result.current.handleImportMeasurement());
+  await act(async () => pending.resolve([curve("Measurement A")]));
+  expect(result.current.measurements.map((c) => c.name)).toContain("B");
+});
+
+it("old load does not erase newly imported target", async () => {
+  const pending = deferred<ReturnType<typeof curve>[]>();
+  mocks.getTargetCurves.mockReturnValueOnce(pending.promise);
+  mocks.importTargetCurve.mockResolvedValue(curve("B"));
+  const { result } = renderHook(() => useEqualizerEngine());
+  await act(async () => result.current.handleImportTarget());
+  await act(async () => pending.resolve([curve("IE Target A")]));
+  expect(result.current.targets.map((c) => c.name)).toContain("B");
 });

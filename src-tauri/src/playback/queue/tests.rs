@@ -643,3 +643,153 @@ fn add_when_finished_keeps_current_index_none() {
     assert_eq!(q.current_index, None);
     assert_eq!(q.tracks[1].id, "2");
 }
+
+#[test]
+fn entry_snapshots_distinguish_duplicate_occurrences() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("a", "A"));
+    q.add(make_track("x", "X"));
+    q.add(make_track("b", "B"));
+    q.add(make_track("x", "X"));
+
+    let (first_entry, first_track) = q.entry_snapshot_at_play_order(1).unwrap();
+    let (second_entry, second_track) = q.entry_snapshot_at_play_order(3).unwrap();
+    assert_ne!(first_entry, second_entry);
+    assert_eq!(first_track.id, second_track.id);
+    assert!(q.entry_snapshot_at_play_order(4).is_none());
+
+    assert_eq!(
+        q.jump_to_entry(second_entry).map(|track| track.id.as_str()),
+        Some("x")
+    );
+    assert_eq!(q.get_current_index(), Some(3));
+    assert_eq!(
+        q.entry_track_by_id(first_entry).map(|track| track.id),
+        Some("x".to_string())
+    );
+
+    q.jump_to_entry(first_entry);
+    assert_eq!(q.get_current_index(), Some(1));
+    q.remove(1);
+    assert!(q.entry_track_by_id(first_entry).is_none());
+    assert!(q.entry_track_by_id(second_entry).is_some());
+}
+
+#[test]
+fn jump_to_entry_follows_shuffle_play_order() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("a", "A"));
+    q.add(make_track("b", "B"));
+    q.add(make_track("c", "C"));
+    let (entry_a, _) = q.entry_snapshot_at_play_order(0).unwrap();
+    let (entry_c, _) = q.entry_snapshot_at_play_order(2).unwrap();
+
+    q.shuffle = true;
+    q.shuffle_indices = vec![2, 0, 1];
+    q.current_index = Some(0);
+
+    let (shuffled_entry, shuffled_track) = q.entry_snapshot_at_play_order(0).unwrap();
+    assert_eq!(shuffled_entry, entry_c);
+    assert_eq!(shuffled_track.id, "c");
+
+    assert_eq!(
+        q.jump_to_entry(entry_a).map(|track| track.id.as_str()),
+        Some("a")
+    );
+    assert_eq!(q.get_current_index(), Some(1));
+    assert_eq!(
+        q.jump_to_entry(entry_c).map(|track| track.id.as_str()),
+        Some("c")
+    );
+    assert_eq!(q.get_current_index(), Some(0));
+}
+
+#[test]
+fn clear_keeping_current_under_shuffle_keeps_playing_occurrence() {
+    let mut q = PlaybackQueue::new();
+    q.replace(vec![
+        make_track("A", "A"),
+        make_track("B", "B"),
+        make_track("C", "C"),
+    ]);
+    q.jump_to(2);
+    q.shuffle_upcoming_from_current();
+    assert_eq!(q.current().unwrap().id, "C");
+    // Play-order position 0 is natural index 2 (C); its entry ID must be
+    // the one kept, not the entry ID at natural index 0 (A).
+    let occurrence = q.entry_ids[2];
+    assert_ne!(occurrence, q.entry_ids[0]);
+
+    q.clear_keeping_current();
+
+    assert_eq!(q.len(), 1);
+    assert_eq!(q.current().map(|track| track.id.as_str()), Some("C"));
+    assert_eq!(q.entry_ids, [occurrence]);
+    assert_eq!(q.get_current_index(), Some(0));
+    assert_eq!(q.shuffle_indices, [0]);
+}
+
+#[test]
+fn clear_keeping_current_under_shuffle_keeps_duplicate_occurrence() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("1", "A"));
+    q.add(make_track("2", "B"));
+    q.add(make_track("1", "A"));
+    q.shuffle = true;
+    // Play order: second A occurrence, first A, B.
+    q.shuffle_indices = vec![2, 0, 1];
+    q.current_index = Some(0);
+    let occurrence = q.entry_ids[2];
+    assert_ne!(occurrence, q.entry_ids[0]);
+    assert_eq!(q.current().map(|track| track.id.as_str()), Some("1"));
+
+    q.clear_keeping_current();
+
+    assert_eq!(q.len(), 1);
+    assert_eq!(q.current().map(|track| track.id.as_str()), Some("1"));
+    assert_eq!(
+        q.entry_ids,
+        [occurrence],
+        "must keep the playing duplicate occurrence, not the first match"
+    );
+    assert_eq!(q.get_current_index(), Some(0));
+}
+
+#[test]
+fn clear_keeping_current_without_shuffle_keeps_current_track() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("1", "A"));
+    q.add(make_track("2", "B"));
+    q.add(make_track("3", "C"));
+    q.jump_to(1);
+    let occurrence = q.entry_ids[1];
+
+    q.clear_keeping_current();
+
+    assert_eq!(q.len(), 1);
+    assert_eq!(q.current().map(|track| track.id.as_str()), Some("2"));
+    assert_eq!(q.entry_ids, [occurrence]);
+    assert_eq!(q.get_current_index(), Some(0));
+}
+
+#[test]
+fn clear_keeping_current_without_current_clears_queue() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("1", "A"));
+    q.add(make_track("2", "B"));
+    q.current_index = None;
+    q.clear_keeping_current();
+    assert!(q.is_empty());
+    assert_eq!(q.get_current_index(), None);
+
+    // An out-of-range play-order cursor must not panic; it clears instead.
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("1", "A"));
+    q.add(make_track("2", "B"));
+    q.shuffle = true;
+    q.shuffle_indices = vec![1, 0];
+    q.current_index = Some(99);
+    q.clear_keeping_current();
+    assert!(q.is_empty());
+    assert_eq!(q.get_current_index(), None);
+}

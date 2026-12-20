@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::library::database::TrackFingerprint;
+use crate::library::metadata;
 use crate::library::path_identity;
 
 pub(crate) struct ScanCandidate {
@@ -19,7 +20,7 @@ pub(crate) fn collect_scan_candidates(
     files: Vec<String>,
     existing_by_path: &HashMap<String, TrackFingerprint>,
     canonical_targets_cache: &mut path_identity::CanonicalTargetCache,
-) -> Vec<ScanCandidate> {
+) -> (Vec<ScanCandidate>, HashSet<PathBuf>) {
     let date_added = crate::utils::current_timestamp();
     let canonical_targets: HashMap<&str, Option<PathBuf>> = files
         .iter()
@@ -29,6 +30,16 @@ pub(crate) fn collect_scan_candidates(
                 canonical_targets_cache.target(Path::new(path)),
             )
         })
+        .collect();
+    // Physical files confirmed present in this scan round. Carried into
+    // pruning (same round) so an existing row whose stored spelling still
+    // resolves to one of these targets is not pruned as lexically unseen,
+    // e.g. after a case-only rename on a case-insensitive filesystem.
+    // Canonical targets are filesystem-derived, not lowercased spellings,
+    // so distinct files on case-sensitive filesystems stay distinct.
+    let seen_canonical_targets: HashSet<PathBuf> = canonical_targets
+        .values()
+        .filter_map(|target| target.clone())
         .collect();
     // Any existing track claims its physical file regardless of which lexical
     // spelling is walked now, so a new alias never duplicates an existing ID.
@@ -96,5 +107,5 @@ pub(crate) fn collect_scan_candidates(
             }),
         }
     }
-    candidates
+    (candidates, seen_canonical_targets)
 }

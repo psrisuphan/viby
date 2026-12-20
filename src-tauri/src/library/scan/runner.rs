@@ -196,7 +196,7 @@ where
     }
 
     let reader = db.clone();
-    let (candidates, reconciled_aliases) =
+    let (candidates, reconciled_aliases, seen_canonical_targets) =
         run_guarded_worker(guard.as_ref(), "Scan preparation", move || {
             let mut canonical_targets = path_identity::CanonicalTargetCache::default();
             let plan = reader.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
@@ -217,10 +217,9 @@ where
                 .into_iter()
                 .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
                 .collect();
-            Ok::<_, AppError>((
-                collect_scan_candidates(discovery.files, &existing_by_path, &mut canonical_targets),
-                reconciled,
-            ))
+            let (candidates, seen_canonical_targets) =
+                collect_scan_candidates(discovery.files, &existing_by_path, &mut canonical_targets);
+            Ok::<_, AppError>((candidates, reconciled, seen_canonical_targets))
         })
         .await??;
     summary.removed_tracks = reconciled_aliases;
@@ -334,6 +333,7 @@ where
             &audio_empty_subtrees,
             &folder_errors,
             &file_errors,
+            &seen_canonical_targets,
         )
     })
     .await??;

@@ -150,7 +150,7 @@ Viby is built using modern, fast technologies across the stack:
 * **Format Support:** Plays supported MP3, FLAC, WAV, Ogg Vorbis, Ogg Opus (`.opus`/`.ogg`), AAC, M4A (AAC or ALAC), and AIFF files. Playback depends on the codec and container, not just the filename extension.
 * **Sound Check:** Optional per-track loudness normalization uses ReplayGain track gain and peak tags when available. Viby can analyze tracks without a usable gain tag in the background.
 * **Queue Control:** Interactive playback queue with support for shuffle, repeat configurations (off, single track, entire queue), and drag-and-drop reordering.
-* **Built-in Equalizers:** 10-band Graphic Equalizer and 8-band Parametric Equalizer with custom presets support.
+* **Built-in Equalizers:** 10-band Graphic Equalizer and 10-band Parametric Equalizer with custom presets support.
 * **AutoEQ Optimization:** Integrated AutoEQ algorithm implemented natively in Rust to generate optimized filter bands for specific headphone models and target response curves.
 * **Titlebar Music Visualizer:** Real-time visualizer EQ indicator embedded in the application titlebar, responsive to play/pause states.
 

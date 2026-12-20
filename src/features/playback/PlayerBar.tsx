@@ -52,6 +52,7 @@ function PlayerProgressBar({
 }) {
   const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
   const durationSecs = usePlaybackProgressStore((s) => s.durationSecs);
+  const generation = usePlaybackProgressStore((s) => s.generation);
   const seekPercent = usePlaybackProgressStore((s) => s.seekPercent);
   const setSeekPercent = usePlaybackProgressStore((s) => s.setSeekPercent);
   const smoothProgress =
@@ -101,6 +102,7 @@ function PlayerProgressBar({
       ariaLabel="Playback position"
       ariaValueText={`${formatTime(displayTimeSecs)} of ${formatTime(durationSecs)}`}
       disabled={!currentTrack || durationSecs <= 0}
+      pointerGeneration={`${generation}:${durationSecs}`}
       getHoverValueText={formatTime}
       onValueChange={handleSeekChange}
       onValueCommit={handleSeekCommit}
