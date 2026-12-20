@@ -51,3 +51,25 @@ export async function listen<T>(
     if (handlerSet.size === 0) browserEventHandlers.delete(event);
   };
 }
+
+export async function once<T>(
+  event: string,
+  handler: (event: { payload: T }) => void,
+): Promise<UnlistenFn> {
+  let fired = false;
+  let unlisten: UnlistenFn | undefined;
+  unlisten = await listen<T>(event, (received) => {
+    if (fired) return;
+    fired = true;
+    unlisten?.();
+    handler(received);
+  });
+  // An event emitted synchronously after registration, before the await
+  // above resolved, fires before `unlisten` is assigned; remove then.
+  if (fired) unlisten();
+  return unlisten;
+}
+
+export async function emit<T>(event: string, payload?: T): Promise<void> {
+  emitBrowserTestEvent(event, payload);
+}

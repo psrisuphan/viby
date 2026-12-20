@@ -29,6 +29,12 @@ interface AccessibleSliderProps {
   ariaValueText?: string;
   disabled?: boolean;
   title?: string;
+  /**
+   * Identity of the content the slider controls (e.g. the current track).
+   * Changing it mid-gesture cancels the active pointer session instead of
+   * committing the gesture against the new content.
+   */
+  pointerGeneration?: string | number;
   getPointerBounds?: () => DOMRect | undefined;
   getHoverValueText?: (value: number) => string;
   onValueChange: (value: number) => void;
@@ -55,6 +61,7 @@ const AccessibleSlider = forwardRef<HTMLDivElement, AccessibleSliderProps>(
       ariaValueText,
       disabled = false,
       title,
+      pointerGeneration,
       getPointerBounds,
       getHoverValueText,
       onValueChange,
@@ -73,6 +80,7 @@ const AccessibleSlider = forwardRef<HTMLDivElement, AccessibleSliderProps>(
       startingValue: value,
     });
     const pointerElementRef = useRef<HTMLDivElement | null>(null);
+    const sessionGenerationRef = useRef<string | number | undefined>(undefined);
     const keyboardValueRef = useRef<number | null>(null);
     const [hoverValue, setHoverValue] = useState<number | null>(null);
     const callbacksRef = useRef({
@@ -122,6 +130,17 @@ const AccessibleSlider = forwardRef<HTMLDivElement, AccessibleSliderProps>(
       }
     }, [disabled, max, min, cancelActivePointer]);
 
+    // The controlled content changed mid-gesture (e.g. a new track): cancel
+    // the active pointer instead of letting it commit against the new content.
+    useEffect(() => {
+      if (
+        pointerSessionRef.current.pointerId !== null &&
+        sessionGenerationRef.current !== pointerGeneration
+      ) {
+        cancelActivePointer();
+      }
+    }, [pointerGeneration, cancelActivePointer]);
+
     // An interrupted drag (unmount, disable, lost capture) reverts to the value it started from.
     useEffect(() => () => cancelActivePointer(), [cancelActivePointer]);
 
@@ -166,6 +185,7 @@ const AccessibleSlider = forwardRef<HTMLDivElement, AccessibleSliderProps>(
         return;
       }
       pointerElementRef.current = event.currentTarget;
+      sessionGenerationRef.current = pointerGeneration;
       onInteractionChange?.(true);
       const next = valueFromPointer(event);
       onValueChange(next);
@@ -178,6 +198,10 @@ const AccessibleSlider = forwardRef<HTMLDivElement, AccessibleSliderProps>(
           !event.currentTarget.hasPointerCapture(event.pointerId)
         )
           return;
+        if (sessionGenerationRef.current !== pointerGeneration) {
+          finishPointerSession(event.pointerId, { kind: "cancel" });
+          return;
+        }
         event.preventDefault();
         if (disabled) return;
         const next = valueFromPointer(event);
@@ -194,7 +218,11 @@ const AccessibleSlider = forwardRef<HTMLDivElement, AccessibleSliderProps>(
       cancelled: boolean,
     ) => {
       if (pointerSessionRef.current.pointerId !== event.pointerId) return;
-      const wasCancelled = cancelled || disabled || max <= min;
+      const wasCancelled =
+        cancelled ||
+        disabled ||
+        max <= min ||
+        sessionGenerationRef.current !== pointerGeneration;
       if (wasCancelled) {
         finishPointerSession(event.pointerId, { kind: "cancel" });
         return;

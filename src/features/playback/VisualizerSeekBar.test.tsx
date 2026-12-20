@@ -76,6 +76,55 @@ describe("VisualizerSeekBar", () => {
     vi.restoreAllMocks();
   });
 
+  it("pass2 gesture from a previous track cannot seek a new one", () => {
+    const { getByRole, rerender } = renderBar();
+    const slider = getByRole("slider");
+    fireEvent.pointerDown(slider, { ...POINTER, clientX: 50 });
+    const seekB = vi.fn();
+    rerender(
+      <VisualizerSeekBar
+        progress={0}
+        durationSecs={240}
+        isPlaying={false}
+        onSeek={seekB}
+        onDragProgress={onDragProgress}
+        simple={false}
+        barCount={46}
+        barGapMultiplier={2}
+        wrapperClassName="mini-vis-wrap"
+        canvasClassName="mini-visualizer"
+        redrawOnThemeChange
+      />,
+    );
+    fireEvent.pointerUp(slider, { ...POINTER, clientX: 80 });
+    expect(seekB).not.toHaveBeenCalled();
+  });
+
+  it("a generation change with equal duration also cancels the gesture", () => {
+    const bar = (generation: number, seek: typeof onSeek) => (
+      <VisualizerSeekBar
+        progress={0.25}
+        durationSecs={100}
+        generation={generation}
+        isPlaying={false}
+        onSeek={seek}
+        onDragProgress={onDragProgress}
+        simple={false}
+        barCount={46}
+        barGapMultiplier={2}
+        wrapperClassName="mini-vis-wrap"
+        canvasClassName="mini-visualizer"
+        redrawOnThemeChange
+      />
+    );
+    const { getByRole, rerender } = render(bar(1, onSeek));
+    const slider = getByRole("slider");
+    fireEvent.pointerDown(slider, { ...POINTER, clientX: 50 });
+    const seekB = vi.fn();
+    rerender(bar(2, seekB));
+    fireEvent.pointerUp(slider, { ...POINTER, clientX: 80 });
+    expect(seekB).not.toHaveBeenCalled();
+  });
   it("renders the canvas slider with the playback position aria text", () => {
     const { container, getByRole } = renderBar();
     const slider = getByRole("slider", { name: "Playback position" });

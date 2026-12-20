@@ -94,3 +94,385 @@ fn commit_selected_track_reads_eq_override_without_sqlite_lookup() {
     assert_eq!(eq_override.updated_at, saved_override.updated_at);
     let _ = std::fs::remove_file(prefs_path);
 }
+
+// Regression tests for review finding S2: selecting an unopenable queue entry
+// must not stop the current track. The fixture plays A (cursor 0) with B and
+// C queued, using the same no-audio-thread player harness as the start tests,
+// plus a real history writer over an in-memory database.
+
+use crate::audio::player::{AudioCommand, AudioPlayer};
+use crate::library::database::Database;
+use crate::library::play_history::PlayHistoryWriter;
+use crate::models::{QueuePositionPayload, Track};
+use crate::playback::queue::{PlaybackQueue, QueueState};
+use crate::playback::transition::test_support::serialize_playback_transition_test;
+use crate::playback::transition::{PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+struct QueueIndexHarness {
+    db: Database,
+    player: Arc<AudioPlayer>,
+    commands: mpsc::Receiver<AudioCommand>,
+    queue: Arc<QueueState>,
+    history: Arc<PlayHistoryWriter>,
+}
+
+/// Blocked-preparation thread plus its release channels and observers.
+type BlockedPlay = (
+    JoinHandle<Result<(), AppError>>,
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    Arc<Mutex<Vec<QueuePositionPayload>>>,
+    Arc<AtomicUsize>,
+);
+
+fn queue_index_track(id: &str, file_path: String) -> Track {
+    Track {
+        id: id.to_string(),
+        title: format!("Track {id}"),
+        artist: "Artist".to_string(),
+        album: "Album".to_string(),
+        album_artist: "Artist".to_string(),
+        genre: String::new(),
+        year: None,
+        track_number: None,
+        disc_number: None,
+        duration_secs: 180.0,
+        file_path,
+        file_size: 0,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        normalization_source: None,
+        file_modified_unix: None,
+        date_added: "2024-01-01T00:00:00Z".to_string(),
+    }
+}
+
+fn queue_index_harness(c_path: String) -> QueueIndexHarness {
+    let db = Database::open(":memory:").expect("open database");
+    let track_a = queue_index_track("a", "/music/a.wav".to_string());
+    let track_b = queue_index_track("b", "/music/b.wav".to_string());
+    let track_c = queue_index_track("c", c_path);
+    for track in [&track_a, &track_b, &track_c] {
+        db.upsert_track(track).expect("seed track");
+    }
+
+    let (player, commands) = AudioPlayer::new_for_test();
+    player.seed_current_track_for_tests(track_a.clone(), 12.0);
+    player.seed_playing_state_for_tests(true);
+
+    let mut queue = PlaybackQueue::new();
+    queue.add(track_a);
+    queue.add(track_b);
+    queue.add(track_c);
+    queue.jump_to(0);
+
+    QueueIndexHarness {
+        db: db.clone(),
+        player: Arc::new(player),
+        commands,
+        queue: Arc::new(QueueState(Mutex::new(queue))),
+        history: Arc::new(PlayHistoryWriter::new(db).expect("history writer")),
+    }
+}
+
+fn queue_index_wav_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "viby-queue-index-{label}-{}.wav",
+        uuid::Uuid::new_v4()
+    ))
+}
+
+fn write_queue_index_wav(path: &Path) {
+    let samples: Vec<i16> = (0..800)
+        .map(|i| if i % 2 == 0 { 1000 } else { -1000 })
+        .collect();
+    let data_len = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8_000u32.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, wav).expect("write test wav");
+}
+
+impl QueueIndexHarness {
+    /// Commit A as the live source, as a completed play of A would.
+    fn seed_playing_source(&self) -> PlaybackTransitionTicket {
+        let playing = PLAYBACK_TRANSITION_TICKETS.issue_play();
+        PLAYBACK_TRANSITION_TICKETS.commit_source(playing);
+        playing
+    }
+
+    fn assert_current_is_a(&self) {
+        let queue = self.queue.0.lock().expect("queue lock");
+        assert_eq!(queue.get_current_index(), Some(0));
+        assert_eq!(queue.current().map(|track| track.id.as_str()), Some("a"));
+        drop(queue);
+
+        let state = self.player.get_state();
+        assert_eq!(
+            state.current_track.as_ref().map(|track| track.id.as_str()),
+            Some("a"),
+            "current player track must remain A"
+        );
+        assert!(state.is_playing, "current track must keep playing");
+        assert_eq!(state.position_secs, 12.0);
+        assert!(
+            matches!(self.commands.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "no load or stop command may be enqueued"
+        );
+    }
+
+    fn history_ids(&self) -> Vec<String> {
+        self.history.flush_for_test();
+        self.db
+            .play_history_track_ids_for_test()
+            .expect("read play history")
+    }
+
+    /// Run `play_queue_index_inner` on a thread whose decoder preparation
+    /// blocks on the first open until the test releases it.
+    fn play_index_with_blocked_open(
+        &self,
+        ticket: PlaybackTransitionTicket,
+        index: usize,
+    ) -> BlockedPlay {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let open_calls = Arc::new(AtomicUsize::new(0));
+
+        let player = Arc::clone(&self.player);
+        let queue = Arc::clone(&self.queue);
+        let db = self.db.clone();
+        let history = Arc::clone(&self.history);
+        let thread_emitted = Arc::clone(&emitted);
+        let thread_open_calls = Arc::clone(&open_calls);
+        let handle = thread::spawn(move || {
+            let open_started_tx = started_tx;
+            let open = move |path: &str| {
+                if thread_open_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = open_started_tx.send(());
+                    release_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("test should release blocked decoder preparation");
+                }
+                crate::audio::decoder::open_track(path)
+            };
+            let emit = move |payload: &QueuePositionPayload| {
+                thread_emitted
+                    .lock()
+                    .expect("emitted lock")
+                    .push(payload.clone());
+            };
+            play_queue_index_inner(&player, &queue, &db, &history, ticket, index, open, &emit)
+        });
+        (handle, started_rx, release_tx, emitted, open_calls)
+    }
+}
+
+#[test]
+fn play_queue_index_with_missing_file_preserves_current_track_cursor_and_history() {
+    let _serial = serialize_playback_transition_test();
+    let missing = queue_index_wav_path("missing");
+    let _ = std::fs::remove_file(&missing);
+    let harness = queue_index_harness(missing.to_string_lossy().into_owned());
+    let playing = harness.seed_playing_source();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+
+    let emitted = Arc::new(Mutex::new(Vec::new()));
+    let emit = {
+        let emitted = Arc::clone(&emitted);
+        move |payload: &QueuePositionPayload| {
+            emitted.lock().expect("emitted lock").push(payload.clone());
+        }
+    };
+    let result = play_queue_index_inner(
+        &harness.player,
+        &harness.queue,
+        &harness.db,
+        &harness.history,
+        ticket,
+        2,
+        crate::audio::decoder::open_track,
+        &emit,
+    );
+
+    assert!(
+        result.is_err(),
+        "an unopenable queued file must surface an error: {result:?}"
+    );
+    harness.assert_current_is_a();
+    assert_eq!(
+        harness.history_ids(),
+        Vec::<String>::new(),
+        "the failed track must not be recorded in history"
+    );
+    assert!(
+        emitted.lock().unwrap().is_empty(),
+        "no queue-position event may be emitted"
+    );
+    assert!(
+        PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_some(),
+        "EOF ownership of the still-playing source must be restored so A can advance to B"
+    );
+    harness.history.shutdown();
+}
+
+#[test]
+fn play_queue_index_with_openable_file_advances_exactly_once() {
+    let _serial = serialize_playback_transition_test();
+    let wav_path = queue_index_wav_path("openable");
+    write_queue_index_wav(&wav_path);
+    let harness = queue_index_harness(wav_path.to_string_lossy().into_owned());
+    let playing = harness.seed_playing_source();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+
+    let emitted = Arc::new(Mutex::new(Vec::new()));
+    let emit = {
+        let emitted = Arc::clone(&emitted);
+        move |payload: &QueuePositionPayload| {
+            emitted.lock().expect("emitted lock").push(payload.clone());
+        }
+    };
+    let result = play_queue_index_inner(
+        &harness.player,
+        &harness.queue,
+        &harness.db,
+        &harness.history,
+        ticket,
+        2,
+        crate::audio::decoder::open_track,
+        &emit,
+    );
+    result.expect("prepared queue entry should play");
+
+    {
+        let queue = harness.queue.0.lock().unwrap();
+        assert_eq!(queue.get_current_index(), Some(2));
+        assert_eq!(queue.current().map(|track| track.id.as_str()), Some("c"));
+    }
+    let AudioCommand::LoadTrack(request) = harness.commands.try_recv().expect("one load") else {
+        panic!("expected exactly one load command");
+    };
+    assert_eq!(request.ticket, ticket);
+    assert_eq!(request.track.id, "c");
+    assert_eq!(request.path, wav_path.to_string_lossy());
+    assert!(
+        request.prepared_source.is_some(),
+        "the prepared decoder source must be handed to the audio thread"
+    );
+    drop(request);
+    assert!(
+        matches!(harness.commands.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "exactly one load may be enqueued"
+    );
+    assert_eq!(harness.history_ids(), ["c"]);
+    let emitted = emitted.lock().unwrap();
+    assert_eq!(
+        emitted.len(),
+        1,
+        "exactly one position event may be emitted"
+    );
+    assert_eq!(emitted[0].current_index, Some(2));
+    drop(emitted);
+    assert!(PLAYBACK_TRANSITION_TICKETS.is_current(ticket));
+    assert!(PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_none());
+    harness.history.shutdown();
+    let _ = std::fs::remove_file(&wav_path);
+}
+
+#[test]
+fn stop_during_queue_index_preparation_supersedes_without_touching_current_track() {
+    let _serial = serialize_playback_transition_test();
+    let wav_path = queue_index_wav_path("superseded");
+    write_queue_index_wav(&wav_path);
+    let harness = queue_index_harness(wav_path.to_string_lossy().into_owned());
+    let playing = harness.seed_playing_source();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+    let (handle, started_rx, release_tx, emitted, open_calls) =
+        harness.play_index_with_blocked_open(ticket, 2);
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("preparation should reach the decoder open");
+    let _stop = PLAYBACK_TRANSITION_TICKETS.issue_stop();
+    release_tx.send(()).expect("release preparation");
+    let result = handle.join().expect("play thread should finish");
+    assert!(result.is_ok(), "a superseded play returns Ok: {result:?}");
+    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+
+    harness.assert_current_is_a();
+    assert_eq!(harness.history_ids(), Vec::<String>::new());
+    assert!(emitted.lock().unwrap().is_empty());
+    assert!(
+        PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_none(),
+        "the Stop ticket revokes the previous source"
+    );
+    harness.history.shutdown();
+    let _ = std::fs::remove_file(&wav_path);
+}
+
+#[test]
+fn queue_reorder_during_preparation_replays_the_same_entry_at_its_new_position() {
+    let _serial = serialize_playback_transition_test();
+    let wav_path = queue_index_wav_path("moved");
+    write_queue_index_wav(&wav_path);
+    let harness = queue_index_harness(wav_path.to_string_lossy().into_owned());
+    harness.seed_playing_source();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+    let (handle, started_rx, release_tx, emitted, open_calls) =
+        harness.play_index_with_blocked_open(ticket, 2);
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("preparation should reach the decoder open");
+    {
+        let mut queue = harness.queue.0.lock().unwrap();
+        queue.move_item(2, 1);
+        assert_eq!(queue.get_current_index(), Some(0));
+    }
+    release_tx.send(()).expect("release preparation");
+    let result = handle.join().expect("play thread should finish");
+    result.expect("the moved entry should still play");
+
+    assert_eq!(
+        open_calls.load(Ordering::SeqCst),
+        2,
+        "a queue revision change must re-prepare under the proven retry loop"
+    );
+    {
+        let queue = harness.queue.0.lock().unwrap();
+        assert_eq!(queue.get_current_index(), Some(1));
+        assert_eq!(queue.current().map(|track| track.id.as_str()), Some("c"));
+    }
+    let AudioCommand::LoadTrack(request) = harness.commands.try_recv().expect("one load") else {
+        panic!("expected exactly one load command");
+    };
+    assert_eq!(request.track.id, "c");
+    drop(request);
+    assert_eq!(harness.history_ids(), ["c"]);
+    let emitted = emitted.lock().unwrap();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].current_index, Some(1));
+    drop(emitted);
+    harness.history.shutdown();
+    let _ = std::fs::remove_file(&wav_path);
+}

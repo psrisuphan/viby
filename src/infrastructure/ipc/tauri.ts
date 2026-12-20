@@ -9,7 +9,10 @@ import { commands } from "../../generated/bindings";
 
 export type { PlaylistEntry } from "../../generated/bindings";
 
-import type { PlaybackPreferences } from "../../features/playback/playerPreferences";
+import {
+  displayToBackendVolume,
+  type PlaybackPreferences,
+} from "../../features/playback/playerPreferences";
 import {
   type PeqBand,
   useSettingsStore,
@@ -88,11 +91,8 @@ let volumeFlushResolvers: Array<{
 }> = [];
 
 function toBackendVolume(volume: number) {
-  const displayVolume = Math.max(0, Math.min(1, volume));
   const { exponentialVolume } = useSettingsStore.getState();
-  return exponentialVolume
-    ? displayVolume * displayVolume * displayVolume
-    : displayVolume;
+  return displayToBackendVolume(volume, exponentialVolume);
 }
 
 function clearVolumeFlushTimer() {
@@ -460,6 +460,14 @@ export const playTracks = async (
   shuffle: boolean,
 ): Promise<void> => {
   await commands.playTracks(trackIds, startIndex, shuffle);
+};
+
+export const playAlbum = async (
+  album: string,
+  albumArtist: string,
+  shuffle = false,
+): Promise<void> => {
+  await commands.playAlbum(album, albumArtist, shuffle);
 };
 
 export const removeFromQueue = async (index: number): Promise<void> => {

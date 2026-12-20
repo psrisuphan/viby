@@ -11,6 +11,10 @@ import type {
   Track,
 } from "../../shared/types";
 import { useSettingsStore } from "../settings/settingsStore";
+import {
+  backendToDisplayVolume,
+  displayToBackendVolume,
+} from "./playerPreferences";
 
 interface PlayerState {
   // Playback state
@@ -34,6 +38,10 @@ interface PlayerState {
   setIsPlaying: (playing: boolean) => void;
   setCurrentTrack: (track: Track | null) => void;
   setPlaybackSnapshot: (snapshot: PlaybackState) => void;
+  rebaseVolumeForCurve: (
+    previousExponentialVolume: boolean,
+    nextExponentialVolume: boolean,
+  ) => number;
 }
 
 function sameTrack(previous: Track | null, next: Track | null): boolean {
@@ -86,19 +94,20 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
   }) => {
     const previousTrack = get().currentTrack;
     const { exponentialVolume } = useSettingsStore.getState();
-    const displayVol = exponentialVolume ? Math.cbrt(volume) : volume;
+    const displayVol = backendToDisplayVolume(volume, exponentialVolume);
     const normalizedPreviousVolume = previous_volume ?? volume;
-    const displayPreviousVolume = exponentialVolume
-      ? Math.cbrt(normalizedPreviousVolume)
-      : normalizedPreviousVolume;
+    const displayPreviousVolume = backendToDisplayVolume(
+      normalizedPreviousVolume,
+      exponentialVolume,
+    );
     set({
       isPlaying: is_playing,
       currentTrack: sameTrack(previousTrack, current_track)
         ? previousTrack
         : current_track,
-      volume: Math.max(0, Math.min(1, displayVol)),
+      volume: displayVol,
       isMuted: is_muted,
-      previousVolume: Math.max(0, Math.min(1, displayPreviousVolume)),
+      previousVolume: displayPreviousVolume,
       shuffle,
       repeatMode: repeat_mode,
       sampleRate: sample_rate ?? undefined,
@@ -106,5 +115,30 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
       bitsPerSample: bits_per_sample ?? undefined,
       audioPath: audio_path,
     });
+  },
+  // Re-express the current display volumes under a new slider curve while
+  // preserving the backend amplitudes (loudness). Muted playback stays at a
+  // backend amplitude of 0; its previous volume is converted separately so
+  // unmuting restores the same loudness. Returns the new display volume to
+  // send to the backend once the curve setting has been flipped.
+  rebaseVolumeForCurve: (previousExponentialVolume, nextExponentialVolume) => {
+    const { volume, isMuted, previousVolume } = get();
+    const backendVolume = isMuted
+      ? 0
+      : displayToBackendVolume(volume, previousExponentialVolume);
+    const backendPreviousVolume = displayToBackendVolume(
+      previousVolume,
+      previousExponentialVolume,
+    );
+    const displayVolume = backendToDisplayVolume(
+      backendVolume,
+      nextExponentialVolume,
+    );
+    const displayPreviousVolume = backendToDisplayVolume(
+      backendPreviousVolume,
+      nextExponentialVolume,
+    );
+    set({ volume: displayVolume, previousVolume: displayPreviousVolume });
+    return displayVolume;
   },
 }));

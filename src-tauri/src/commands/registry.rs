@@ -31,6 +31,7 @@ pub fn ipc_builder() -> Builder<tauri::Wry> {
             lib_cmds::clear_play_history,
             play_cmds::play_track,
             play_cmds::play_tracks,
+            play_cmds::play_album,
             play_cmds::pause,
             play_cmds::resume,
             play_cmds::stop,

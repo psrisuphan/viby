@@ -33,7 +33,9 @@ use crate::library::database::Database;
 use crate::models::{PlaybackState, QueuePayload, RepeatMode, TrackEqOverride};
 use crate::playback::advance::{self, advance_to_next};
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use crate::playback::start::{play_track_with_ticket, play_tracks_with_ticket};
+use crate::playback::start::{
+    play_album_with_ticket, play_track_with_ticket, play_tracks_with_ticket,
+};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, playback_ipc_ingress_ticket, request_playback_transition,
 };
@@ -205,6 +207,39 @@ pub(crate) fn dispatch_playback_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -
             });
             true
         }
+        "play_album" => {
+            let album = match playback_invoke_arg::<String>(&invoke, "play_album", "album") {
+                Ok(album) => album,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let album_artist =
+                match playback_invoke_arg::<String>(&invoke, "play_album", "albumArtist") {
+                    Ok(album_artist) => album_artist,
+                    Err(error) => {
+                        invoke.resolver.invoke_error(error);
+                        return true;
+                    }
+                };
+            let shuffle = match playback_invoke_arg::<bool>(&invoke, "play_album", "shuffle") {
+                Ok(shuffle) => shuffle,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let ticket = playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, "play_album")
+                .expect("play_album has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            invoke.resolver.respond_async(async move {
+                play_album_with_ticket(album, album_artist, shuffle, app, ticket)
+                    .await
+                    .map_err(Into::into)
+            });
+            true
+        }
         _ => false,
     }
 }
@@ -244,6 +279,23 @@ pub async fn play_tracks(
 ) -> Result<(), AppError> {
     let ticket = request_playback_transition();
     play_tracks_with_ticket(track_ids, start_index, shuffle, app, ticket).await
+}
+
+/// Replace the queue and play an album resolved from the DB in one operation.
+/// The transition ticket is issued at IPC ingress (see
+/// `dispatch_playback_invoke`) before album tracks are read, so the most
+/// recent play intent wins regardless of resolution completion order.
+/// Frontend: `invoke('play_album', { album, albumArtist, shuffle })`
+#[tauri::command]
+#[specta::specta]
+pub async fn play_album(
+    album: String,
+    album_artist: String,
+    shuffle: bool,
+    app: tauri::AppHandle,
+) -> Result<(), AppError> {
+    let ticket = request_playback_transition();
+    play_album_with_ticket(album, album_artist, shuffle, app, ticket).await
 }
 
 /// Pause the current playback.
@@ -312,13 +364,20 @@ pub fn initialize_playback_preferences(
 
 #[tauri::command]
 #[specta::specta]
-pub fn refresh_playback_metadata(
-    app: AppHandle,
-    player: State<'_, AudioPlayer>,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
-) -> Result<(), AppError> {
-    metadata_refresh::refresh_playback_metadata(&app, &player, &queue, &db)
+pub async fn refresh_playback_metadata(app: AppHandle) -> Result<(), AppError> {
+    // The refresh waits on the track-rows gate and retries while queue data
+    // changes, so it must not run on the synchronous command thread. The
+    // epoch/transition guards and snapshot-retry loop in
+    // `metadata_refresh` are unchanged; only the dispatch moves to a
+    // blocking worker, resolved from the app handle like the Track EQ
+    // commands in this file.
+    super::worker::run_blocking_app("Playback metadata refresh", move || {
+        let player = app.state::<AudioPlayer>();
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        metadata_refresh::refresh_playback_metadata(&app, &player, &queue, &db)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -456,8 +515,20 @@ pub struct PeqBandParam {
 }
 
 pub(crate) fn validate_peq(preamp: f32, bands: &[PeqBandParam]) -> Result<(), String> {
+    validate_peq_for_enabled(true, preamp, bands)
+}
+
+/// A7: the band-count limit applies only when EQ is being enabled. A
+/// disabled push must always reach the DSP so a user with persisted legacy
+/// state over the limit can turn EQ off; preamp/band shape and ranges are
+/// still validated.
+pub(crate) fn validate_peq_for_enabled(
+    enabled: bool,
+    preamp: f32,
+    bands: &[PeqBandParam],
+) -> Result<(), String> {
     validate_gain(preamp, "preamp")?;
-    if bands.len() > PEQ_BAND_COUNT {
+    if enabled && bands.len() > PEQ_BAND_COUNT {
         return Err(format!(
             "at most {PEQ_BAND_COUNT} parametric EQ bands are allowed"
         ));
@@ -476,7 +547,7 @@ pub(crate) fn validate_peq(preamp: f32, bands: &[PeqBandParam]) -> Result<(), St
     Ok(())
 }
 
-/// Update the 8-band parametric equalizer.
+/// Update the 10-band parametric equalizer.
 /// Frontend: `invoke('set_peq', { enabled, preamp, bands: [{enabled, filter_type, freq, gain, q}] })`
 #[tauri::command]
 #[specta::specta]
@@ -486,7 +557,7 @@ pub fn set_peq(
     bands: Vec<PeqBandParam>,
     player: State<'_, AudioPlayer>,
 ) -> Result<(), String> {
-    validate_peq(preamp, &bands)?;
+    validate_peq_for_enabled(enabled, preamp, &bands)?;
     let mut arr = [(true, 0u8, 1000f32, 0f32, 1f32); PEQ_BAND_COUNT];
     for (slot, b) in arr.iter_mut().zip(bands.iter()) {
         *slot = (b.enabled, b.filter_type, b.freq, b.gain, b.q);

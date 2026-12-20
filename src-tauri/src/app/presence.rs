@@ -58,6 +58,18 @@ impl PresenceLifecycle {
         }
     }
 
+    /// Disables presence and returns the generation a deferred clear must
+    /// still match to run. Any later enable (or disable) cycle advances the
+    /// generation, superseding a clear queued by this disable.
+    fn disable(&mut self) -> Generation {
+        self.set_enabled(false, None);
+        self.generation
+    }
+
+    fn allows_clear(&self, generation: Generation) -> bool {
+        !self.enabled && self.generation == generation
+    }
+
     fn observe(&mut self, state: Arc<PlaybackState>) -> Option<Publication> {
         if !self.enabled {
             return None;
@@ -168,10 +180,6 @@ impl PresenceState {
         self.lock().is_current_revision(revision)
     }
 
-    fn set_enabled(&self, enabled: bool, boundary_sequence: Option<u64>) {
-        self.lock().set_enabled(enabled, boundary_sequence);
-    }
-
     /// Enables presence while holding the lifecycle lock across state capture.
     /// Concurrent playback events cannot be observed and dropped between
     /// capturing the sequence boundary and enabling observation.
@@ -182,8 +190,12 @@ impl PresenceState {
         state
     }
 
-    fn is_disabled(&self) -> bool {
-        !self.lock().enabled
+    fn disable(&self) -> Generation {
+        self.lock().disable()
+    }
+
+    fn allows_clear(&self, generation: Generation) -> bool {
+        self.lock().allows_clear(generation)
     }
 }
 
@@ -341,7 +353,6 @@ pub(crate) fn set_discord_rpc_enabled(
     app: tauri::AppHandle,
     enabled: bool,
     rpc_enabled: tauri::State<PresenceState>,
-    rpc: tauri::State<discord::DiscordRpcState>,
     player: tauri::State<AudioPlayer>,
 ) {
     if enabled {
@@ -350,8 +361,19 @@ pub(crate) fn set_discord_rpc_enabled(
             eprintln!("[Viby] Failed to refresh playback state after RPC change: {error}");
         }
     } else {
-        rpc_enabled.set_enabled(false, None);
-        discord::clear_disabled_presence(&rpc, || rpc_enabled.is_disabled());
+        // Apply the disabled intent synchronously so presence publication
+        // stops at once, but defer the Discord clear I/O (which waits on the
+        // same RPC mutex as sends) to a blocking worker instead of freezing
+        // the command thread. The worker rechecks the generation captured
+        // here after acquiring the RPC lock, so a rapid re-enable supersedes
+        // this pending clear and never has its activity wiped afterwards.
+        let generation = rpc_enabled.disable();
+        let worker_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let presence = presence_state(&worker_app);
+            let rpc = worker_app.state::<discord::DiscordRpcState>();
+            discord::clear_disabled_presence(&rpc, || presence.allows_clear(generation));
+        });
     }
 }
 

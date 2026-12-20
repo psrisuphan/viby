@@ -51,3 +51,39 @@ fn search_album_grouping_matches_get_albums_for_pipe_and_duplicate_names() {
         "search aggregation must group albums by the same name and album artist as Database::get_albums"
     );
 }
+
+#[test]
+fn artist_on_same_named_albums_from_different_owners_counts_two_albums() {
+    let db = Database::open(":memory:").unwrap();
+    // One featured artist appears on two different owners' albums that
+    // share the name "Live"; a third track repeats the first album.
+    let mut tracks = vec![
+        searchable_track("live-owner-one-a", "Live", "Owner One"),
+        searchable_track("live-owner-one-b", "Live", "Owner One"),
+        searchable_track("live-owner-two", "Live", "Owner Two"),
+    ];
+    for track in &mut tracks {
+        track.artist = "Featured Artist".to_string();
+    }
+    for track in &tracks {
+        db.upsert_track(track).unwrap();
+    }
+
+    let db_artist = db
+        .get_artists()
+        .unwrap()
+        .into_iter()
+        .find(|artist| artist.name == "Featured Artist")
+        .unwrap();
+    assert_eq!(db_artist.album_count, 2);
+    assert_eq!(db_artist.track_count, 3);
+
+    let results = search_library(&db, "song").unwrap();
+    let search_artist = results
+        .artists
+        .iter()
+        .find(|artist| artist.name == "Featured Artist")
+        .unwrap();
+    assert_eq!(search_artist.album_count, 2);
+    assert_eq!(search_artist.track_count, 3);
+}

@@ -92,6 +92,29 @@ fn capture_webview_window_state<R: tauri::Runtime>(
     window_state_from_dimensions(logical_size.width, logical_size.height, x, y)
 }
 
+/// Which window's geometry a show-main transition may carry into the main
+/// window. Theater geometry is only carried over at the explicit
+/// Theater→Main transition (`leave_theater_mode`); every other show-main
+/// path (tray recall, leaving mini, second instance, media controls, macOS
+/// reopen) keeps the main window's own geometry. Re-reading the hidden
+/// theater window on those paths would overwrite resizes of main with
+/// stale theater geometry and persist that stale geometry to disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MainGeometrySource {
+    /// Capture the (still visible) theater window's geometry into main.
+    Theater,
+    /// Keep main's own current geometry; do not read the hidden theater.
+    Main,
+}
+
+pub(crate) fn main_geometry_source(leaving_theater: bool) -> MainGeometrySource {
+    if leaving_theater {
+        MainGeometrySource::Theater
+    } else {
+        MainGeometrySource::Main
+    }
+}
+
 pub(crate) fn sync_window_state<R: tauri::Runtime>(
     source: &tauri::WebviewWindow<R>,
     target: &tauri::WebviewWindow<R>,
@@ -207,6 +230,28 @@ pub(crate) fn clamp_window_axis(position: i32, size: u32, area_start: i32, area_
     };
 
     position.clamp(min_position, max_position) as i32
+}
+
+/// Persist a webview window's geometry. Used to flush the main window's
+/// geometry when a secondary (mini/theater) window is the one closing and
+/// the app is exiting: `Manager::get_window` is behind Tauri's `unstable`
+/// feature, while the main window is reachable as a webview window.
+pub(crate) fn persist_webview_window_state<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    force: bool,
+) {
+    let Some(state) = capture_webview_window_state(window) else {
+        return;
+    };
+    if window
+        .app_handle()
+        .try_state::<WindowStateWriteThrottle>()
+        .map(|throttle| throttle.allow(force))
+        .unwrap_or(force)
+        && let Err(error) = save_window_state(state)
+    {
+        eprintln!("[Viby] Failed to persist window state: {error}");
+    }
 }
 
 pub(crate) fn persist_window_state<R: tauri::Runtime>(window: &tauri::Window<R>, force: bool) {

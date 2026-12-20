@@ -5,7 +5,7 @@ use tauri::Manager;
 
 use crate::app::set_frontend_visibility;
 use crate::app::state::{ArtworkCache, RendererLifecycleState};
-use crate::platform::window_state::sync_window_state;
+use crate::platform::window_state::{MainGeometrySource, main_geometry_source, sync_window_state};
 
 #[cfg(target_os = "linux")]
 use crate::platform::{background_app, desktop::gnome_desktop_detected as is_gnome_desktop};
@@ -85,6 +85,10 @@ pub(crate) fn hide_main_window(
 }
 
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
+    show_main_window_inner(app, main_geometry_source(false));
+}
+
+fn show_main_window_inner(app: &tauri::AppHandle, geometry_source: MainGeometrySource) {
     #[cfg(target_os = "linux")]
     THEATER_INHIBIT_HANDLE.with(|slot| {
         if let Some(handle) = slot.borrow_mut().take() {
@@ -96,7 +100,13 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
         let _ = mini.hide();
     }
     if let Some(theater) = app.get_webview_window("theater") {
-        if let Some(main) = main_window.as_ref() {
+        // Only the Theater→Main transition reads the theater window's
+        // geometry, and it does so here, before the theater is hidden.
+        // Every other show-main path leaves main's geometry (and the
+        // persisted window state) untouched by the hidden theater.
+        if geometry_source == MainGeometrySource::Theater
+            && let Some(main) = main_window.as_ref()
+        {
             sync_window_state(&theater, main);
         }
         let _ = theater.hide();
@@ -432,9 +442,9 @@ pub(crate) fn leave_theater_mode(app: tauri::AppHandle) -> Result<(), String> {
             background_app::uninhibit_idle_session(handle);
         }
     });
-    if let Some(theater) = app.get_webview_window("theater") {
-        let _ = theater.hide();
-    }
-    show_main_window(&app);
+    // The one Theater→Main transition: capture the still-visible theater
+    // geometry into main (and persisted state) before hiding it, then show
+    // main. Later show-main calls keep main's own geometry.
+    show_main_window_inner(&app, main_geometry_source(true));
     Ok(())
 }

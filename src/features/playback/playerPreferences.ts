@@ -12,8 +12,26 @@ function unitValue(value: unknown, fallback: number): number {
     : fallback;
 }
 
-function toBackendVolume(value: number, exponential: boolean): number {
-  return exponential ? value * value * value : value;
+function clampUnitVolume(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** Convert a slider (display) position to the backend amplitude for a curve. */
+export function displayToBackendVolume(
+  displayVolume: number,
+  exponentialVolume: boolean,
+): number {
+  const clamped = clampUnitVolume(displayVolume);
+  return exponentialVolume ? clamped * clamped * clamped : clamped;
+}
+
+/** Convert a backend amplitude back to the slider (display) position for a curve. */
+export function backendToDisplayVolume(
+  backendVolume: number,
+  exponentialVolume: boolean,
+): number {
+  const clamped = clampUnitVolume(backendVolume);
+  return exponentialVolume ? Math.cbrt(clamped) : clamped;
 }
 
 export function parseLegacyPlaybackPreferences(
@@ -48,9 +66,14 @@ export function parseLegacyPlaybackPreferences(
         : "off";
 
     return {
-      volume: isMuted ? 0 : toBackendVolume(displayVolume, exponentialVolume),
+      volume: isMuted
+        ? 0
+        : displayToBackendVolume(displayVolume, exponentialVolume),
       isMuted,
-      previousVolume: toBackendVolume(displayPreviousVolume, exponentialVolume),
+      previousVolume: displayToBackendVolume(
+        displayPreviousVolume,
+        exponentialVolume,
+      ),
       shuffle: legacy.shuffle === true,
       repeatMode,
     };
