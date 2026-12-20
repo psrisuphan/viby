@@ -408,6 +408,10 @@ export const commands = {
     __TAURI_INVOKE<void>("set_discord_rpc_enabled", { enabled }),
   setDiscordRpcQualityEnabled: (enabled: boolean) =>
     __TAURI_INVOKE<void>("set_discord_rpc_quality_enabled", { enabled }),
+  setDiagnosticsEnabled: (enabled: boolean) =>
+    __TAURI_INVOKE<void>("set_diagnostics_enabled", { enabled }),
+  getDiagnosticsSnapshot: () =>
+    __TAURI_INVOKE<DiagnosticsSnapshot>("get_diagnostics_snapshot"),
   setFrontendVisible: (visible: boolean) =>
     __TAURI_INVOKE<void>("set_frontend_visible", { visible }),
   setRendererSuspensionEnabled: (enabled: boolean) =>
@@ -556,6 +560,40 @@ export type BackgroundAppStatus = {
 };
 
 export type BoundedCurvePoints = [number | null, number | null][];
+
+export type DiagnosticEvent = {
+  timestamp_secs: number;
+  kind: DiagnosticKind;
+  duration_ms: number | null;
+  count: number | null;
+};
+
+export type DiagnosticKind =
+  | "scan_completed"
+  | "queue_resolve"
+  | "load_failed"
+  /**
+   *  Reserved: no underrun counter/hook is reachable today without new
+   *  plumbing through the audio output layer, so nothing emits this yet.
+   */
+  | "underrun"
+  /**
+   *  Reserved: peak RSS is sampled into
+   *  [`DiagnosticsSnapshot::peak_rss_bytes`] at snapshot time instead of
+   *  being emitted as a periodic event.
+   */
+  | "peak_rss_sample";
+
+export type DiagnosticsSnapshot = {
+  enabled: boolean;
+  events: DiagnosticEvent[];
+  /**
+   *  Peak resident set size in bytes, sampled at snapshot time.
+   *  `Some` only on Linux (from `/proc/self/status` `VmHWM`); `null`
+   *  elsewhere. See `sample_peak_rss_bytes`.
+   */
+  peak_rss_bytes: number | null;
+};
 
 export type EqResponseRequest = {
   mode: string;

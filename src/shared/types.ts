@@ -13,6 +13,8 @@ export type {
   AutoEqTargetCurve,
   BackgroundAppStatus,
   BoundedCurvePoints,
+  DiagnosticEvent,
+  DiagnosticsSnapshot,
   EqResponseRequest,
   ImportedTextFile,
   NativeWindowTheme,

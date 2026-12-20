@@ -1,7 +1,10 @@
 //! Playback queue reads and edits, including lookup of requested library IDs.
 
+use std::time::Instant;
+
 use tauri::{AppHandle, Manager};
 
+use crate::diagnostics::{DiagnosticKind, duration_ms_since, record_diagnostic};
 use crate::error::AppError;
 use crate::library::database::Database;
 use crate::models::{QueuePayload, Track};
@@ -102,6 +105,15 @@ pub(crate) fn get_queue(queue: &QueueState) -> Result<QueuePayload, AppError> {
     Ok(queue_changed_payload(&q))
 }
 
+fn record_queue_resolve(app: &AppHandle, started: Instant, count: u64) {
+    record_diagnostic(
+        app,
+        DiagnosticKind::QueueResolve,
+        Some(duration_ms_since(started)),
+        Some(count),
+    );
+}
+
 fn add_to_queue_blocking(
     app: &AppHandle,
     track_id: String,
@@ -109,6 +121,7 @@ fn add_to_queue_blocking(
     db: &Database,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
+    let started = Instant::now();
     let _ = mutate_queue_with_resolved(
         &PLAYBACK_TRANSITION_TICKETS,
         Some(ticket),
@@ -118,6 +131,7 @@ fn add_to_queue_blocking(
         |q, track| q.add(track),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, 1);
     Ok(())
 }
 
@@ -128,6 +142,7 @@ fn add_to_queue_next_blocking(
     db: &Database,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
+    let started = Instant::now();
     let _ = mutate_queue_with_resolved(
         &PLAYBACK_TRANSITION_TICKETS,
         Some(ticket),
@@ -137,6 +152,7 @@ fn add_to_queue_next_blocking(
         |q, track| q.add_next(track),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, 1);
     Ok(())
 }
 
@@ -147,6 +163,8 @@ fn add_tracks_to_queue_blocking(
     db: &Database,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
+    let count = track_ids.len() as u64;
+    let started = Instant::now();
     let _ = mutate_queue_with_resolved(
         &PLAYBACK_TRANSITION_TICKETS,
         Some(ticket),
@@ -156,6 +174,7 @@ fn add_tracks_to_queue_blocking(
         |q, tracks| q.add_many(tracks),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, count);
     Ok(())
 }
 
@@ -166,6 +185,8 @@ fn add_tracks_to_queue_next_blocking(
     db: &Database,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
+    let count = track_ids.len() as u64;
+    let started = Instant::now();
     let _ = mutate_queue_with_resolved(
         &PLAYBACK_TRANSITION_TICKETS,
         Some(ticket),
@@ -175,6 +196,7 @@ fn add_tracks_to_queue_next_blocking(
         |q, tracks| q.add_many_next(tracks),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, count);
     Ok(())
 }
 

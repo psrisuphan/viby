@@ -4,6 +4,7 @@ compile_error!("Viby requires panic=unwind for its decoder and media-control rec
 mod app;
 pub mod audio;
 pub mod commands;
+pub mod diagnostics;
 pub mod error;
 pub mod integrations;
 pub mod library;

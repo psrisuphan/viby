@@ -104,6 +104,7 @@ pub fn run() {
             app.manage(NormalizationAnalysisLock::new());
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
+            app.manage(crate::diagnostics::DiagnosticsState::new());
 
             presence::initialize(app, &app_data_dir);
             let (_tray, play_pause) = tray::initialize(app)?;

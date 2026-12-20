@@ -13,6 +13,7 @@ const ipc = vi.hoisted(() => ({
   getGpuAcceleration: vi.fn(),
   initializePlaybackPreferences: vi.fn(),
   setBackgroundAppEnabled: vi.fn(),
+  setDiagnosticsEnabled: vi.fn(),
   setDiscordRpcEnabled: vi.fn(),
   setDiscordRpcQualityEnabled: vi.fn(),
   setEq: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("../../infrastructure/ipc/tauri", () => ({
   getGpuAcceleration: ipc.getGpuAcceleration,
   initializePlaybackPreferences: ipc.initializePlaybackPreferences,
   setBackgroundAppEnabled: ipc.setBackgroundAppEnabled,
+  setDiagnosticsEnabled: ipc.setDiagnosticsEnabled,
   setDiscordRpcEnabled: ipc.setDiscordRpcEnabled,
   setDiscordRpcQualityEnabled: ipc.setDiscordRpcQualityEnabled,
   setEq: ipc.setEq,
@@ -77,6 +79,7 @@ beforeEach(() => {
     discordRpcQualityEnabled: false,
     soundCheckEnabled: false,
     soundCheckTargetLufs: -16,
+    diagnosticsEnabled: false,
     gpuAcceleration: true,
     eqEnabled: false,
     eqMode: "graphic",
@@ -167,6 +170,14 @@ describe("restoreBackendState", () => {
     expect(toasts[0].message).toContain(
       "2 startup settings couldn't be restored.",
     );
+  });
+
+  it("syncs the diagnostics opt-in to the backend on startup", async () => {
+    useSettingsStore.setState({ diagnosticsEnabled: true });
+
+    await restoreBackendState();
+
+    expect(ipc.setDiagnosticsEnabled).toHaveBeenCalledWith(true);
   });
 
   it("does not notify when every operation succeeds", async () => {

@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import {
   analyzeMissingNormalization,
   setBackgroundAppEnabled,
+  setDiagnosticsEnabled as setDiagnosticsEnabledBackend,
   setDiscordRpcEnabled,
   setDiscordRpcQualityEnabled,
   setGpuAcceleration as setGpuAccelerationBackend,
@@ -130,6 +131,8 @@ interface SettingsState {
   setReduceVisualEffects: (value: boolean) => void;
   rendererSuspensionEnabled: boolean;
   setRendererSuspensionEnabled: (value: boolean) => Promise<boolean>;
+  diagnosticsEnabled: boolean;
+  setDiagnosticsEnabled: (value: boolean) => Promise<boolean>;
 
   // Equalizer (shared)
   eqEnabled: boolean;
@@ -191,7 +194,8 @@ type BackendSettingKey =
   | "soundCheckTargetLufs"
   | "discordRpcEnabled"
   | "discordRpcQualityEnabled"
-  | "rendererSuspensionEnabled";
+  | "rendererSuspensionEnabled"
+  | "diagnosticsEnabled";
 
 interface PendingBackendWrite {
   version: number;
@@ -342,6 +346,14 @@ export const useSettingsStore = create<SettingsState>()(
             value,
             () => setRendererSuspensionEnabled(value),
             "Could not change background renderer suspension.",
+          ),
+        diagnosticsEnabled: false,
+        setDiagnosticsEnabled: (value) =>
+          applyBackendSetting(
+            "diagnosticsEnabled",
+            value,
+            () => setDiagnosticsEnabledBackend(value),
+            "Could not change diagnostics sharing.",
           ),
 
         eqEnabled: false,
