@@ -133,7 +133,37 @@ function readVersion() {
     );
   }
   if (errors.length) throw new Error(errors.join("\n"));
-  return expected;
+  return { version: expected, date: metainfo.date };
+}
+
+// A tagged release must have a changelog heading for that exact version whose
+// heading line carries the same date as the AppStream release. Without a tag
+// (development PRs) an Unreleased-only changelog is allowed.
+function verifyChangelog(version, releaseDate) {
+  const expectedHeading = `expected a "## [${version}]" or "## ${version}" heading containing release date ${releaseDate}`;
+  let content;
+  try {
+    content = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+  } catch {
+    throw new Error(
+      `CHANGELOG.md: missing heading for ${version}: ${expectedHeading}`,
+    );
+  }
+  const escaped = version.replaceAll(".", "\\.");
+  const heading = content.match(
+    new RegExp(`^##[ \\t]+\\[?${escaped}\\]?(?:[ \\t]+[^\\r\\n]*)?$`, "m"),
+  );
+  if (!heading) {
+    throw new Error(
+      `CHANGELOG.md: missing heading for ${version}: ${expectedHeading}`,
+    );
+  }
+  const found = heading[0].match(/\d{4}-\d{2}-\d{2}/)?.[0];
+  if (found !== releaseDate) {
+    throw new Error(
+      `CHANGELOG.md: release date mismatch for ${version}: expected ${releaseDate} (desktop/com.viby.app.metainfo.xml release date), found ${found ?? "missing"} in heading ${JSON.stringify(heading[0].trim())}`,
+    );
+  }
 }
 
 function main(args) {
@@ -146,12 +176,13 @@ function main(args) {
     );
   }
 
-  const version = readVersion();
+  const { version, date } = readVersion();
   if (tag !== undefined && tag !== `v${version}`) {
     throw new Error(
       `Release tag ${JSON.stringify(tag)} does not match v${version}`,
     );
   }
+  if (tag !== undefined) verifyChangelog(version, date);
   console.log(`Release version verified: ${version}`);
 }
 

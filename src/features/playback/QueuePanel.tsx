@@ -367,7 +367,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
             type="button"
             className="icon-btn--sm queue-clear-btn"
             onClick={handleClearAll}
-            title="Clear entire queue"
+            title="Clear queue (keeps current track)"
           >
             <span className="text-xs">Clear All</span>
           </button>
@@ -562,8 +562,8 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
       </div>
       {confirmQueueClear && (
         <ConfirmDialog
-          title="Clear all upcoming tracks?"
-          description="This removes all upcoming tracks and keeps the current track playing. This cannot be undone."
+          title="Clear the queue?"
+          description="This removes all previously played and upcoming tracks from the queue, keeping only the current track playing. This cannot be undone."
           confirmLabel="Clear queue"
           onConfirm={confirmClearAll}
           onCancel={() => setConfirmQueueClear(false)}

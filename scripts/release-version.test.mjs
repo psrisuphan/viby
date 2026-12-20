@@ -28,7 +28,9 @@ const metainfo = `<?xml version="1.0" encoding="UTF-8"?>
   </releases>
 </component>
 `;
+const changelog = `# Changelog\n\n## Unreleased\n\n## [${version}] - 2026-07-27\n\n- Current release.\n`;
 const defaults = {
+  "CHANGELOG.md": changelog,
   "package.json": JSON.stringify({ version }),
   "package-lock.json": JSON.stringify(npmLock),
   "src-tauri/Cargo.toml": manifest,
@@ -74,6 +76,52 @@ test("accepts matching manifests with or without a tag, independent of cwd", (t)
     assert.match(result.stdout, /1\.2\.3/);
     assert.equal(result.stderr, "");
   }
+});
+
+test("allows an Unreleased-only changelog without a tag but rejects it with a tag", (t) => {
+  const run = fixture(t, {
+    "CHANGELOG.md": "# Changelog\n\n## Unreleased\n\n- Next change.\n",
+  });
+  const untagged = run();
+  assert.equal(untagged.status, 0, untagged.stderr);
+  rejects(run("v1.2.3"), /CHANGELOG\.md: missing heading for 1\.2\.3/);
+  rejects(
+    run("v1.2.3"),
+    /expected a "## \[1\.2\.3\]" or "## 1\.2\.3" heading containing release date 2026-07-27/,
+  );
+});
+
+test("accepts a plain unbracketed changelog heading with the AppStream date", (t) => {
+  const result = fixture(t, {
+    "CHANGELOG.md": `# Changelog\n\n## ${version} - 2026-07-27\n\n- Current release.\n`,
+  })("v1.2.3");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1\.2\.3/);
+});
+
+test("rejects a changelog heading for a different version, a missing date, and a mismatched date", (t) => {
+  rejects(
+    fixture(t, {
+      "CHANGELOG.md": "# Changelog\n\n## [1.2.4] - 2026-07-27\n",
+    })("v1.2.3"),
+    /missing heading for 1\.2\.3/,
+  );
+  rejects(
+    fixture(t, {
+      "CHANGELOG.md": `# Changelog\n\n## [${version}]\n\n- Current release.\n`,
+    })("v1.2.3"),
+    /release date mismatch for 1\.2\.3: expected 2026-07-27 .*found missing/,
+  );
+  rejects(
+    fixture(t, {
+      "CHANGELOG.md": `# Changelog\n\n## [${version}] - 2026-07-28\n`,
+    })("v1.2.3"),
+    /release date mismatch for 1\.2\.3: expected 2026-07-27 .*found 2026-07-28/,
+  );
+  rejects(
+    fixture(t, { "CHANGELOG.md": null })("v1.2.3"),
+    /CHANGELOG\.md: missing heading for 1\.2\.3/,
+  );
 });
 
 test("rejects a different release tag and extra arguments", (t) => {
