@@ -423,17 +423,11 @@ export function useEqualizerEngine() {
 
       if (!isCurrent()) return;
 
-      // A6: re-read the latest enabled/mode instead of the render closure
-      // captured when the run started. The user may have disabled EQ or
-      // switched to Graphic while the optimizer was running; applying the
-      // generated bands to the store is fine, but the backend push must
-      // use the latest state (and must not push PEQ at all in Graphic mode,
-      // whose own push already went out on the mode switch). The preamp is
-      // shared with Graphic, so it is written only in Parametric mode;
-      // otherwise the store would hold a preamp the backend never received.
+      // AutoEQ bands and their compensating preamp must stay together.
+      // Graphic shares the preamp, so discard both if it is active now.
       const latest = useSettingsStore.getState();
-      const bands = setPeqBands(result.bands);
       if (latest.eqMode !== "parametric") return;
+      const bands = setPeqBands(result.bands);
       setEqPreamp(result.preamp);
       try {
         await pushPeq({

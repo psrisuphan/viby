@@ -291,7 +291,7 @@ it("AutoEQ applies with the latest enabled state after enable mid-run", async ()
   ]);
 });
 
-it("AutoEQ does not push PEQ after switching to Graphic mid-run", async () => {
+it("AutoEQ preserves the previous bands and preamp across a switch to Graphic and back", async () => {
   const pending = deferred<{ preamp: number; bands: PeqBand[] }>();
   mocks.runAutoEqBackend.mockReturnValueOnce(pending.promise);
   const { result } = renderHook(() => useEqualizerEngine());
@@ -303,8 +303,14 @@ it("AutoEQ does not push PEQ after switching to Graphic mid-run", async () => {
   await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
   expect(useSettingsStore.getState().eqPreamp).toBe(lastSetEqCall()?.[1]);
   expect(useSettingsStore.getState().eqMode).toBe("graphic");
-  expect(useSettingsStore.getState().peqBands).toEqual([band(200, 2)]);
+  expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
   expect(mocks.setPeq).not.toHaveBeenCalled();
+
+  act(() => result.current.handleModeChange("parametric"));
+  expect(lastSetPeqCall()?.[1]).toBe(0);
+  expect(lastSetPeqCall()?.[2]).toEqual([
+    expect.objectContaining({ freq: 100, gain: 0 }),
+  ]);
 });
 
 it("pass2 stale preset references must not silently discard AutoEQ", async () => {
