@@ -283,7 +283,9 @@ pub(crate) fn playback_ipc_ingress_ticket(
     // they cancel pending explicit work and supersede older queued additions
     // exactly like the clear commands, while preserving the live source.
     match command {
-        "play_track" | "play_tracks" | "play_album" => Some(tickets.issue_play()),
+        "play_track" | "play_tracks" | "play_album" | "play_queue_index" => {
+            Some(tickets.issue_play())
+        }
         "add_to_queue"
         | "add_to_queue_next"
         | "add_tracks_to_queue"

@@ -539,6 +539,11 @@ fn play_album_ticket_is_captured_before_tauri_first_poll() {
     delayed_ipc_play_cannot_override_stop("play_album");
 }
 
+#[test]
+fn play_queue_index_ticket_is_captured_before_tauri_first_poll() {
+    delayed_ipc_play_cannot_override_stop("play_queue_index");
+}
+
 fn album_plan_apply(
     queue: &QueueState,
     player: &AudioPlayer,

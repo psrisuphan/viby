@@ -57,6 +57,7 @@ pub fn run() {
             "play_track"
                 | "play_tracks"
                 | "play_album"
+                | "play_queue_index"
                 | "add_to_queue"
                 | "add_to_queue_next"
                 | "add_tracks_to_queue"
