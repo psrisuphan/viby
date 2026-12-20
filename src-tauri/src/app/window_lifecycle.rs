@@ -7,7 +7,8 @@ use crate::platform::desktop::is_gnome_desktop;
 use crate::platform::window_modes::enable_gnome_touch_window_drag;
 use crate::platform::window_modes::{hide_main_window, show_window_now};
 use crate::platform::window_state::{
-    WindowStateWriteThrottle, load_window_state, persist_window_state, restore_window_state,
+    WindowStateWriteThrottle, load_window_state, persist_webview_window_state,
+    persist_window_state, restore_window_state,
 };
 use std::sync::atomic::Ordering;
 use tauri::Manager;
@@ -46,6 +47,51 @@ pub(super) fn initialize_main_window(app: &tauri::App) {
     }
 }
 
+/// What a window close should do, given the "Close button action" setting.
+///
+/// With close-to-tray off, closing any window exits the whole app: the
+/// hidden-and-reused mini/theater windows are never destroyed, so letting
+/// only the main window close could leave the process (audio, integrations)
+/// running with no window left to recall it from. With close-to-tray on,
+/// closes only hide, exactly as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAction {
+    /// Tray mode, secondary window: prevent close and hide just that window.
+    HideSecondaryWindow,
+    /// Tray mode, main window: prevent close and hide main to the tray.
+    HideMainToTray,
+    /// Close-to-tray off: exit the whole app.
+    ExitApp,
+}
+
+fn close_action(window_label: &str, close_to_tray: bool) -> CloseAction {
+    if !close_to_tray {
+        return CloseAction::ExitApp;
+    }
+    if window_label == "mini" || window_label == "theater" {
+        CloseAction::HideSecondaryWindow
+    } else {
+        CloseAction::HideMainToTray
+    }
+}
+
+/// Single exit path for a close with close-to-tray off: persist the main
+/// window's geometry first (never a closing secondary window's), flush
+/// playback history/preferences through the existing shutdown path, then
+/// exit the app. `app.exit` also delivers `RunEvent::Exit`, whose handler
+/// shuts the player down and re-runs the (idempotent) persistence flush, so
+/// any preference update made during player shutdown is still flushed.
+fn exit_app_after_persisting_main_geometry(window: &tauri::Window) {
+    let app = window.app_handle();
+    if window.label() == "main" {
+        persist_window_state(window, true);
+    } else if let Some(main) = app.get_webview_window("main") {
+        persist_webview_window_state(&main, true);
+    }
+    super::runtime::shutdown_persistence(app);
+    app.exit(0);
+}
+
 pub(super) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     match event {
         // Honour the "Close button action" setting for every OS-level close
@@ -56,16 +102,18 @@ pub(super) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent
                 .try_state::<background_app::BackgroundAppState>()
                 .is_some_and(|s| s.enabled.load(Ordering::SeqCst));
 
-            if window.label() == "mini" || window.label() == "theater" {
-                api.prevent_close();
-                let _ = window.hide();
-                if !close_to_tray {
-                    window.app_handle().exit(0);
+            match close_action(window.label(), close_to_tray) {
+                CloseAction::ExitApp => {
+                    api.prevent_close();
+                    exit_app_after_persisting_main_geometry(window);
                 }
-            } else {
-                persist_window_state(window, true);
+                CloseAction::HideSecondaryWindow => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                CloseAction::HideMainToTray => {
+                    persist_window_state(window, true);
 
-                if close_to_tray {
                     api.prevent_close();
                     let app = window.app_handle().clone();
                     let app_for_thread = app.clone();

@@ -1,5 +1,7 @@
 use super::*;
 use crate::models::{AudioPathStatus, RepeatMode, Track};
+use discord_rich_presence::activity::Activity;
+use std::sync::atomic::AtomicUsize;
 
 fn playback_state(progress_sequence: u64) -> PlaybackState {
     PlaybackState {
@@ -36,6 +38,21 @@ fn playback_state(progress_sequence: u64) -> PlaybackState {
         channels: Some(2),
         bits_per_sample: Some(16),
         audio_path: AudioPathStatus::idle(),
+    }
+}
+
+struct CountingClearTransport {
+    clears: Arc<AtomicUsize>,
+}
+
+impl discord::ActivityTransport for CountingClearTransport {
+    fn send(&mut self, _activity: Activity<'_>) -> bool {
+        true
+    }
+
+    fn clear(&mut self) -> bool {
+        self.clears.fetch_add(1, Ordering::SeqCst);
+        true
     }
 }
 
@@ -173,4 +190,57 @@ fn playback_events_do_not_block_on_a_slow_presence_worker() {
     release_tx.send(()).unwrap();
     assert_eq!(processed_rx.recv().unwrap(), 0);
     assert_eq!(processed_rx.recv().unwrap(), 1);
+}
+
+#[test]
+fn pending_disable_clear_is_superseded_by_reenable() {
+    // The deferred clear worker captures the generation returned by
+    // `disable()` and rechecks it (via `allows_clear`) after acquiring the
+    // RPC lock in `clear_disabled_presence`. Simulate that worker running
+    // after a rapid disable -> enable cycle: it must not clear.
+    let presence = PresenceState::default();
+    presence.enable_with_state(|| playback_state(0));
+
+    let clears = Arc::new(AtomicUsize::new(0));
+    let rpc = discord::DiscordRpcState(Mutex::new(discord::DiscordRpcInner::new()));
+    {
+        let mut guard = rpc.0.lock().unwrap();
+        guard.client = Some(Box::new(CountingClearTransport {
+            clears: Arc::clone(&clears),
+        }));
+        guard.last_track_id = Some("track-1".to_string());
+        guard.last_is_playing = true;
+    }
+
+    let pending_clear = presence.disable();
+    assert!(
+        presence.allows_clear(pending_clear),
+        "a clear queued by this disable is valid while still disabled"
+    );
+
+    presence.enable_with_state(|| playback_state(0));
+    assert!(
+        !presence.allows_clear(pending_clear),
+        "re-enabling must supersede the pending clear"
+    );
+    discord::clear_disabled_presence(&rpc, || presence.allows_clear(pending_clear));
+    assert_eq!(
+        clears.load(Ordering::SeqCst),
+        0,
+        "superseded clear must not touch Discord after re-enable"
+    );
+    assert_eq!(
+        rpc.0.lock().unwrap().last_track_id.as_deref(),
+        Some("track-1"),
+        "superseded clear must not reset the recorded presence"
+    );
+
+    // A later disable issues a fresh token whose clear still runs.
+    let second_clear = presence.disable();
+    assert_ne!(second_clear, pending_clear);
+    discord::clear_disabled_presence(&rpc, || presence.allows_clear(second_clear));
+    assert_eq!(clears.load(Ordering::SeqCst), 1);
+    let guard = rpc.0.lock().unwrap();
+    assert!(guard.last_track_id.is_none());
+    assert!(!guard.last_is_playing);
 }

@@ -103,7 +103,7 @@ function queueSnapshot(
   currentIndex: number | null,
   revision = 0,
 ): QueuePayload {
-  return { tracks: [], current_index: currentIndex, revision };
+  return { tracks: [], entry_ids: [], current_index: currentIndex, revision };
 }
 
 function emit<T>(listeners: Array<(payload: unknown) => void>, payload: T) {
@@ -147,7 +147,12 @@ describe("usePlayerSync queue snapshot races", () => {
       sequence: 0,
       seekPercent: null,
     });
-    useQueueStore.setState({ tracks: [], currentIndex: null });
+    useQueueStore.setState({
+      tracks: [],
+      entryIds: [],
+      currentIndex: null,
+      revision: 0,
+    });
   });
 
   it("keeps a newer queue event when playback IPC resolves after the queue pull", async () => {
@@ -197,11 +202,20 @@ describe("usePlayerSync queue snapshot races", () => {
         }),
       );
       await act(async () => {
-        queue.resolve({ tracks, current_index: 0, revision: 4 });
+        queue.resolve({
+          tracks,
+          entry_ids: [11, 12],
+          current_index: 0,
+          revision: 4,
+        });
         await queue.promise;
       });
 
-      expect(useQueueStore.getState()).toMatchObject({ tracks, currentIndex });
+      expect(useQueueStore.getState()).toMatchObject({
+        tracks,
+        entryIds: [11, 12],
+        currentIndex,
+      });
     },
   );
 
@@ -217,12 +231,18 @@ describe("usePlayerSync queue snapshot races", () => {
       emit(ipc.queuePositionListeners, { current_index: 1, revision: 4 });
       emit(ipc.queueChangedListeners, {
         tracks,
+        entry_ids: [21, 22],
         current_index: 2,
         revision: 3,
       });
     });
     await act(async () => {
-      queue.resolve({ tracks, current_index: 0, revision: 2 });
+      queue.resolve({
+        tracks,
+        entry_ids: [21, 22],
+        current_index: 0,
+        revision: 2,
+      });
       await queue.promise;
     });
 

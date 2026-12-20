@@ -132,11 +132,7 @@ fn apply_play_tracks_after_handoff(
         return Ok(None);
     }
     replace_queue_for_play_tracks(queue, plan);
-    Ok(Some(QueuePayload {
-        tracks: queue.get_play_order_tracks(),
-        current_index: queue.get_current_index(),
-        revision: queue.revision(),
-    }))
+    Ok(Some(queue_changed_payload(queue)))
 }
 
 fn handoff_loaded_track(

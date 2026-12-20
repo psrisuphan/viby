@@ -63,14 +63,59 @@ async function findInstallers(bundleRoot, formats) {
   return installers;
 }
 
+const versionPattern =
+  /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
+
+function normalizeExpectedVersion(value, source) {
+  const bare =
+    typeof value === "string" && value.startsWith("v") ? value.slice(1) : value;
+  if (typeof bare !== "string" || !versionPattern.test(bare)) {
+    throw new Error(
+      `Invalid expected version ${JSON.stringify(value)} from ${source}; expected X.Y.Z`,
+    );
+  }
+  return bare;
+}
+
+// When an expected version is set, every staged installer must carry it in
+// its filename, so a stale bundle from an earlier build cannot be published
+// alongside the current one. The CI workflow builds a single macOS runner
+// (macos-latest, arm64); Tauri names that DMG *_aarch64.dmg. An _x64 suffix
+// is also accepted for a local Intel build, but both are not required.
+function validateInstallers(installers, platform, expectedVersion) {
+  const offenders = [];
+  for (const name of [...installers.keys()].sort()) {
+    if (!name.includes(expectedVersion)) {
+      offenders.push(
+        `${name} (filename does not contain expected version ${expectedVersion})`,
+      );
+    } else if (
+      platform === "macOS" &&
+      !/_(?:arm64|aarch64|x64)\.dmg$/i.test(name)
+    ) {
+      offenders.push(
+        `${name} (macOS DMG filename must end with _arm64, _aarch64, or _x64 before .dmg)`,
+      );
+    }
+  }
+  if (offenders.length) {
+    throw new Error(
+      `Installer filenames do not match expected version ${expectedVersion}:\n${offenders.map((offender) => `  ${offender}`).join("\n")}`,
+    );
+  }
+}
+
 async function sha256(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
 }
 
-async function stageBundles(platform, bundleRoot, outputDir) {
+async function stageBundles(platform, bundleRoot, outputDir, expectedVersion) {
   const installers = await findInstallers(bundleRoot, targets.get(platform));
+  if (expectedVersion) {
+    validateInstallers(installers, platform, expectedVersion);
+  }
   await mkdir(outputDir, { recursive: true });
   if (
     !(await lstat(outputDir)).isDirectory() ||
@@ -108,18 +153,74 @@ async function stageBundles(platform, bundleRoot, outputDir) {
   }
 }
 
-async function main(args) {
+const usage =
+  "Usage: node scripts/release-bundles.mjs Linux|Windows|macOS [bundleRoot] [outputDir] [--expected-version X.Y.Z]";
+
+function parseArgs(args, envVersion) {
+  const positional = [];
+  let cliVersion;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--expected-version") {
+      if (cliVersion !== undefined || index + 1 >= args.length) {
+        throw new Error(usage);
+      }
+      cliVersion = args[index + 1];
+      index += 1;
+    } else if (arg.startsWith("--expected-version=")) {
+      if (
+        cliVersion !== undefined ||
+        arg.length === "--expected-version=".length
+      ) {
+        throw new Error(usage);
+      }
+      cliVersion = arg.slice("--expected-version=".length);
+    } else if (arg.startsWith("--")) {
+      throw new Error(usage);
+    } else {
+      positional.push(arg);
+    }
+  }
   const [
     platform,
     bundleRoot = "src-tauri/target/release/bundle",
     outputDir = "release-artifacts",
-  ] = args;
-  if (!targets.has(platform) || args.length > 3 || !bundleRoot || !outputDir) {
+  ] = positional;
+  if (
+    !targets.has(platform) ||
+    positional.length > 3 ||
+    !bundleRoot ||
+    !outputDir
+  ) {
+    throw new Error(usage);
+  }
+
+  const fromEnv = envVersion?.trim() ? envVersion.trim() : undefined;
+  const cli = cliVersion
+    ? normalizeExpectedVersion(cliVersion, "--expected-version")
+    : undefined;
+  const env = fromEnv
+    ? normalizeExpectedVersion(fromEnv, "VIBY_EXPECTED_VERSION")
+    : undefined;
+  if (cli && env && cli !== env) {
     throw new Error(
-      "Usage: node scripts/release-bundles.mjs Linux|Windows|macOS [bundleRoot] [outputDir]",
+      `Expected version mismatch: --expected-version ${cli} does not match VIBY_EXPECTED_VERSION ${env}`,
     );
   }
-  await stageBundles(platform, bundleRoot, outputDir);
+  return { platform, bundleRoot, outputDir, expectedVersion: cli ?? env };
+}
+
+async function main(args) {
+  const { platform, bundleRoot, outputDir, expectedVersion } = parseArgs(
+    args,
+    process.env.VIBY_EXPECTED_VERSION,
+  );
+  if (!expectedVersion) {
+    process.stderr.write(
+      "release-bundles: warning: no expected version set; pass --expected-version X.Y.Z or set VIBY_EXPECTED_VERSION to validate installer filenames against the release version\n",
+    );
+  }
+  await stageBundles(platform, bundleRoot, outputDir, expectedVersion);
 }
 
 main(process.argv.slice(2)).catch((error) => {

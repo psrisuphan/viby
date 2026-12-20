@@ -279,7 +279,17 @@ pub(crate) fn playback_ipc_ingress_ticket(
     tickets: &PlaybackTransitionTickets,
     command: &str,
 ) -> Option<PlaybackTransitionTicket> {
-    matches!(command, "play_track" | "play_tracks" | "play_album").then(|| tickets.issue_play())
+    // Plays own the next source; resolved queue additions are queue edits, so
+    // they cancel pending explicit work and supersede older queued additions
+    // exactly like the clear commands, while preserving the live source.
+    match command {
+        "play_track" | "play_tracks" | "play_album" => Some(tickets.issue_play()),
+        "add_to_queue"
+        | "add_to_queue_next"
+        | "add_tracks_to_queue"
+        | "add_tracks_to_queue_next" => Some(tickets.issue_queue_edit()),
+        _ => None,
+    }
 }
 
 pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
