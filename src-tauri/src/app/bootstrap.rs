@@ -43,7 +43,13 @@ pub fn run() {
     let invoke_handler = move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
         if matches!(
             invoke.message.command(),
-            "play_track" | "play_tracks" | "play_album"
+            "play_track"
+                | "play_tracks"
+                | "play_album"
+                | "add_to_queue"
+                | "add_to_queue_next"
+                | "add_tracks_to_queue"
+                | "add_tracks_to_queue_next"
         ) {
             // These async commands need their transition ticket before Tauri
             // schedules the future, so the handler captures it at IPC ingress.

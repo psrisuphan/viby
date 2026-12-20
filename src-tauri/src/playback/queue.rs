@@ -254,9 +254,32 @@ impl PlaybackQueue {
     }
 
     /// Add multiple tracks to the end of the queue.
+    ///
+    /// Batch equivalent of repeated [`PlaybackQueue::add`]: tracks and entry
+    /// IDs are extended in one pass, the natural-order index is rebuilt at
+    /// most once, and the preload/payload revision advances once for the
+    /// whole batch instead of once per track.
     pub fn add_many(&mut self, tracks: Vec<Track>) {
-        for track in tracks {
-            self.add(track);
+        if tracks.is_empty() {
+            return;
+        }
+        let was_empty = self.data.tracks.is_empty();
+        let old_len = self.data.tracks.len();
+        let count = tracks.len();
+        let entry_ids = self.fresh_entry_ids(count);
+        self.order_revision.invalidate();
+        self.state_revision = self.state_revision.wrapping_add(1);
+        self.data.tracks.extend(tracks);
+        self.data.entry_ids.extend(entry_ids);
+        if self.data.shuffle {
+            // Preserve the existing shuffled play order; the new tracks
+            // follow it in batch order.
+            self.data.shuffle_indices.extend(old_len..old_len + count);
+        } else {
+            self.data.shuffle_indices = (0..self.data.tracks.len()).collect();
+        }
+        if was_empty {
+            self.data.current_index = Some(0);
         }
     }
 
@@ -277,13 +300,38 @@ impl PlaybackQueue {
             return;
         }
 
-        let mut insert_at = self
+        let count = tracks.len();
+        let insert_at = self
+            .data
             .current_index
             .map(|idx| idx + 1)
-            .unwrap_or(self.tracks.len());
-        for track in tracks {
-            self.insert_at_play_order(insert_at, track);
-            insert_at += 1;
+            .unwrap_or(self.data.tracks.len());
+        let entry_ids = self.fresh_entry_ids(count);
+        self.order_revision.invalidate();
+        self.state_revision = self.state_revision.wrapping_add(1);
+        if self.data.shuffle {
+            // Natural order appends the batch; the play order gains the new
+            // natural indices as one block at the insertion point, matching
+            // repeated single insertions at successive play positions.
+            let old_len = self.data.tracks.len();
+            let insert_at = insert_at.min(self.data.shuffle_indices.len());
+            self.data.tracks.extend(tracks);
+            self.data.entry_ids.extend(entry_ids);
+            self.data
+                .shuffle_indices
+                .splice(insert_at..insert_at, old_len..old_len + count)
+                .for_each(drop);
+        } else {
+            let insert_at = insert_at.min(self.data.tracks.len());
+            self.data
+                .tracks
+                .splice(insert_at..insert_at, tracks)
+                .for_each(drop);
+            self.data
+                .entry_ids
+                .splice(insert_at..insert_at, entry_ids)
+                .for_each(drop);
+            self.data.shuffle_indices = (0..self.data.tracks.len()).collect();
         }
     }
 

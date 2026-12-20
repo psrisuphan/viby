@@ -147,3 +147,47 @@ fn failed_or_cancelled_play_restores_live_source_ownership() {
     assert!(!tickets.is_current(cancelled));
     assert!(tickets.for_source(playing).is_some());
 }
+
+#[test]
+fn queue_add_ingress_tickets_are_queue_edits_that_supersede_older_work() {
+    for command in [
+        "add_to_queue",
+        "add_to_queue_next",
+        "add_tracks_to_queue",
+        "add_tracks_to_queue_next",
+    ] {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        let pending_play = tickets.issue_play();
+
+        let add_ticket = playback_ipc_ingress_ticket(&tickets, command)
+            .expect("queue-add IPC command should receive an ingress ticket");
+
+        assert!(
+            !tickets.is_current(pending_play),
+            "{command} must cancel the pending play it supersedes"
+        );
+        assert!(
+            tickets.is_current(add_ticket),
+            "{command} ticket should be the latest request"
+        );
+        assert!(
+            tickets.for_source(playing).is_some(),
+            "{command} must preserve the live source like other queue edits"
+        );
+
+        let newer_add = playback_ipc_ingress_ticket(&tickets, command)
+            .expect("queue-add IPC command should receive an ingress ticket");
+        assert!(
+            !tickets.is_current(add_ticket),
+            "a newer {command} must supersede the batch still resolving"
+        );
+        assert!(tickets.is_current(newer_add));
+    }
+
+    let tickets = PlaybackTransitionTickets::default();
+    assert!(playback_ipc_ingress_ticket(&tickets, "play_track").is_some());
+    assert!(playback_ipc_ingress_ticket(&tickets, "play_tracks").is_some());
+    assert!(playback_ipc_ingress_ticket(&tickets, "pause").is_none());
+}
