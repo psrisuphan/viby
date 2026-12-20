@@ -137,4 +137,105 @@ describe("AddToPlaylistModal async state", () => {
     expect(mocks.addToSavedPlaylist).toHaveBeenLastCalledWith("new", ["A"]);
     expect(screen.queryByText("A")).toBeNull();
   });
+
+  it("changed name after partial failure creates a different playlist", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.createSavedPlaylist.mockImplementation((name: string) =>
+      Promise.resolve({
+        id: name === "New List" ? "new" : "other",
+        name,
+        track_count: 0,
+      } as Playlist),
+    );
+    mocks.addToSavedPlaylist
+      .mockRejectedValueOnce(new Error("add failed"))
+      .mockResolvedValue(undefined);
+    render(<Host />);
+    fireEvent.click(screen.getByText("New Playlist..."));
+    fireEvent.change(screen.getByPlaceholderText("Playlist name"), {
+      target: { value: "New List" },
+    });
+    const form = screen.getByPlaceholderText("Playlist name").closest("form");
+    if (!form) throw new Error("expected new playlist form");
+    fireEvent.submit(form);
+
+    await waitFor(() =>
+      expect(mocks.addToast).toHaveBeenCalledWith(
+        expect.stringContaining("was created, but adding failed"),
+        "error",
+      ),
+    );
+    expect(mocks.createSavedPlaylist).toHaveBeenCalledTimes(1);
+    expect(mocks.createSavedPlaylist).toHaveBeenLastCalledWith("New List");
+
+    fireEvent.change(screen.getByPlaceholderText("Playlist name"), {
+      target: { value: "Other List" },
+    });
+    fireEvent.submit(form);
+
+    await waitFor(() =>
+      expect(mocks.addToast).toHaveBeenCalledWith(
+        "Added to Other List",
+        "success",
+      ),
+    );
+    expect(mocks.createSavedPlaylist).toHaveBeenCalledTimes(2);
+    expect(mocks.createSavedPlaylist).toHaveBeenLastCalledWith("Other List");
+    expect(mocks.addToSavedPlaylist).toHaveBeenCalledTimes(2);
+    expect(mocks.addToSavedPlaylist).toHaveBeenLastCalledWith("other", ["A"]);
+    expect(screen.queryByText("A")).toBeNull();
+  });
+
+  it("retry binding is cleared when the tracked songs change", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const created = {
+      id: "new",
+      name: "New List",
+      track_count: 0,
+    } as Playlist;
+    mocks.createSavedPlaylist.mockResolvedValue(created);
+    mocks.addToSavedPlaylist
+      .mockRejectedValueOnce(new Error("add failed"))
+      .mockResolvedValue(undefined);
+    const { rerender } = render(
+      <AddToPlaylistModal track={track("A")} onClose={() => {}} />,
+    );
+    fireEvent.click(screen.getByText("New Playlist..."));
+    fireEvent.change(screen.getByPlaceholderText("Playlist name"), {
+      target: { value: "New List" },
+    });
+    const form = screen.getByPlaceholderText("Playlist name").closest("form");
+    if (!form) throw new Error("expected new playlist form");
+    fireEvent.submit(form);
+
+    await waitFor(() =>
+      expect(mocks.addToast).toHaveBeenCalledWith(
+        expect.stringContaining("was created, but adding failed"),
+        "error",
+      ),
+    );
+    expect(mocks.createSavedPlaylist).toHaveBeenCalledTimes(1);
+
+    rerender(<AddToPlaylistModal track={track("B")} onClose={() => {}} />);
+    expect(screen.queryByPlaceholderText("Playlist name")).toBeNull();
+
+    fireEvent.click(screen.getByText("New Playlist..."));
+    fireEvent.change(screen.getByPlaceholderText("Playlist name"), {
+      target: { value: "New List" },
+    });
+    const formB = screen.getByPlaceholderText("Playlist name").closest("form");
+    if (!formB) throw new Error("expected new playlist form");
+    fireEvent.submit(formB);
+
+    await waitFor(() =>
+      expect(mocks.addToast).toHaveBeenCalledWith(
+        "Added to New List",
+        "success",
+      ),
+    );
+    // Same name, but a new session: the playlist created for track A must
+    // not be reused for track B.
+    expect(mocks.createSavedPlaylist).toHaveBeenCalledTimes(2);
+    expect(mocks.addToSavedPlaylist).toHaveBeenLastCalledWith("new", ["B"]);
+  });
 });
