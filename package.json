@@ -19,6 +19,7 @@
     "format": "biome check --write .",
     "test:components": "vitest run src/features src/shared/components src/app/layout",
     "preview": "vite preview",
+    "smoke:browser": "node scripts/browser-smoke.mjs",
     "tauri": "tauri",
     "test": "vitest run",
     "generate:ipc-bindings": "node scripts/check-ipc-bindings.mjs --write",
