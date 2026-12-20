@@ -1,4 +1,6 @@
-use super::super::playback::{PeqBandParam, validate_graphic_eq, validate_peq};
+use super::super::playback::{
+    PeqBandParam, validate_graphic_eq, validate_peq, validate_peq_for_enabled,
+};
 use super::{
     TargetCurve, is_curve_file, merge_embedded_and_imported_curves, parse_curve_points,
     read_curve_file,
@@ -25,6 +27,27 @@ fn rejects_out_of_contract_eq_parameters() {
     };
     assert!(validate_peq(0.0, &[valid]).is_ok());
     assert!(validate_peq(0.0, &[PeqBandParam { q: 0.0, ..valid }]).is_err());
+}
+
+#[test]
+fn pass2_disabled_peq_may_exceed_band_limit_but_enabled_may_not() {
+    let valid = PeqBandParam {
+        enabled: true,
+        filter_type: 0,
+        freq: 1000.0,
+        gain: 0.0,
+        q: 1.0,
+    };
+    let eleven = vec![valid; 11];
+    // Enabled: the count limit applies (validate_peq is the enabled path).
+    assert!(validate_peq(0.0, &eleven).is_err());
+    assert!(validate_peq_for_enabled(true, 0.0, &eleven).is_err());
+    // Disabled: over-limit legacy state must still be pushable so EQ can
+    // be turned off, but band ranges are still validated.
+    assert!(validate_peq_for_enabled(false, 0.0, &eleven).is_ok());
+    let mut invalid = eleven.clone();
+    invalid[0].q = 0.0;
+    assert!(validate_peq_for_enabled(false, 0.0, &invalid).is_err());
 }
 
 #[test]

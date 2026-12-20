@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { calculateEqResponseBackend } from "../../infrastructure/ipc/tauri";
+import { usePlayerStore } from "../playback/playerStore";
 import { type PeqBand } from "../settings/settingsStore";
 import { interpolateEqCurveDb } from "./curveMath";
 import "./EqGraph.css";
@@ -354,6 +355,10 @@ export default function EqGraph(props: EqGraphProps) {
   const hasSuccessfulResponseRef = useRef(false);
   const [responseDb, setResponseDb] = useState<number[]>(responseRef.current);
   const [responseError, setResponseError] = useState(false);
+  // S11: the DSP uses the signal's actual sample rate, so the graph must
+  // calculate at the current track's rate (backend falls back to 48 kHz
+  // only when this is undefined).
+  const sampleRate = usePlayerStore((s) => s.sampleRate);
   propsRef.current = props;
   responseRef.current = responseDb;
 
@@ -361,6 +366,7 @@ export default function EqGraph(props: EqGraphProps) {
     enabled: props.enabled,
     preamp: props.preamp,
     mode: props.mode,
+    sampleRate: sampleRate ?? null,
     values:
       props.mode === "graphic"
         ? props.gains
@@ -380,6 +386,7 @@ export default function EqGraph(props: EqGraphProps) {
       mode: props.mode,
       enabled: props.enabled,
       preamp: props.preamp,
+      sampleRate,
       frequencies: RESPONSE_FREQS,
       ...(props.mode === "graphic"
         ? { gains: props.gains }
@@ -412,7 +419,7 @@ export default function EqGraph(props: EqGraphProps) {
           setResponseError(true);
         }
       });
-  }, [responseKey]);
+  }, [responseKey, sampleRate]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

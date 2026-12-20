@@ -508,8 +508,20 @@ pub struct PeqBandParam {
 }
 
 pub(crate) fn validate_peq(preamp: f32, bands: &[PeqBandParam]) -> Result<(), String> {
+    validate_peq_for_enabled(true, preamp, bands)
+}
+
+/// A7: the band-count limit applies only when EQ is being enabled. A
+/// disabled push must always reach the DSP so a user with persisted legacy
+/// state over the limit can turn EQ off; preamp/band shape and ranges are
+/// still validated.
+pub(crate) fn validate_peq_for_enabled(
+    enabled: bool,
+    preamp: f32,
+    bands: &[PeqBandParam],
+) -> Result<(), String> {
     validate_gain(preamp, "preamp")?;
-    if bands.len() > PEQ_BAND_COUNT {
+    if enabled && bands.len() > PEQ_BAND_COUNT {
         return Err(format!(
             "at most {PEQ_BAND_COUNT} parametric EQ bands are allowed"
         ));
@@ -528,7 +540,7 @@ pub(crate) fn validate_peq(preamp: f32, bands: &[PeqBandParam]) -> Result<(), St
     Ok(())
 }
 
-/// Update the 8-band parametric equalizer.
+/// Update the 10-band parametric equalizer.
 /// Frontend: `invoke('set_peq', { enabled, preamp, bands: [{enabled, filter_type, freq, gain, q}] })`
 #[tauri::command]
 #[specta::specta]
@@ -538,7 +550,7 @@ pub fn set_peq(
     bands: Vec<PeqBandParam>,
     player: State<'_, AudioPlayer>,
 ) -> Result<(), String> {
-    validate_peq(preamp, &bands)?;
+    validate_peq_for_enabled(enabled, preamp, &bands)?;
     let mut arr = [(true, 0u8, 1000f32, 0f32, 1f32); PEQ_BAND_COUNT];
     for (slot, b) in arr.iter_mut().zip(bands.iter()) {
         *slot = (b.enabled, b.filter_type, b.freq, b.gain, b.q);
