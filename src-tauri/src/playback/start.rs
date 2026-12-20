@@ -478,6 +478,62 @@ pub(crate) fn open_audio_files(
     outcome
 }
 
+/// Resolve opened paths to tracks, marking library-indexed tracks.
+///
+/// The indexed-track lookup runs for every existing file before the
+/// canonical destination's extension is considered: the scanner admits a
+/// walked link by its link name, so a `*.wav` symlink whose destination has
+/// no audio extension (for example `storage/object`) is indexed under the
+/// link path and must still open. Only unindexed files fall through to the
+/// canonical audio-extension gate and metadata extraction.
+fn resolve_opened_files(db: &Database, paths: &[PathBuf]) -> Result<Vec<(Track, bool)>, AppError> {
+    let mut seen = HashSet::new();
+    let mut tracks = Vec::new();
+    let mut opened_lookup = OpenedFileLookup::new(db);
+
+    for path in paths {
+        let Ok(canonical_path) = path.canonicalize() else {
+            continue;
+        };
+        if !canonical_path.is_file() {
+            continue;
+        }
+        let canonical = canonical_path.to_string_lossy().into_owned();
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+
+        // Lexical identity first, then canonical, then alias; the indexed
+        // track keeps its stored file_path for decoding below, so symlink
+        // spellings never re-key the track.
+        if let Some(track) = opened_lookup.find_indexed(path, &canonical_path)? {
+            tracks.push((track, true));
+            continue;
+        }
+
+        if !scanner::is_audio_file(&canonical_path) {
+            continue;
+        }
+        let metadata = match metadata::extract_metadata_no_artwork(&canonical) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                eprintln!("[Viby] Could not open {canonical}: {error}");
+                continue;
+            }
+        };
+        tracks.push((
+            Track::from_metadata(
+                metadata,
+                uuid::Uuid::new_v4().to_string(),
+                crate::utils::current_timestamp(),
+            ),
+            false,
+        ));
+    }
+
+    Ok(tracks)
+}
+
 fn open_audio_files_inner(
     app: &AppHandle,
     paths: Vec<PathBuf>,
@@ -492,47 +548,7 @@ fn open_audio_files_inner(
         || {
             db.wait_for_track_rows_idle();
             let epoch = db.track_rows_epoch();
-            let mut seen = HashSet::new();
-            let mut tracks = Vec::new();
-            let mut opened_lookup = OpenedFileLookup::new(&db);
-
-            for path in &paths {
-                let Ok(canonical_path) = path.canonicalize() else {
-                    continue;
-                };
-                if !canonical_path.is_file() || !scanner::is_audio_file(&canonical_path) {
-                    continue;
-                }
-                let canonical = canonical_path.to_string_lossy().into_owned();
-                if !seen.insert(canonical.clone()) {
-                    continue;
-                }
-
-                // Lexical identity first, then canonical, then alias; the
-                // indexed track keeps its stored file_path for decoding
-                // below, so symlink spellings never re-key the track.
-                let existing = opened_lookup.find_indexed(path, &canonical_path)?;
-                let (track, indexed) = if let Some(track) = existing {
-                    (track, true)
-                } else {
-                    let metadata = match metadata::extract_metadata_no_artwork(&canonical) {
-                        Ok(metadata) => metadata,
-                        Err(error) => {
-                            eprintln!("[Viby] Could not open {canonical}: {error}");
-                            continue;
-                        }
-                    };
-                    (
-                        Track::from_metadata(
-                            metadata,
-                            uuid::Uuid::new_v4().to_string(),
-                            crate::utils::current_timestamp(),
-                        ),
-                        false,
-                    )
-                };
-                tracks.push((track, indexed));
-            }
+            let tracks = resolve_opened_files(&db, &paths)?;
 
             let Some((first, _)) = tracks.first().cloned() else {
                 return Err(AppError::Other("No supported audio files to open".into()));

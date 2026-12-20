@@ -469,3 +469,78 @@ fn opening_target_with_duplicate_alias_tracks_picks_preferred_alias() {
 
     std::fs::remove_dir_all(directory).expect("remove temp directory");
 }
+
+#[cfg(unix)]
+#[test]
+fn opened_indexed_symlink_to_extensionless_destination_is_included() {
+    use crate::library::scanner;
+    use std::os::unix::fs::symlink;
+
+    let temp =
+        std::env::temp_dir().join(format!("viby-open-extensionless-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(temp.join("storage")).expect("create storage directory");
+    std::fs::create_dir_all(temp.join("library")).expect("create library directory");
+    let directory = temp.canonicalize().expect("canonical temp directory");
+    // Real WAV bytes at a destination with no audio extension.
+    let destination = directory.join("storage").join("object");
+    write_valid_wav(&destination);
+    let alias = directory.join("library").join("song.wav");
+    symlink(&destination, &alias).expect("create symlink file");
+    let duplicate_alias = directory.join("library").join("song-duplicate.wav");
+    symlink(&destination, &duplicate_alias).expect("create duplicate symlink file");
+
+    assert!(scanner::is_audio_file(&alias));
+    assert!(!scanner::is_audio_file(&destination));
+
+    // The scanner admits the walked link by its link name.
+    let scanned = scanner::scan_directory(&directory.join("library").to_string_lossy())
+        .expect("scan library root");
+    assert!(scanned.contains(&alias.to_string_lossy().into_owned()));
+
+    let db = Database::open(":memory:").expect("open library database");
+    let mut indexed = sample_track("extensionless-destination");
+    indexed.file_path = alias.to_string_lossy().into_owned();
+    db.upsert_track(&indexed).expect("seed indexed track");
+
+    // Through the opened-files gate: the indexed lookup succeeds before the
+    // canonical destination extension is considered, and the duplicate
+    // canonical target is deduped.
+    let resolved =
+        resolve_opened_files(&db, &[alias.clone(), duplicate_alias]).expect("resolve opened files");
+    assert_eq!(resolved.len(), 1);
+    let (track, indexed_flag) = &resolved[0];
+    assert!(*indexed_flag);
+    assert_eq!(track.id, indexed.id);
+    assert_eq!(track.file_path, alias.to_string_lossy().into_owned());
+
+    std::fs::remove_dir_all(directory).expect("remove temp directory");
+}
+
+#[cfg(unix)]
+#[test]
+fn opened_unindexed_symlink_to_extensionless_destination_is_excluded() {
+    use crate::library::scanner;
+    use std::os::unix::fs::symlink;
+
+    let temp = std::env::temp_dir().join(format!("viby-open-unindexed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(temp.join("storage")).expect("create storage directory");
+    std::fs::create_dir_all(temp.join("library")).expect("create library directory");
+    let directory = temp.canonicalize().expect("canonical temp directory");
+    let destination = directory.join("storage").join("object");
+    write_valid_wav(&destination);
+    let alias = directory.join("library").join("song.wav");
+    symlink(&destination, &alias).expect("create symlink file");
+
+    // Scanner admission alone must not open an unindexed file: without an
+    // indexed track, the canonical destination still needs an audio
+    // extension before the metadata-extraction fallback runs.
+    let scanned = scanner::scan_directory(&directory.join("library").to_string_lossy())
+        .expect("scan library root");
+    assert_eq!(scanned, vec![alias.to_string_lossy().into_owned()]);
+
+    let db = Database::open(":memory:").expect("open library database");
+    let resolved = resolve_opened_files(&db, &[alias]).expect("resolve opened files");
+    assert!(resolved.is_empty());
+
+    std::fs::remove_dir_all(directory).expect("remove temp directory");
+}
