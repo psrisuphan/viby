@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getAlbumTracks,
+  playAlbum,
   playTrack,
   playTracks,
   searchLibrary,
@@ -33,6 +34,7 @@ vi.mock("../../infrastructure/ipc/tauri", async (importOriginal) => {
   return {
     ...actual,
     getAlbumTracks: vi.fn(),
+    playAlbum: vi.fn(),
     playTrack: vi.fn(),
     playTracks: vi.fn(),
     searchLibrary: vi.fn(),
@@ -102,6 +104,7 @@ beforeEach(() => {
   useLibraryStore.setState({ albums: [album] });
   vi.mocked(searchLibrary).mockResolvedValue(searchResults);
   vi.mocked(playTrack).mockResolvedValue(undefined);
+  vi.mocked(playAlbum).mockResolvedValue(undefined);
   vi.mocked(getAlbumTracks).mockResolvedValue([]);
   vi.mocked(playTracks).mockResolvedValue(undefined);
 });
@@ -166,6 +169,27 @@ describe("SearchModal keyboard context menus", () => {
     await waitFor(() => expect(document.activeElement).toBe(albumResult));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(menu.dataset.dialogOwner).toBeTruthy();
+    expect(getAlbumTracks).not.toHaveBeenCalled();
+    expect(playTracks).not.toHaveBeenCalled();
+  });
+
+  it("plays an album from its menu through playAlbum without resolving tracks", async () => {
+    const { albumResult } = await renderSearchResults();
+
+    albumResult.focus();
+    fireEvent.keyDown(albumResult, { key: "ContextMenu" });
+    const items = screen.getAllByRole("menuitem");
+    expect(items[0].textContent).toContain("Play");
+
+    fireEvent.click(items[0]);
+
+    await waitFor(() =>
+      expect(playAlbum).toHaveBeenCalledWith(
+        "Quiet River",
+        "Ada Artist",
+        false,
+      ),
+    );
     expect(getAlbumTracks).not.toHaveBeenCalled();
     expect(playTracks).not.toHaveBeenCalled();
   });

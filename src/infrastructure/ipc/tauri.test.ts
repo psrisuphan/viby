@@ -20,6 +20,7 @@ import {
   cycleRepeatPlayback,
   initializePlaybackPreferences,
   onPlaybackProgressChange,
+  playAlbum,
   playTracks,
   refreshPlaybackMetadata,
   revealTrackInFolder,
@@ -64,6 +65,16 @@ describe("queue command IPC contracts", () => {
     expect(mocks.invoke).toHaveBeenLastCalledWith("play_tracks", {
       trackIds,
       startIndex: 1,
+      shuffle: true,
+    });
+  });
+
+  it("plays an album by name and artist in one backend command", async () => {
+    await playAlbum("Quiet River", "Ada Artist", true);
+
+    expect(mocks.invoke).toHaveBeenLastCalledWith("play_album", {
+      album: "Quiet River",
+      albumArtist: "Ada Artist",
       shuffle: true,
     });
   });

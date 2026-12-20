@@ -535,6 +535,138 @@ fn play_tracks_ticket_is_captured_before_tauri_first_poll() {
 }
 
 #[test]
+fn play_album_ticket_is_captured_before_tauri_first_poll() {
+    delayed_ipc_play_cannot_override_stop("play_album");
+}
+
+fn album_plan_apply(
+    queue: &QueueState,
+    player: &AudioPlayer,
+    plan: PlayTracksPlan,
+) -> Result<(), AppError> {
+    let mut queue = queue
+        .0
+        .lock()
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
+        player
+            .load_track(&selected.file_path, selected.clone())
+            .map_err(AppError::Other)?;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+#[test]
+fn older_album_play_is_superseded_by_newer_album_even_if_it_prepares_last() {
+    let _serial = serialize_playback_transition_test();
+
+    fn album_track(id: &str, album: &str) -> Track {
+        let mut track = sample_track(id);
+        track.album = album.to_string();
+        track.album_artist = "artist".to_string();
+        track
+    }
+
+    let db = Database::open(":memory:").expect("in-memory database");
+    for track in [
+        album_track("a-1", "Album A"),
+        album_track("a-2", "Album A"),
+        album_track("b-1", "Album B"),
+        album_track("b-2", "Album B"),
+    ] {
+        db.upsert_track(&track).unwrap();
+    }
+    let (player, _commands) = AudioPlayer::new_for_test();
+    let player = Arc::new(player);
+    let mut initial_queue = PlaybackQueue::new();
+    initial_queue.add(sample_track("old"));
+    let queue = Arc::new(QueueState(Mutex::new(initial_queue)));
+
+    let tickets = Arc::new(PlaybackTransitionTickets::default());
+    // Album A ticket is issued at IPC ingress, before its tracks resolve.
+    let ticket_a = tickets.issue_play();
+    let (prepare_started_tx, prepare_started_rx) = mpsc::channel::<()>();
+    let (release_prepare_tx, release_prepare_rx) = mpsc::channel::<()>();
+    let (album_a_result_tx, album_a_result_rx) = mpsc::channel::<bool>();
+
+    let album_a_tickets = Arc::clone(&tickets);
+    let album_a_db = db.clone();
+    let album_a_player = Arc::clone(&player);
+    let album_a_queue = Arc::clone(&queue);
+    let album_a = thread::spawn(move || {
+        let result = run_latest_prepare_and_apply_with_tickets(
+            &album_a_tickets,
+            ticket_a,
+            || {
+                album_a_db.wait_for_track_rows_idle();
+                let epoch = album_a_db.track_rows_epoch();
+                let (plan, path, prepared) = validate_and_prepare_play_album(
+                    &album_a_db,
+                    "Album A",
+                    "artist",
+                    false,
+                    |path| {
+                        prepare_started_tx.send(()).unwrap();
+                        release_prepare_rx
+                            .recv_timeout(Duration::from_secs(2))
+                            .expect("test should release Album A preparation");
+                        Ok(path.to_string())
+                    },
+                )?;
+                Ok((epoch, plan, path, prepared))
+            },
+            |(epoch, _, _, _)| album_a_db.track_rows_epoch_is_stable(*epoch),
+            |(_, plan, _, _)| album_plan_apply(&album_a_queue, &album_a_player, plan),
+        )
+        .map(|applied| applied.is_some());
+        album_a_result_tx
+            .send(result.expect("Album A preparation should finish"))
+            .unwrap();
+    });
+
+    prepare_started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Album A should enter preparation");
+
+    // Album B is clicked after A but resolves and commits first.
+    let ticket_b = tickets.issue_play();
+    let album_b = run_latest_prepare_and_apply_with_tickets(
+        &tickets,
+        ticket_b,
+        || {
+            db.wait_for_track_rows_idle();
+            let epoch = db.track_rows_epoch();
+            let (plan, path, prepared) =
+                validate_and_prepare_play_album(&db, "Album B", "artist", false, |path| {
+                    Ok(path.to_string())
+                })?;
+            Ok((epoch, plan, path, prepared))
+        },
+        |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+        |(_, plan, _, _)| album_plan_apply(&queue, &player, plan),
+    )
+    .expect("Album B should apply");
+    assert!(album_b.is_some(), "newer Album B must commit");
+
+    release_prepare_tx.send(()).unwrap();
+    album_a.join().unwrap();
+    assert!(
+        !album_a_result_rx.recv().unwrap(),
+        "older Album A must not apply after Album B superseded it"
+    );
+
+    let queue = queue.0.lock().unwrap();
+    let play_order = queue.get_play_order_tracks();
+    let ids = play_order
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["b-1", "b-2"], "newest album click must win the queue");
+    assert_eq!(queue.current().map(|track| track.id.as_str()), Some("b-1"));
+}
+
+#[test]
 fn next_completes_while_play_tracks_preparation_is_blocked_and_supersedes_batch() {
     let _serial = serialize_playback_transition_test();
     let (db, player, commands, queue, history) = transition_test_state();
