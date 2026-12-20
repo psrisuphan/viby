@@ -3,11 +3,14 @@ import {
   addToPlaylist,
   createPlaylist,
   deletePlaylist,
+  removeFromPlaylist,
+  reorderPlaylist,
 } from "../../infrastructure/ipc/tauri";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Playlist } from "../../shared/types";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { refreshPlaylistList, updatePlaylistList } from "./playlistList";
+import { bumpPlaylistRevision } from "./playlistRevisionStore";
 
 let writeTail = Promise.resolve();
 
@@ -49,6 +52,7 @@ export function createSavedPlaylist(name: string) {
         comparePlaylistNames(a.name, b.name),
       ),
     );
+    bumpPlaylistRevision(playlist.id);
     return playlist;
   });
 }
@@ -57,8 +61,31 @@ export async function addToSavedPlaylist(id: string, trackIds: string[]) {
   await writePlaylist(async () => {
     await addToPlaylist(id, trackIds);
     updatePlaylistList();
+    bumpPlaylistRevision(id);
   });
   // The write succeeded even if the follow-up read fails.
+  await refreshPlaylistList().catch((error) =>
+    console.error("Failed to refresh playlists:", error),
+  );
+}
+
+export async function removeFromSavedPlaylist(id: string, entryId: string) {
+  await writePlaylist(async () => {
+    await removeFromPlaylist(id, entryId);
+    updatePlaylistList();
+    bumpPlaylistRevision(id);
+  });
+  await refreshPlaylistList().catch((error) =>
+    console.error("Failed to refresh playlists:", error),
+  );
+}
+
+export async function reorderSavedPlaylist(id: string, entryIds: string[]) {
+  await writePlaylist(async () => {
+    await reorderPlaylist(id, entryIds);
+    updatePlaylistList();
+    bumpPlaylistRevision(id);
+  });
   await refreshPlaylistList().catch((error) =>
     console.error("Failed to refresh playlists:", error),
   );
@@ -73,6 +100,7 @@ export async function deleteSavedPlaylist({ id, name }: Playlist) {
     await writePlaylist(async () => {
       await deletePlaylist(id);
       updatePlaylistList((rows) => rows.filter((row) => row.id !== id));
+      bumpPlaylistRevision(id);
       const navigation = useUiStore.getState();
       if (navigation.activePlaylist?.id === id) {
         navigation.setActiveSection("home");

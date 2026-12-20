@@ -3,16 +3,26 @@ import {
   addToPlaylist,
   createPlaylist,
   getPlaylists,
+  removeFromPlaylist,
+  reorderPlaylist,
 } from "../../infrastructure/ipc/tauri";
 import type { Playlist } from "../../shared/types";
 import { useLibraryStore } from "../library/libraryStore";
-import { addToSavedPlaylist, createSavedPlaylist } from "./playlistMutations";
+import {
+  addToSavedPlaylist,
+  createSavedPlaylist,
+  removeFromSavedPlaylist,
+  reorderSavedPlaylist,
+} from "./playlistMutations";
+import { usePlaylistRevisionStore } from "./playlistRevisionStore";
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
   addToPlaylist: vi.fn(),
   createPlaylist: vi.fn(),
   deletePlaylist: vi.fn(),
   getPlaylists: vi.fn(),
+  removeFromPlaylist: vi.fn(),
+  reorderPlaylist: vi.fn(),
 }));
 
 const playlist = (id: string, name = id): Playlist => ({
@@ -27,6 +37,7 @@ describe("playlist mutations", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     useLibraryStore.setState(useLibraryStore.getInitialState());
+    usePlaylistRevisionStore.setState({ revisions: {} });
   });
 
   afterEach(() => {
@@ -79,5 +90,28 @@ describe("playlist mutations", () => {
 
     expect(consoleError).toHaveBeenCalled();
     expect(useLibraryStore.getState().playlists).toEqual([original]);
+  });
+
+  it("bumps the per-playlist revision after add, remove, and reorder", async () => {
+    const original = playlist("p");
+    useLibraryStore.getState().setPlaylists([original]);
+    vi.mocked(addToPlaylist).mockResolvedValue(undefined);
+    vi.mocked(removeFromPlaylist).mockResolvedValue(undefined);
+    vi.mocked(reorderPlaylist).mockResolvedValue(undefined);
+    vi.mocked(getPlaylists).mockResolvedValue([original]);
+
+    await addToSavedPlaylist(original.id, ["t1"]);
+    expect(usePlaylistRevisionStore.getState().revisions.p).toBe(1);
+
+    await removeFromSavedPlaylist(original.id, "entry-1");
+    expect(removeFromPlaylist).toHaveBeenCalledWith(original.id, "entry-1");
+    expect(usePlaylistRevisionStore.getState().revisions.p).toBe(2);
+
+    await reorderSavedPlaylist(original.id, ["entry-2", "entry-1"]);
+    expect(reorderPlaylist).toHaveBeenCalledWith(original.id, [
+      "entry-2",
+      "entry-1",
+    ]);
+    expect(usePlaylistRevisionStore.getState().revisions.p).toBe(3);
   });
 });
