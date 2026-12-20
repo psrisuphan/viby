@@ -9,7 +9,11 @@ import type { QueueOrderAcceptance } from "./playbackSyncOrder";
 
 export interface QueueState {
   tracks: Track[];
+  /** Per-occurrence entry IDs parallel to `tracks` (see QueuePayload). */
+  entryIds: number[];
   currentIndex: number | null;
+  /** Revision of the last applied queue payload; guards drag reorders. */
+  revision: number;
 
   // Actions
   setQueueState: (payload: QueuePayload) => void;
@@ -18,7 +22,7 @@ export interface QueueState {
 
 /** Merge a backend queue payload with the locally applied newer portions. */
 export function mergeQueuePayload(
-  current: Pick<QueueState, "tracks" | "currentIndex">,
+  current: Pick<QueueState, "tracks" | "currentIndex" | "entryIds">,
   incoming: QueuePayload,
   acceptance: QueueOrderAcceptance,
 ): QueuePayload {
@@ -26,6 +30,7 @@ export function mergeQueuePayload(
   return {
     revision: incoming.revision,
     tracks: acceptance.applyQueue ? incoming.tracks : current.tracks,
+    entry_ids: acceptance.applyQueue ? incoming.entry_ids : current.entryIds,
     current_index: acceptance.applyCursor
       ? incoming.current_index
       : current.currentIndex,
@@ -34,12 +39,16 @@ export function mergeQueuePayload(
 
 export const useQueueStore = create<QueueState>((set) => ({
   tracks: [],
+  entryIds: [],
   currentIndex: null,
+  revision: 0,
 
   setQueueState: (payload) =>
     set({
       tracks: payload.tracks,
+      entryIds: payload.entry_ids,
       currentIndex: payload.current_index,
+      revision: payload.revision,
     }),
   setCurrentIndex: (currentIndex) => set({ currentIndex }),
 }));

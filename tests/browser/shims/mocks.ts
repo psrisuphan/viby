@@ -195,6 +195,7 @@ export const mockHeadphoneMeasurements = [
 
 export const mockQueue: QueuePayload = {
   tracks: mockTracks,
+  entry_ids: mockTracks.map((_, index) => index + 1),
   current_index: 0,
   revision: 0,
 };

@@ -240,6 +240,92 @@ pub(crate) fn dispatch_playback_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -
             });
             true
         }
+        "add_to_queue" => {
+            let track_id = match playback_invoke_arg::<String>(&invoke, "add_to_queue", "trackId") {
+                Ok(track_id) => track_id,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let ticket = playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, "add_to_queue")
+                .expect("add_to_queue has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            invoke.resolver.respond_async(async move {
+                queue_service::add_to_queue(app, track_id, ticket)
+                    .await
+                    .map_err(Into::into)
+            });
+            true
+        }
+        "add_to_queue_next" => {
+            let track_id =
+                match playback_invoke_arg::<String>(&invoke, "add_to_queue_next", "trackId") {
+                    Ok(track_id) => track_id,
+                    Err(error) => {
+                        invoke.resolver.invoke_error(error);
+                        return true;
+                    }
+                };
+            let ticket =
+                playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, "add_to_queue_next")
+                    .expect("add_to_queue_next has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            invoke.resolver.respond_async(async move {
+                queue_service::add_to_queue_next(app, track_id, ticket)
+                    .await
+                    .map_err(Into::into)
+            });
+            true
+        }
+        "add_tracks_to_queue" => {
+            let track_ids = match playback_invoke_arg::<Vec<String>>(
+                &invoke,
+                "add_tracks_to_queue",
+                "trackIds",
+            ) {
+                Ok(track_ids) => track_ids,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let ticket =
+                playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, "add_tracks_to_queue")
+                    .expect("add_tracks_to_queue has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            invoke.resolver.respond_async(async move {
+                queue_service::add_tracks_to_queue(app, track_ids, ticket)
+                    .await
+                    .map_err(Into::into)
+            });
+            true
+        }
+        "add_tracks_to_queue_next" => {
+            let track_ids = match playback_invoke_arg::<Vec<String>>(
+                &invoke,
+                "add_tracks_to_queue_next",
+                "trackIds",
+            ) {
+                Ok(track_ids) => track_ids,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let ticket = playback_ipc_ingress_ticket(
+                &PLAYBACK_TRANSITION_TICKETS,
+                "add_tracks_to_queue_next",
+            )
+            .expect("add_tracks_to_queue_next has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            invoke.resolver.respond_async(async move {
+                queue_service::add_tracks_to_queue_next(app, track_ids, ticket)
+                    .await
+                    .map_err(Into::into)
+            });
+            true
+        }
         _ => false,
     }
 }
@@ -806,56 +892,48 @@ pub fn get_queue(queue: State<'_, QueueState>) -> Result<QueuePayload, AppError>
 
 #[tauri::command]
 #[specta::specta]
-pub fn add_to_queue(
-    app: tauri::AppHandle,
-    track_id: String,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
-) -> Result<(), AppError> {
-    queue_service::add_to_queue(&app, track_id, &queue, &db)
+pub async fn add_to_queue(app: tauri::AppHandle, track_id: String) -> Result<(), AppError> {
+    // IPC dispatch normally captures this ticket before scheduling; issuing
+    // here keeps direct async invocations ticketed as well.
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    queue_service::add_to_queue(app, track_id, ticket).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn add_to_queue_next(
-    app: tauri::AppHandle,
-    track_id: String,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
-) -> Result<(), AppError> {
-    queue_service::add_to_queue_next(&app, track_id, &queue, &db)
+pub async fn add_to_queue_next(app: tauri::AppHandle, track_id: String) -> Result<(), AppError> {
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    queue_service::add_to_queue_next(app, track_id, ticket).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn add_tracks_to_queue(
+pub async fn add_tracks_to_queue(
     app: tauri::AppHandle,
     track_ids: Vec<String>,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    queue_service::add_tracks_to_queue(&app, track_ids, &queue, &db)
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    queue_service::add_tracks_to_queue(app, track_ids, ticket).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn add_tracks_to_queue_next(
+pub async fn add_tracks_to_queue_next(
     app: tauri::AppHandle,
     track_ids: Vec<String>,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    queue_service::add_tracks_to_queue_next(&app, track_ids, &queue, &db)
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    queue_service::add_tracks_to_queue_next(app, track_ids, ticket).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn remove_from_queue(
+pub fn remove_queue_entry(
     app: tauri::AppHandle,
-    index: usize,
+    entry_id: u64,
     queue: State<'_, QueueState>,
 ) -> Result<(), AppError> {
-    queue_service::remove_from_queue(&app, index, &queue)
+    queue_service::remove_queue_entry(&app, entry_id, &queue)
 }
 
 #[tauri::command]
@@ -864,9 +942,10 @@ pub fn reorder_queue(
     app: tauri::AppHandle,
     from: usize,
     to: usize,
+    expected_revision: u64,
     queue: State<'_, QueueState>,
 ) -> Result<(), AppError> {
-    queue_service::reorder_queue(&app, from, to, &queue)
+    queue_service::reorder_queue(&app, from, to, expected_revision, &queue)
 }
 
 #[tauri::command]

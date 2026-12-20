@@ -8,6 +8,7 @@ use crate::utils::playback_debug_enabled;
 pub(crate) fn queue_changed_payload(queue: &PlaybackQueue) -> QueuePayload {
     QueuePayload {
         tracks: queue.get_play_order_tracks(),
+        entry_ids: queue.get_play_order_entry_ids(),
         current_index: queue.get_current_index(),
         revision: queue.revision(),
     }

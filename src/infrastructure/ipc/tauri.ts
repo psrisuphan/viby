@@ -470,15 +470,16 @@ export const playAlbum = async (
   await commands.playAlbum(album, albumArtist, shuffle);
 };
 
-export const removeFromQueue = async (index: number): Promise<void> => {
-  await commands.removeFromQueue(index);
+export const removeQueueEntry = async (entryId: number): Promise<void> => {
+  await commands.removeQueueEntry(entryId);
 };
 
 export const reorderQueue = async (
   oldIndex: number,
   newIndex: number,
+  expectedRevision: number,
 ): Promise<void> => {
-  await commands.reorderQueue(oldIndex, newIndex);
+  await commands.reorderQueue(oldIndex, newIndex, expectedRevision);
 };
 
 export const clearQueue = async (): Promise<void> => {

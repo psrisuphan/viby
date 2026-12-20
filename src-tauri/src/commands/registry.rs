@@ -66,7 +66,7 @@ pub fn ipc_builder() -> Builder<tauri::Wry> {
             play_cmds::add_to_queue_next,
             play_cmds::add_tracks_to_queue,
             play_cmds::add_tracks_to_queue_next,
-            play_cmds::remove_from_queue,
+            play_cmds::remove_queue_entry,
             play_cmds::reorder_queue,
             play_cmds::clear_all,
             play_cmds::clear_up_next,
