@@ -21,6 +21,13 @@ export function isFiniteNumberArray(value: unknown): value is number[] {
   );
 }
 
+export function isValidFrequencyAxis(frequencies: number[]): boolean {
+  return frequencies.every(
+    (frequency, index) =>
+      frequency > 0 && (index === 0 || frequency > frequencies[index - 1]),
+  );
+}
+
 export function parseCurveDatabase(value: unknown): CurveDatabase {
   if (!isRecord(value) || !isRecord(value.meta) || !isRecord(value.curves)) {
     throw new Error("Invalid database format: missing meta or curves");
@@ -31,17 +38,36 @@ export function parseCurveDatabase(value: unknown): CurveDatabase {
       "Invalid database format: frequencies are missing or invalid",
     );
   }
+  if (!isValidFrequencyAxis(value.meta.frequencies)) {
+    throw new Error(
+      "Invalid database format: frequencies must be positive and strictly increasing",
+    );
+  }
 
+  const frequencies = value.meta.frequencies;
   const curves: Record<string, { d: number[] }> = {};
+  let skippedCount = 0;
   for (const [key, curve] of Object.entries(value.curves)) {
-    if (!isRecord(curve) || !isFiniteNumberArray(curve.d)) continue;
+    if (
+      !isRecord(curve) ||
+      !isFiniteNumberArray(curve.d) ||
+      curve.d.length !== frequencies.length
+    ) {
+      skippedCount += 1;
+      continue;
+    }
     curves[key] = { d: curve.d };
   }
   if (Object.keys(curves).length === 0) {
     throw new Error("Invalid database format: no valid curves found");
   }
+  if (skippedCount > 0) {
+    console.warn(
+      `Skipped ${skippedCount} invalid or misaligned online database curves`,
+    );
+  }
 
-  return { meta: { frequencies: value.meta.frequencies }, curves };
+  return { meta: { frequencies }, curves };
 }
 
 export function parseManifestData(value: unknown): Record<string, unknown> {
@@ -60,9 +86,30 @@ export function parseDatabaseTexts(
   const data = parseCurveDatabase(rawData);
   const manifest = parseManifestData(rawManifest);
 
+  const usableKeys = new Set(Object.keys(data.curves));
+  const manifestEntries = isRecord(manifest.iems)
+    ? Object.entries(manifest.iems)
+    : [];
+  const usableManifestEntries = manifestEntries.filter(([key]) =>
+    usableKeys.has(key),
+  );
+  if (usableManifestEntries.length === 0) {
+    throw new Error("Invalid database format: no usable curves found");
+  }
+  const excludedManifestCount =
+    manifestEntries.length - usableManifestEntries.length;
+  if (excludedManifestCount > 0) {
+    console.warn(
+      `Excluded ${excludedManifestCount} online database manifest entries without a usable curve`,
+    );
+  }
+
   return {
     frequencies: data.meta.frequencies,
-    manifest,
+    manifest: {
+      ...manifest,
+      iems: Object.fromEntries(usableManifestEntries),
+    },
     curves: Object.entries(data.curves).map(([key, curve]) => [key, curve.d]),
   };
 }
