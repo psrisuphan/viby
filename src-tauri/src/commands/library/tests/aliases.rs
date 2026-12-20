@@ -624,6 +624,154 @@ fn legacy_symlink_spelling_keeps_id_across_scan_and_root_removal_orders() {
 }
 
 #[test]
+fn case_only_rename_preserves_track_id_and_relations() {
+    use crate::models::TrackEqOverride;
+    let temp = TestTempDir::new("viby-scan-case-rename");
+    let root = temp.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+    let a = root.join("song.wav");
+    let b = root.join("Song.wav");
+    write_valid_wav(&a);
+    let db = Database::open(":memory:").unwrap();
+    scan_roots(&db, &[&root]);
+    let old = db.get_track_by_path(a.to_str().unwrap()).unwrap().unwrap();
+    db.create_playlist(&crate::models::Playlist {
+        id: "list".into(),
+        name: "List".into(),
+        track_count: 0,
+        created_at: old.date_added.clone(),
+        updated_at: old.date_added.clone(),
+    })
+    .unwrap();
+    db.add_tracks_to_playlist("list", std::slice::from_ref(&old.id))
+        .unwrap();
+    db.record_play(&old.id).unwrap();
+    db.save_track_eq_override(&TrackEqOverride {
+        track_id: old.id.clone(),
+        enabled: true,
+        preamp_db: -2.0,
+        gains: vec![0.0; 10],
+        updated_at: old.date_added.clone(),
+    })
+    .unwrap();
+    std::fs::rename(&a, &b).unwrap();
+    if !a.exists() || a.canonicalize().unwrap() != b.canonicalize().unwrap() {
+        eprintln!("Skipped on case-sensitive volume");
+        return;
+    }
+    for _ in 1..=2 {
+        let result = scan_roots(&db, &[&root]);
+        assert_eq!((result.new_tracks, result.removed_tracks), (0, 0));
+        assert!(db.get_track(&old.id).unwrap().is_some());
+        assert_eq!(db.get_playlist_entries("list").unwrap().len(), 1);
+        assert_eq!(db.play_history_entries_for_test().unwrap().len(), 1);
+        assert!(db.get_track_eq_override(&old.id).unwrap().is_some());
+    }
+    assert!(db.get_track(&old.id).unwrap().is_some());
+    assert_eq!(db.get_playlist_entries("list").unwrap().len(), 1);
+    assert_eq!(db.play_history_entries_for_test().unwrap().len(), 1);
+    assert!(db.get_track_eq_override(&old.id).unwrap().is_some());
+}
+
+#[test]
+fn true_deletion_still_prunes_track_and_relations() {
+    use crate::models::TrackEqOverride;
+    let temp = TestTempDir::new("viby-scan-true-deletion");
+    let root = temp.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+    let keep = root.join("keep.wav");
+    let a = root.join("song.wav");
+    write_valid_wav(&keep);
+    write_valid_wav(&a);
+    let db = Database::open(":memory:").unwrap();
+    scan_roots(&db, &[&root]);
+    let old = db.get_track_by_path(a.to_str().unwrap()).unwrap().unwrap();
+    db.create_playlist(&crate::models::Playlist {
+        id: "delete-list".into(),
+        name: "Delete list".into(),
+        track_count: 0,
+        created_at: old.date_added.clone(),
+        updated_at: old.date_added.clone(),
+    })
+    .unwrap();
+    db.add_tracks_to_playlist("delete-list", std::slice::from_ref(&old.id))
+        .unwrap();
+    db.record_play(&old.id).unwrap();
+    db.save_track_eq_override(&TrackEqOverride {
+        track_id: old.id.clone(),
+        enabled: true,
+        preamp_db: -2.0,
+        gains: vec![0.0; 10],
+        updated_at: old.date_added.clone(),
+    })
+    .unwrap();
+
+    std::fs::remove_file(&a).unwrap();
+    let result = scan_roots(&db, &[&root]);
+
+    assert_eq!((result.new_tracks, result.removed_tracks), (0, 1));
+    assert!(db.get_track(&old.id).unwrap().is_none());
+    assert_eq!(db.get_playlist_entries("delete-list").unwrap().len(), 0);
+    assert_eq!(db.play_history_entries_for_test().unwrap().len(), 0);
+    assert!(db.get_track_eq_override(&old.id).unwrap().is_none());
+    assert!(
+        db.get_track_by_path(keep.to_str().unwrap())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn identical_rescan_is_stable() {
+    use crate::models::TrackEqOverride;
+    let temp = TestTempDir::new("viby-scan-identical-rescan");
+    let root = temp.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+    let a = root.join("song.wav");
+    write_valid_wav(&a);
+    let db = Database::open(":memory:").unwrap();
+    scan_roots(&db, &[&root]);
+    let old = db.get_track_by_path(a.to_str().unwrap()).unwrap().unwrap();
+    db.create_playlist(&crate::models::Playlist {
+        id: "stable-list".into(),
+        name: "Stable list".into(),
+        track_count: 0,
+        created_at: old.date_added.clone(),
+        updated_at: old.date_added.clone(),
+    })
+    .unwrap();
+    db.add_tracks_to_playlist("stable-list", std::slice::from_ref(&old.id))
+        .unwrap();
+    db.record_play(&old.id).unwrap();
+    db.save_track_eq_override(&TrackEqOverride {
+        track_id: old.id.clone(),
+        enabled: true,
+        preamp_db: -2.0,
+        gains: vec![0.0; 10],
+        updated_at: old.date_added.clone(),
+    })
+    .unwrap();
+
+    for _ in 1..=2 {
+        let result = scan_roots(&db, &[&root]);
+        assert_eq!(
+            (
+                result.new_tracks,
+                result.changed_tracks,
+                result.removed_tracks
+            ),
+            (0, 0, 0)
+        );
+        let stored = db.get_track(&old.id).unwrap().unwrap();
+        assert_eq!(stored.id, old.id);
+        assert_eq!(stored.file_path, old.file_path);
+        assert_eq!(db.get_playlist_entries("stable-list").unwrap().len(), 1);
+        assert_eq!(db.play_history_entries_for_test().unwrap().len(), 1);
+        assert!(db.get_track_eq_override(&old.id).unwrap().is_some());
+    }
+}
+
+#[test]
 fn shared_alias_rollback_runs_once_across_commit_failure_and_remap_cleanup() {
     let calls = Arc::new(AtomicUsize::new(0));
     let callback_calls = Arc::clone(&calls);
