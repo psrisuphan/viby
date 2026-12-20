@@ -1,4 +1,7 @@
-use super::{AppError, mutate_queue_with_resolved, resolve_queue_track, resolve_queue_tracks};
+use super::{
+    AppError, get_queue, mutate_queue_with_resolved, remove_queue_entry_from_state,
+    reorder_queue_from_state, resolve_queue_track, resolve_queue_tracks,
+};
 use crate::library::database::Database;
 use crate::models::Track;
 
@@ -404,4 +407,146 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
 
     drop(player);
     let _ = std::fs::remove_file(prefs_path);
+}
+
+fn queue_with_track_ids(ids: &[&str]) -> crate::playback::queue::QueueState {
+    use crate::playback::queue::{PlaybackQueue, QueueState};
+    use std::sync::Mutex;
+
+    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    {
+        let mut locked = queue.0.lock().expect("queue lock");
+        for id in ids {
+            locked.add(sample_track(id, &format!("/music/{id}.flac")));
+        }
+    }
+    queue
+}
+
+fn payload_track_ids(queue: &crate::playback::queue::QueueState) -> Vec<String> {
+    get_queue(queue)
+        .expect("queue payload")
+        .tracks
+        .iter()
+        .map(|track| track.id.clone())
+        .collect()
+}
+
+#[test]
+fn queue_payload_exposes_entry_ids_parallel_to_tracks() {
+    let queue = queue_with_track_ids(&["a", "a"]);
+
+    let payload = get_queue(&queue).expect("queue payload");
+
+    assert_eq!(payload.tracks.len(), 2);
+    assert_eq!(payload.entry_ids.len(), payload.tracks.len());
+    assert_eq!(payload.entry_ids, vec![1, 2]);
+}
+
+#[test]
+fn remove_queue_entry_resolves_identity_after_earlier_removal() {
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
+
+    let _serial = serialize_playback_transition_test();
+    let queue = queue_with_track_ids(&["a", "b", "c", "d"]);
+    let rendered_entry_ids = get_queue(&queue).expect("queue payload").entry_ids;
+
+    // One window removes B; another window, still showing the rendered
+    // queue, removes the entry it rendered at index 2 (C).
+    remove_queue_entry_from_state(&queue, rendered_entry_ids[1]).expect("remove B");
+    let payload = remove_queue_entry_from_state(&queue, rendered_entry_ids[2]).expect("remove C");
+
+    assert_eq!(
+        payload
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "d"]
+    );
+    assert_eq!(
+        payload.entry_ids,
+        vec![rendered_entry_ids[0], rendered_entry_ids[3]]
+    );
+}
+
+#[test]
+fn remove_queue_entry_with_stale_id_errors_without_touching_the_queue() {
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
+
+    let _serial = serialize_playback_transition_test();
+    let queue = queue_with_track_ids(&["a", "b"]);
+    let before = get_queue(&queue).expect("queue payload");
+
+    let error = remove_queue_entry_from_state(&queue, 999).unwrap_err();
+    assert!(matches!(
+        error,
+        AppError::Other(message) if message.contains("already removed")
+    ));
+    let unchanged = get_queue(&queue).expect("queue payload");
+    assert_eq!(unchanged.tracks.len(), before.tracks.len());
+    assert_eq!(unchanged.entry_ids, before.entry_ids);
+    assert_eq!(unchanged.revision, before.revision);
+
+    // Removing an already-removed entry is an explicit error, not a silent
+    // removal of whatever shifted into its old index.
+    remove_queue_entry_from_state(&queue, before.entry_ids[0]).expect("remove A ok");
+    let error = remove_queue_entry_from_state(&queue, before.entry_ids[0]).unwrap_err();
+    assert!(matches!(
+        error,
+        AppError::Other(message) if message.contains("already removed")
+    ));
+
+    let after = get_queue(&queue).expect("queue payload");
+    assert_eq!(
+        after
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    assert_eq!(after.entry_ids, vec![before.entry_ids[1]]);
+}
+
+#[test]
+fn reorder_queue_rejects_stale_revision_and_accepts_current_revision() {
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
+
+    let _serial = serialize_playback_transition_test();
+    let queue = queue_with_track_ids(&["a", "b", "c"]);
+    let rendered = get_queue(&queue).expect("queue payload");
+
+    let error = reorder_queue_from_state(&queue, 0, 2, rendered.revision + 1).unwrap_err();
+    assert!(matches!(
+        error,
+        AppError::Other(message) if message.contains("reorder cancelled")
+    ));
+    assert_eq!(payload_track_ids(&queue), ["a", "b", "c"]);
+
+    let payload = reorder_queue_from_state(&queue, 0, 2, rendered.revision)
+        .expect("current revision reorders");
+    assert_eq!(
+        payload
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "c", "a"]
+    );
+    assert_eq!(
+        payload.entry_ids,
+        vec![
+            rendered.entry_ids[1],
+            rendered.entry_ids[2],
+            rendered.entry_ids[0]
+        ]
+    );
+
+    // The rendered revision is now stale and must not reorder again.
+    assert!(
+        reorder_queue_from_state(&queue, 0, 1, rendered.revision).is_err(),
+        "stale revision must be rejected"
+    );
+    assert_eq!(payload_track_ids(&queue), ["b", "c", "a"]);
 }
