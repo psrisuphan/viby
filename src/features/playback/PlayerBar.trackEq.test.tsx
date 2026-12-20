@@ -608,7 +608,7 @@ describe("PlayerBar track EQ restore after failed load", () => {
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Track EQ override active" }),
+      await screen.findByRole("button", { name: "Track EQ override active" }),
     );
     await screen.findByText("Overriding global EQ");
     await waitFor(() => expect(mocks.preview).toHaveBeenCalledTimes(1));
@@ -654,7 +654,7 @@ describe("PlayerBar track EQ restore after failed load", () => {
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Track EQ override active" }),
+      await screen.findByRole("button", { name: "Track EQ override active" }),
     );
     await screen.findByText("Overriding global EQ");
     await waitFor(() =>
