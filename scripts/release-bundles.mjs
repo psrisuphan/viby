@@ -77,17 +77,24 @@ function normalizeExpectedVersion(value, source) {
   return bare;
 }
 
-// When an expected version is set, every staged installer must carry it in
-// its filename, so a stale bundle from an earlier build cannot be published
-// alongside the current one. The CI workflow builds a single macOS runner
-// (macos-latest, arm64); Tauri names that DMG *_aarch64.dmg. An _x64 suffix
-// is also accepted for a local Intel build, but both are not required.
+// When an expected version is set, every staged installer must carry it as
+// the exact Viby_<version>_ filename field, so a stale bundle from an
+// earlier build cannot be published alongside the current one. Matching the
+// whole field (rather than a substring) rejects decoys such as
+// Viby_10.1.0_x64.dmg when 0.1.0 is expected. The CI workflow builds a
+// single macOS runner (macos-latest, arm64); Tauri names that DMG
+// *_aarch64.dmg. An _x64 suffix is also accepted for a local Intel build,
+// but both are not required.
+const installerVersionPattern =
+  /^Viby_((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))_/;
+
 function validateInstallers(installers, platform, expectedVersion) {
   const offenders = [];
   for (const name of [...installers.keys()].sort()) {
-    if (!name.includes(expectedVersion)) {
+    const installerVersion = name.match(installerVersionPattern)?.[1];
+    if (installerVersion !== expectedVersion) {
       offenders.push(
-        `${name} (filename does not contain expected version ${expectedVersion})`,
+        `${name} (filename version ${installerVersion ?? "missing"} does not match expected version ${expectedVersion}; expected Viby_${expectedVersion}_...)`,
       );
     } else if (
       platform === "macOS" &&
