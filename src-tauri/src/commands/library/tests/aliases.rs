@@ -671,6 +671,47 @@ fn case_only_rename_preserves_track_id_and_relations() {
     assert_eq!(db.get_playlist_entries("list").unwrap().len(), 1);
     assert_eq!(db.play_history_entries_for_test().unwrap().len(), 1);
     assert!(db.get_track_eq_override(&old.id).unwrap().is_some());
+
+    // A genuine content change after the case-only rename must still be
+    // picked up: the discovered spelling pairs with the existing row by
+    // canonical target, so its fingerprint is checked against that row.
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&b)
+        .unwrap()
+        .write_all(&[0; 64])
+        .unwrap();
+    let changed = scan_roots(&db, &[&root]);
+    assert_eq!(
+        (
+            changed.new_tracks,
+            changed.changed_tracks,
+            changed.removed_tracks
+        ),
+        (0, 1, 0),
+        "edited WAV after case-only rename"
+    );
+    let stored = db.get_track(&old.id).unwrap().unwrap();
+    assert_eq!(stored.file_path, old.file_path);
+    assert_eq!(db.get_playlist_entries("list").unwrap().len(), 1);
+    assert_eq!(db.play_history_entries_for_test().unwrap().len(), 1);
+    assert!(db.get_track_eq_override(&old.id).unwrap().is_some());
+
+    // The fingerprint update is persisted, so an immediate rescan is stable.
+    let rescanned = scan_roots(&db, &[&root]);
+    assert_eq!(
+        (
+            rescanned.new_tracks,
+            rescanned.changed_tracks,
+            rescanned.removed_tracks
+        ),
+        (0, 0, 0)
+    );
+    assert!(db.get_track(&old.id).unwrap().is_some());
+    assert_eq!(db.get_playlist_entries("list").unwrap().len(), 1);
+    assert_eq!(db.play_history_entries_for_test().unwrap().len(), 1);
+    assert!(db.get_track_eq_override(&old.id).unwrap().is_some());
 }
 
 #[test]
