@@ -18,7 +18,7 @@
 // =============================================================================
 
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lofty::file::AudioFile;
 use lofty::file::TaggedFileExt;
@@ -28,6 +28,55 @@ use lofty::tag::{Accessor, ItemKey, ItemValue};
 use crate::models::TrackMetadata;
 
 pub const MAX_ARTWORK_BYTES: usize = 20 * 1024 * 1024;
+
+/// Nanoseconds in one second — the unit of [`FileFingerprint::file_modified_unix_ns`]
+/// and of the persisted `tracks.file_modified_unix` column since schema v8
+/// (before v8 those values were whole seconds; the v8 migration scales them).
+pub const FILE_MODIFIED_NANOS_PER_SEC: i64 = 1_000_000_000;
+
+/// The one scan fingerprint shared by metadata extraction, scan candidacy,
+/// and the conditional normalization write-back: file size plus the file
+/// modification time at nanosecond precision (explicit unit: nanoseconds
+/// since the Unix epoch). Whole-second truncation here previously missed a
+/// same-size tag edit made within the same second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFingerprint {
+    pub file_size: i64,
+    pub file_modified_unix_ns: Option<i64>,
+}
+
+impl FileFingerprint {
+    /// Fingerprint for `path`; a missing/unreadable file yields size 0 and
+    /// no timestamp, matching the historical scan fallback.
+    pub fn for_path(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(metadata) => Self::from_metadata(&metadata),
+            Err(_) => Self {
+                file_size: 0,
+                file_modified_unix_ns: None,
+            },
+        }
+    }
+
+    pub fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self::from_parts(metadata.len() as i64, metadata.modified().ok())
+    }
+
+    pub(crate) fn from_parts(file_size: i64, modified: Option<SystemTime>) -> Self {
+        Self {
+            file_size,
+            file_modified_unix_ns: modified
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .and_then(|duration| i64::try_from(duration.as_nanos()).ok()),
+        }
+    }
+
+    /// Whether this fingerprint is unchanged relative to stored fingerprint
+    /// values (`file_modified_unix` is stored in nanoseconds since v8).
+    pub fn matches_stored(&self, file_size: i64, file_modified_unix: Option<i64>) -> bool {
+        self.file_size == file_size && self.file_modified_unix_ns == file_modified_unix
+    }
+}
 
 /// Extract metadata from an audio file without reading artwork bytes.
 ///
@@ -63,13 +112,10 @@ pub fn extract_metadata(file_path: &str) -> Result<TrackMetadata, String> {
 fn extract_metadata_impl(file_path: &str, include_artwork: bool) -> Result<TrackMetadata, String> {
     let path = Path::new(file_path);
 
-    // Get the file size before reading tags
-    let file_metadata = std::fs::metadata(path).ok();
-    let file_size = file_metadata.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-    let file_modified_unix = file_metadata
-        .and_then(|m| m.modified().ok())
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs() as i64);
+    // Get the shared scan fingerprint (size + nanosecond mtime) before tags.
+    let fingerprint = FileFingerprint::for_path(path);
+    let file_size = fingerprint.file_size;
+    let file_modified_unix = fingerprint.file_modified_unix_ns;
 
     // Read the tagged file. lofty::read_from_path automatically detects the format.
     let tagged_file = lofty::read_from_path(path)

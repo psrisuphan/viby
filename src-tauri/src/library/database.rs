@@ -30,6 +30,7 @@ pub struct TrackFingerprint {
     pub id: String,
     pub file_path: String,
     pub file_size: i64,
+    /// Modification time in nanoseconds since the Unix epoch (schema v8+).
     pub file_modified_unix: Option<i64>,
     pub date_added: String,
 }

@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import {
   analyzeMissingNormalization,
   setBackgroundAppEnabled,
+  setDiagnosticsEnabled as setDiagnosticsEnabledBackend,
   setDiscordRpcEnabled,
   setDiscordRpcQualityEnabled,
   setGpuAcceleration as setGpuAccelerationBackend,
@@ -130,6 +131,8 @@ interface SettingsState {
   setReduceVisualEffects: (value: boolean) => void;
   rendererSuspensionEnabled: boolean;
   setRendererSuspensionEnabled: (value: boolean) => Promise<boolean>;
+  diagnosticsEnabled: boolean;
+  setDiagnosticsEnabled: (value: boolean) => Promise<boolean>;
 
   // Equalizer (shared)
   eqEnabled: boolean;
@@ -191,7 +194,8 @@ type BackendSettingKey =
   | "soundCheckTargetLufs"
   | "discordRpcEnabled"
   | "discordRpcQualityEnabled"
-  | "rendererSuspensionEnabled";
+  | "rendererSuspensionEnabled"
+  | "diagnosticsEnabled";
 
 interface PendingBackendWrite {
   version: number;
@@ -292,9 +296,16 @@ export const useSettingsStore = create<SettingsState>()(
             "Could not change Sound Check.",
           );
           if (value) {
-            analyzeMissingNormalization().catch((err) =>
-              console.error("Failed to start Sound Check analysis:", err),
-            );
+            // applyBackendSetting resolves false when the backend write
+            // failed (and rolled back) or a newer request superseded this
+            // one (e.g. a rapid enable followed by disable). Only start
+            // analysis for a confirmed, still-current enable.
+            void write.then((applied) => {
+              if (!applied || !get().soundCheckEnabled) return;
+              analyzeMissingNormalization().catch((err) =>
+                console.error("Failed to start Sound Check analysis:", err),
+              );
+            });
           }
           return write;
         },
@@ -335,6 +346,14 @@ export const useSettingsStore = create<SettingsState>()(
             value,
             () => setRendererSuspensionEnabled(value),
             "Could not change background renderer suspension.",
+          ),
+        diagnosticsEnabled: false,
+        setDiagnosticsEnabled: (value) =>
+          applyBackendSetting(
+            "diagnosticsEnabled",
+            value,
+            () => setDiagnosticsEnabledBackend(value),
+            "Could not change diagnostics sharing.",
           ),
 
         eqEnabled: false,

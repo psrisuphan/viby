@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   analyzeMissingNormalization: vi.fn(),
   setBackgroundAppEnabled: vi.fn(),
+  setDiagnosticsEnabled: vi.fn(),
   setDiscordRpcEnabled: vi.fn(),
   setDiscordRpcQualityEnabled: vi.fn(),
   setGpuAcceleration: vi.fn(),
@@ -16,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../infrastructure/ipc/tauri", () => ({
   analyzeMissingNormalization: mocks.analyzeMissingNormalization,
   setBackgroundAppEnabled: mocks.setBackgroundAppEnabled,
+  setDiagnosticsEnabled: mocks.setDiagnosticsEnabled,
   setDiscordRpcEnabled: mocks.setDiscordRpcEnabled,
   setDiscordRpcQualityEnabled: mocks.setDiscordRpcQualityEnabled,
   setGpuAcceleration: mocks.setGpuAcceleration,
@@ -36,6 +38,7 @@ describe("SETTINGS_STORAGE_KEY", () => {
 const backendMocks = [
   mocks.analyzeMissingNormalization,
   mocks.setBackgroundAppEnabled,
+  mocks.setDiagnosticsEnabled,
   mocks.setDiscordRpcEnabled,
   mocks.setDiscordRpcQualityEnabled,
   mocks.setGpuAcceleration,
@@ -68,6 +71,7 @@ beforeEach(() => {
     discordRpcEnabled: false,
     discordRpcQualityEnabled: false,
     rendererSuspensionEnabled: false,
+    diagnosticsEnabled: false,
   });
 });
 
@@ -137,6 +141,15 @@ const rollbackCases = [
     next: true,
     failureMessage: "Could not change background renderer suspension.",
   },
+  {
+    name: "diagnostics sharing",
+    mock: mocks.setDiagnosticsEnabled,
+    trigger: () => useSettingsStore.getState().setDiagnosticsEnabled(true),
+    read: () => useSettingsStore.getState().diagnosticsEnabled,
+    previous: false,
+    next: true,
+    failureMessage: "Could not change diagnostics sharing.",
+  },
 ];
 
 describe("settings store backend write failures", () => {
@@ -205,4 +218,43 @@ describe("settings store backend write failures", () => {
       "Could not change GPU acceleration. backend unavailable",
     ]);
   });
+});
+
+it("pass2 failed Sound Check enable must not start analysis", async () => {
+  mocks.setSoundCheckEnabled.mockRejectedValueOnce(new Error("unavailable"));
+  await useSettingsStore.getState().setSoundCheckEnabled(true);
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(false);
+  expect(mocks.analyzeMissingNormalization).not.toHaveBeenCalled();
+});
+
+it("starts Sound Check analysis once a successful enable resolves", async () => {
+  mocks.setSoundCheckEnabled.mockResolvedValueOnce(undefined);
+
+  await expect(
+    useSettingsStore.getState().setSoundCheckEnabled(true),
+  ).resolves.toBe(true);
+
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(true);
+  expect(mocks.analyzeMissingNormalization).toHaveBeenCalledTimes(1);
+});
+
+it("rapid enable then disable must not start Sound Check analysis", async () => {
+  let resolveFirst!: () => void;
+  const firstWrite = new Promise<void>((resolve) => {
+    resolveFirst = resolve;
+  });
+  mocks.setSoundCheckEnabled
+    .mockImplementationOnce(() => firstWrite)
+    .mockResolvedValueOnce(undefined);
+
+  const enable = useSettingsStore.getState().setSoundCheckEnabled(true);
+  const disable = useSettingsStore.getState().setSoundCheckEnabled(false);
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(false);
+
+  resolveFirst();
+
+  await expect(enable).resolves.toBe(false);
+  await expect(disable).resolves.toBe(true);
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(false);
+  expect(mocks.analyzeMissingNormalization).not.toHaveBeenCalled();
 });

@@ -4,6 +4,7 @@ compile_error!("Viby requires panic=unwind for its decoder and media-control rec
 mod app;
 pub mod audio;
 pub mod commands;
+pub mod diagnostics;
 pub mod error;
 pub mod integrations;
 pub mod library;
@@ -15,7 +16,7 @@ pub mod utils;
 pub use app::run;
 pub use app::state::{
     ArtworkCache, DiscordRpcQualityEnabled, FrontendVisible, NormalizationAnalysisLock,
-    PresenceState, ScanLock,
+    NormalizationAnalysisStart, PresenceState, ScanLock,
 };
 pub use commands::registry::ipc_builder;
 pub use platform::desktop::NativeWindowTheme;

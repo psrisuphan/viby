@@ -1,4 +1,5 @@
 use super::*;
+use crate::playback::queue::PlaybackQueue;
 
 #[test]
 fn eof_defers_for_pending_play_and_retries_after_failed_or_cancelled_play() {

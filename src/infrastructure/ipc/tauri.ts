@@ -23,6 +23,7 @@ import type {
   ArtworkPayload,
   AutoEqResult,
   BackgroundAppStatus,
+  DiagnosticsSnapshot,
   NativeWindowTheme,
   NormalizationAnalysisStatus,
   PeqBandParam,
@@ -287,6 +288,14 @@ export async function setDiscordRpcQualityEnabled(
   return commands.setDiscordRpcQualityEnabled(enabled);
 }
 
+export async function setDiagnosticsEnabled(enabled: boolean): Promise<void> {
+  return discardResult(commands.setDiagnosticsEnabled(enabled));
+}
+
+export async function getDiagnosticsSnapshot(): Promise<DiagnosticsSnapshot> {
+  return commands.getDiagnosticsSnapshot();
+}
+
 export async function getBackgroundAppStatus(): Promise<BackgroundAppStatus> {
   return commands.getBackgroundAppStatus();
 }
@@ -461,15 +470,16 @@ export const playAlbum = async (
   await commands.playAlbum(album, albumArtist, shuffle);
 };
 
-export const removeFromQueue = async (index: number): Promise<void> => {
-  await commands.removeFromQueue(index);
+export const removeQueueEntry = async (entryId: number): Promise<void> => {
+  await commands.removeQueueEntry(entryId);
 };
 
 export const reorderQueue = async (
   oldIndex: number,
   newIndex: number,
+  expectedRevision: number,
 ): Promise<void> => {
-  await commands.reorderQueue(oldIndex, newIndex);
+  await commands.reorderQueue(oldIndex, newIndex, expectedRevision);
 };
 
 export const clearQueue = async (): Promise<void> => {

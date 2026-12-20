@@ -10,21 +10,20 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::FrontendVisible;
 use crate::audio::eq::{EqParams, EqSource, TrackEqProfile};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
-use crate::audio::output::{AudioOutput, OutputSummary};
+use crate::audio::output::AudioOutput;
 use crate::audio::session::{
     AudioSession, DecodedTrackSpec, PreloadDecodeOutcome, SessionRestoreSpec, TRACK_START_FADE,
     append_preloaded_source, decode_preload_track, normalized_seek_position, open_session_at,
     stop_audio_session,
 };
+use crate::diagnostics::{DiagnosticKind, duration_ms_since, record_diagnostic};
 use crate::integrations::media::queue_metadata;
 use crate::library::database::Database;
-use crate::models::{
-    PlaybackProgressPayload, PlaybackState, QueuePositionPayload, Track, TrackEqOverride,
-};
+use crate::models::{PlaybackProgressPayload, PlaybackState, TrackEqOverride};
 use crate::playback::advance::AdvanceOutcome;
-use crate::playback::events::{emit_queue_position_changed, queue_position_payload};
+use crate::playback::events::emit_queue_position_changed;
 use crate::playback::preferences::PlaybackPreferencesStore;
-use crate::playback::queue::{PlaybackQueue, PreloadToken, QueueState};
+use crate::playback::queue::{PreloadToken, QueueState};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, SourceOwnership,
     try_lock_playback_transition,
@@ -32,295 +31,33 @@ use crate::playback::transition::{
 
 use super::player::{
     AudioCommand, AudioPlayer, AudioPlayerInner, LoadId, LoadTrackRequest, PlaybackSignature,
-    TrackedMutex, advance_progress_generation, advance_progress_sequence, advance_track_revision,
-    apply_volume_transition, audio_command_timeout, audio_output_should_release,
-    clear_playback_if_owned, emit_playback_state, media_playback_for, media_progress_due,
-    playback_progress_due, playback_signature, playback_state_from_inner, publish_command_state,
-    record_play, restore_volume_state, update_output_state,
+    TrackedMutex, advance_progress_generation, advance_progress_sequence, apply_volume_transition,
+    audio_output_should_release, clear_playback_if_owned, emit_playback_state, media_playback_for,
+    media_progress_due, playback_progress_due, playback_signature, playback_state_from_inner,
+    publish_command_state, record_play, restore_volume_state, update_output_state,
 };
 use crate::utils::debug_log_event;
 
+mod decisions;
 mod load_queue;
+use decisions::{
+    HeldPreloadStart, LoadedTrackInstall, NaturalEofResolution, OutputReuse,
+    PendingPlayPreloadAction, PreloadCandidateLookup, PreloadHandoff, PreloadHandoffOutcome,
+    RuntimeUpdateKind, StalePreloadRecovery, apply_pause_state, apply_preload_handoff,
+    apply_recovered_state, classify_preload_handoff, clear_eof_retry_after_promotion,
+    clear_preload_state, coalesced_command_timeout, commit_preload_metadata, eof_retry_after_seek,
+    eof_retry_needed, held_preload_start, install_loaded_track_state, lookup_preload_candidate,
+    output_reuse, pending_play_preload_action, pending_state_emit_due,
+    preload_candidate_still_matches, progress_publication_due,
+    refresh_state_progress_for_publication, resolve_pending_load_target,
+    resolve_preload_handoff_for_pending_play, resume_transport, runtime_command_timeout,
+    runtime_update_kind, settle_preload_commit, should_retry_deferred_preload,
+    stale_preload_recovery, stall_detected, stall_recovery_due, track_completion_failsafe_ended,
+    update_position_from_sink,
+};
 use load_queue::{LoadIntent, LoadInterrupted, drain_load_commands};
 
 const PLAYBACK_STATE_MIN_INTERVAL: Duration = Duration::from_millis(50);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreloadHandoff {
-    Commit,
-    StalePreload,
-    NotOwned,
-    NotReady,
-    PendingPlay,
-    Revoked,
-}
-
-fn classify_preload_handoff(
-    token_is_current: bool,
-    owns_state: bool,
-    is_playing: bool,
-    queued_present: bool,
-    source_state: SourceOwnership,
-) -> PreloadHandoff {
-    if !owns_state {
-        return PreloadHandoff::NotOwned;
-    }
-    if !token_is_current {
-        // A stale preload must only schedule a replacement while the source
-        // is still owned. Pending Play defers the cleanup, and Stop revokes
-        // the sink without appending a new queued source.
-        return match source_state {
-            SourceOwnership::Owned(_) => PreloadHandoff::StalePreload,
-            SourceOwnership::PendingPlay => PreloadHandoff::PendingPlay,
-            SourceOwnership::Revoked => PreloadHandoff::Revoked,
-        };
-    }
-    if !is_playing || !queued_present {
-        return PreloadHandoff::NotReady;
-    }
-    match source_state {
-        SourceOwnership::Owned(_) => PreloadHandoff::Commit,
-        SourceOwnership::PendingPlay => PreloadHandoff::PendingPlay,
-        SourceOwnership::Revoked => PreloadHandoff::Revoked,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StalePreloadRecovery {
-    ReloadHeld,
-    DeferPendingPlay,
-    ClearRevoked,
-}
-
-fn stale_preload_recovery(source_state: SourceOwnership) -> StalePreloadRecovery {
-    match source_state {
-        SourceOwnership::Owned(_) => StalePreloadRecovery::ReloadHeld,
-        SourceOwnership::PendingPlay => StalePreloadRecovery::DeferPendingPlay,
-        SourceOwnership::Revoked => StalePreloadRecovery::ClearRevoked,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeldPreloadStart {
-    Start,
-    DeferPendingPlay,
-    SkipRevoked,
-}
-
-fn held_preload_start(source_state: SourceOwnership) -> HeldPreloadStart {
-    match source_state {
-        SourceOwnership::Owned(_) => HeldPreloadStart::Start,
-        SourceOwnership::PendingPlay => HeldPreloadStart::DeferPendingPlay,
-        SourceOwnership::Revoked => HeldPreloadStart::SkipRevoked,
-    }
-}
-
-fn should_retry_deferred_preload(
-    deferred: bool,
-    has_token: bool,
-    source_state: SourceOwnership,
-) -> bool {
-    deferred && !has_token && matches!(source_state, SourceOwnership::Owned(_))
-}
-
-fn settle_preload_commit(
-    committed: bool,
-    token: PreloadToken,
-    preload_token: &mut Option<PreloadToken>,
-    state: &mut AudioPlayerInner,
-    owns_state: bool,
-    preload_deferred: &mut bool,
-) {
-    if committed {
-        *preload_token = Some(token);
-    } else {
-        clear_preload_state(preload_token, state, owns_state);
-        *preload_deferred = true;
-    }
-}
-
-enum PreloadCandidateLookup {
-    Ready {
-        token: PreloadToken,
-        track: Box<Track>,
-        generation: u64,
-    },
-    CursorMismatch,
-    Unavailable,
-}
-
-fn lookup_preload_candidate(
-    queue: &PlaybackQueue,
-    state: &AudioPlayerInner,
-    owns_state: bool,
-) -> PreloadCandidateLookup {
-    let Some((token, candidate)) = queue.preload_candidate() else {
-        return PreloadCandidateLookup::Unavailable;
-    };
-    if !owns_state {
-        return PreloadCandidateLookup::Unavailable;
-    }
-    let Some(current) = state.current_track.as_ref() else {
-        return PreloadCandidateLookup::Unavailable;
-    };
-    let Some(cursor) = queue.current() else {
-        return PreloadCandidateLookup::Unavailable;
-    };
-    if cursor.id != current.id || cursor.file_path != current.file_path {
-        return PreloadCandidateLookup::CursorMismatch;
-    }
-    PreloadCandidateLookup::Ready {
-        token,
-        track: Box::new(candidate.clone()),
-        generation: state.progress_generation,
-    }
-}
-
-fn resume_transport(state: &mut AudioPlayerInner, eof_retry_pending: &mut bool) {
-    state.is_playing = true;
-    *eof_retry_pending = false;
-}
-
-fn clear_eof_retry_after_promotion(eof_retry_pending: &mut bool, promoted: bool) {
-    if promoted {
-        *eof_retry_pending = false;
-    }
-}
-
-fn eof_retry_after_seek(
-    eof_retry_pending: bool,
-    is_playing: bool,
-    position_secs: f64,
-    duration_secs: f64,
-) -> bool {
-    eof_retry_pending && !is_playing && position_secs >= duration_secs
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PendingPlayPreloadAction {
-    Hold,
-    CommitAudible,
-}
-
-fn pending_play_preload_action(sink_len: usize, already_held: bool) -> PendingPlayPreloadAction {
-    if sink_len == 1 && !already_held {
-        PendingPlayPreloadAction::CommitAudible
-    } else {
-        PendingPlayPreloadAction::Hold
-    }
-}
-
-fn resolve_preload_handoff_for_pending_play(
-    handoff: PreloadHandoff,
-    token_is_current: bool,
-    sink_len: usize,
-    already_held: bool,
-) -> PreloadHandoff {
-    if handoff != PreloadHandoff::PendingPlay || !token_is_current {
-        return handoff;
-    }
-    match pending_play_preload_action(sink_len, already_held) {
-        PendingPlayPreloadAction::Hold => PreloadHandoff::PendingPlay,
-        PendingPlayPreloadAction::CommitAudible => PreloadHandoff::Commit,
-    }
-}
-
-fn eof_retry_needed(resolution: NaturalEofResolution, is_playing: bool) -> bool {
-    !is_playing
-        && matches!(
-            resolution,
-            NaturalEofResolution::Deferred | NaturalEofResolution::Revoked
-        )
-}
-
-fn runtime_command_timeout(
-    is_playing: bool,
-    paused_since: Option<Instant>,
-    eof_retry_pending: bool,
-    now: Instant,
-) -> Option<Duration> {
-    if eof_retry_pending {
-        Some(Duration::from_millis(50))
-    } else {
-        audio_command_timeout(is_playing, paused_since, now)
-    }
-}
-
-fn clear_preload_state(
-    preload_token: &mut Option<PreloadToken>,
-    state: &mut AudioPlayerInner,
-    owns_state: bool,
-) {
-    *preload_token = None;
-    if owns_state {
-        state.clear_queued();
-    }
-}
-
-struct PreloadHandoffOutcome {
-    promoted: Option<(String, QueuePositionPayload)>,
-    ended: bool,
-    reload_preload: bool,
-}
-
-fn apply_preload_handoff(
-    handoff: PreloadHandoff,
-    token: PreloadToken,
-    queue: &mut PlaybackQueue,
-    preload_token: &mut Option<PreloadToken>,
-    state: &mut AudioPlayerInner,
-    sink_pos: f64,
-    owns_state: bool,
-) -> PreloadHandoffOutcome {
-    let mut outcome = PreloadHandoffOutcome {
-        promoted: None,
-        ended: false,
-        reload_preload: false,
-    };
-    match handoff {
-        PreloadHandoff::Commit => {
-            if let Some(track_id) = state.commit_gapless_handoff(queue, token, sink_pos) {
-                outcome.promoted = Some((track_id, queue_position_payload(queue)));
-            }
-            clear_preload_state(preload_token, state, true);
-        }
-        PreloadHandoff::StalePreload => {
-            clear_preload_state(preload_token, state, true);
-            outcome.reload_preload = true;
-        }
-        PreloadHandoff::NotOwned => {
-            clear_preload_state(preload_token, state, false);
-        }
-        PreloadHandoff::NotReady => {
-            if state.queued_track.is_none() {
-                clear_preload_state(preload_token, state, true);
-            }
-        }
-        PreloadHandoff::PendingPlay => {}
-        PreloadHandoff::Revoked => {
-            state.is_playing = false;
-            state.position_secs = state.duration_secs;
-            clear_preload_state(preload_token, state, owns_state);
-            outcome.ended = true;
-        }
-    }
-    outcome
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NaturalEofResolution {
-    Idle,
-    Deferred,
-    Advanced,
-    Handled,
-    Revoked,
-}
-
-impl NaturalEofResolution {
-    fn releases_output(self) -> bool {
-        matches!(self, Self::Advanced | Self::Handled)
-    }
-}
 
 fn resolve_natural_eof(
     inner: &TrackedMutex<AudioPlayerInner>,
@@ -367,141 +104,6 @@ fn resolve_natural_eof(
         }
     };
     Ok(resolution)
-}
-
-fn apply_recovered_state(
-    state: &mut AudioPlayerInner,
-    preload_token: &mut Option<PreloadToken>,
-    position_secs: f64,
-    spec: DecodedTrackSpec,
-    output_summary: &OutputSummary,
-    used_fallback: bool,
-    now: Instant,
-) {
-    state.is_playing = true;
-    state.position_secs = position_secs;
-    state.sink_baseline_secs = 0.0;
-    state.seek_position_offset = if used_fallback { position_secs } else { 0.0 };
-    state.seek_guard_until = (!used_fallback).then(|| now + Duration::from_millis(50));
-    state.sample_rate = spec.sample_rate;
-    state.channels = spec.channels;
-    state.bits_per_sample = spec.bits_per_sample;
-    clear_preload_state(preload_token, state, true);
-    update_output_state(state, output_summary);
-}
-
-// Preload commit needs the queue, player state, occurrence identity, decoded
-// spec, and per-source EQ reconciliation args; grouping them would only add
-// wrapper boilerplate at every call site.
-#[allow(clippy::too_many_arguments)]
-fn commit_preload_metadata(
-    queue: &PlaybackQueue,
-    state: &mut AudioPlayerInner,
-    source_load_id: Option<LoadId>,
-    token: &PreloadToken,
-    generation: u64,
-    decoded_track: &Track,
-    spec: DecodedTrackSpec,
-    track_eq: Arc<EqParams>,
-    latest_profile: Option<Option<TrackEqProfile>>,
-) -> bool {
-    if !state.is_owned_by(source_load_id)
-        || state.progress_generation != generation
-        || !token.is_current()
-    {
-        return false;
-    }
-    let Some(current) = state.current_track.as_ref() else {
-        return false;
-    };
-    let Some(cursor) = queue.current() else {
-        return false;
-    };
-    if cursor.id != current.id || cursor.file_path != current.file_path {
-        return false;
-    }
-    let Some(fresh) = queue.peek_next(false) else {
-        return false;
-    };
-    if fresh.id != decoded_track.id || fresh.file_path != decoded_track.file_path {
-        return false;
-    }
-    if let Some(profile) = latest_profile {
-        track_eq.set_track_override(profile);
-    }
-    state.queued_path = Some(fresh.file_path.clone());
-    state.queued_track = Some(fresh.clone());
-    state.queued_track_eq = Some(track_eq);
-    state.queued_sample_rate = Some(spec.sample_rate);
-    state.queued_channels = Some(spec.channels);
-    state.queued_bits_per_sample = spec.bits_per_sample;
-    true
-}
-
-fn pending_state_emit_due(pending: bool, last_emit: Instant, now: Instant) -> bool {
-    pending && now.duration_since(last_emit) >= PLAYBACK_STATE_MIN_INTERVAL
-}
-
-fn progress_publication_due(
-    is_playing: bool,
-    has_session: bool,
-    last_progress_event: Instant,
-    now: Instant,
-) -> bool {
-    has_session && playback_progress_due(last_progress_event, now, is_playing)
-}
-
-fn refresh_state_progress_for_publication(
-    is_playing: bool,
-    sink_position_secs: Option<f64>,
-    last_progress_event: &mut Instant,
-    now: Instant,
-    update_position: impl FnOnce(f64),
-) -> bool {
-    if !is_playing {
-        return false;
-    }
-    let Some(sink_position_secs) = sink_position_secs else {
-        return false;
-    };
-
-    update_position(sink_position_secs);
-    *last_progress_event = now;
-    true
-}
-
-fn update_position_from_sink(state: &mut AudioPlayerInner, sink_position_secs: f64, now: Instant) {
-    update_position_from_sink_fields(
-        &mut state.position_secs,
-        state.sink_baseline_secs,
-        state.seek_position_offset,
-        &mut state.seek_guard_until,
-        sink_position_secs,
-        now,
-    );
-}
-
-fn apply_pause_state(state: &mut AudioPlayerInner, sink_position_secs: f64, now: Instant) {
-    state.is_playing = false;
-    update_position_from_sink(state, sink_position_secs, now);
-}
-
-fn update_position_from_sink_fields(
-    position_secs: &mut f64,
-    sink_baseline_secs: f64,
-    seek_position_offset: f64,
-    seek_guard_until: &mut Option<Instant>,
-    sink_position_secs: f64,
-    now: Instant,
-) {
-    if let Some(guard_until) = *seek_guard_until {
-        if now >= guard_until {
-            *seek_guard_until = None;
-            *position_secs = sink_position_secs - sink_baseline_secs;
-        }
-    } else {
-        *position_secs = seek_position_offset + (sink_position_secs - sink_baseline_secs);
-    }
 }
 
 fn publish_progress_update(
@@ -577,73 +179,6 @@ fn publish_progress_with_transition_lock<T>(
         },
         publish,
     )
-}
-
-fn resolve_pending_load_target(
-    state: &AudioPlayerInner,
-    load_id: LoadId,
-    fallback_path: &str,
-    fallback_track: &Track,
-) -> Option<(String, Track)> {
-    if !state.is_load(load_id) {
-        return None;
-    }
-    Some(
-        state
-            .pending_load
-            .as_ref()
-            .filter(|pending| pending.load_id == load_id)
-            .map(|pending| (pending.path.clone(), pending.track.clone()))
-            .unwrap_or_else(|| (fallback_path.to_string(), fallback_track.clone())),
-    )
-}
-
-struct LoadedTrackInstall<'a> {
-    load_id: LoadId,
-    fallback_path: &'a str,
-    fallback_track: &'a Track,
-    play_after_load: bool,
-    seek_after_load: Option<f64>,
-    current_baseline: f64,
-    source_spec: DecodedTrackSpec,
-    output_summary: &'a OutputSummary,
-    seek_used_fallback: bool,
-}
-
-fn install_loaded_track_state(
-    state: &mut AudioPlayerInner,
-    install: LoadedTrackInstall<'_>,
-) -> bool {
-    let Some((path, track)) = resolve_pending_load_target(
-        state,
-        install.load_id,
-        install.fallback_path,
-        install.fallback_track,
-    ) else {
-        return false;
-    };
-    advance_track_revision(state);
-    state.is_playing = install.play_after_load;
-    state.duration_secs = track.duration_secs;
-    state.current_track = Some(track);
-    state.sink_baseline_secs = install.current_baseline;
-    state.position_secs = install.seek_after_load.unwrap_or(0.0);
-    state.current_path = Some(path);
-    state.clear_queued();
-    state.sample_rate = install.source_spec.sample_rate;
-    state.channels = install.source_spec.channels;
-    state.bits_per_sample = install.source_spec.bits_per_sample;
-    update_output_state(state, install.output_summary);
-    state.seek_position_offset = install
-        .seek_after_load
-        .filter(|_| install.seek_used_fallback)
-        .unwrap_or(0.0);
-    state.seek_guard_until = install
-        .seek_after_load
-        .filter(|_| !install.seek_used_fallback)
-        .map(|_| Instant::now() + Duration::from_millis(50));
-    state.pending_load = None;
-    true
 }
 
 // Only the worker owns the output session and its scheduling state.
@@ -724,6 +259,15 @@ fn finish_gapless_promotion(
 }
 
 impl AudioRuntime {
+    fn record_load_failed(&self, duration_ms: Option<u64>) {
+        record_diagnostic(
+            &self.app_handle,
+            DiagnosticKind::LoadFailed,
+            duration_ms,
+            None,
+        );
+    }
+
     fn owns_state(&self, state: &AudioPlayerInner) -> bool {
         state.is_owned_by(self.source_load_id)
     }
@@ -751,13 +295,12 @@ impl AudioRuntime {
             let eof_retry = self.eof_retry_pending && self.session.is_some();
             let normal_timeout =
                 runtime_command_timeout(is_playing, self.paused_since, eof_retry, now);
-            let timeout = if self.pending_state_emit {
-                let coalesce_delay = PLAYBACK_STATE_MIN_INTERVAL
-                    .saturating_sub(now.duration_since(self.last_progress_emit));
-                Some(normal_timeout.map_or(coalesce_delay, |normal| normal.min(coalesce_delay)))
-            } else {
-                normal_timeout
-            };
+            let timeout = coalesced_command_timeout(
+                normal_timeout,
+                self.pending_state_emit,
+                self.last_progress_emit,
+                now,
+            );
             let command = match timeout {
                 Some(interval) => self.rx.recv_timeout(interval),
                 None => self
@@ -1040,6 +583,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to open audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to open audio source.");
+                    self.record_load_failed(Some(duration_ms_since(load_start)));
                     self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
@@ -1054,6 +598,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to decode audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to decode audio source.");
+                    self.record_load_failed(Some(duration_ms_since(load_start)));
                     self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
@@ -1092,33 +637,42 @@ impl AudioRuntime {
                     }
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to open audio output.");
+                        self.record_load_failed(Some(duration_ms_since(load_start)));
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
                 }
             }
         };
-        if output.is_native_for(source_spec.sample_rate, source_spec.channels) {
-            output.clear_fallback_if_native_for(source_spec.sample_rate, source_spec.channels);
-        } else if reused_output {
-            debug_log_event(
-                "audio_thread",
-                &format!(
-                    "Recreating output for source: old={} Hz/{} ch, new={} Hz/{} ch",
-                    output.summary().sample_rate,
-                    output.summary().channels,
-                    source_spec.sample_rate,
-                    source_spec.channels
-                ),
-            );
-            match AudioOutput::open_for_source(source_spec.sample_rate, source_spec.channels) {
-                Ok(new_output) => output = new_output,
-                Err(_err) => {
-                    eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
-                    self.end_session(load_id);
-                    return ControlFlow::Continue(());
+        match output_reuse(
+            output.is_native_for(source_spec.sample_rate, source_spec.channels),
+            reused_output,
+        ) {
+            OutputReuse::ClearFallback => {
+                output.clear_fallback_if_native_for(source_spec.sample_rate, source_spec.channels)
+            }
+            OutputReuse::RecreateForSource => {
+                debug_log_event(
+                    "audio_thread",
+                    &format!(
+                        "Recreating output for source: old={} Hz/{} ch, new={} Hz/{} ch",
+                        output.summary().sample_rate,
+                        output.summary().channels,
+                        source_spec.sample_rate,
+                        source_spec.channels
+                    ),
+                );
+                match AudioOutput::open_for_source(source_spec.sample_rate, source_spec.channels) {
+                    Ok(new_output) => output = new_output,
+                    Err(_err) => {
+                        eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
+                        self.record_load_failed(Some(duration_ms_since(load_start)));
+                        self.end_session(load_id);
+                        return ControlFlow::Continue(());
+                    }
                 }
             }
+            OutputReuse::KeepOpened => {}
         }
         let mut output_summary = output.summary().clone();
 
@@ -1188,6 +742,7 @@ impl AudioRuntime {
                     }
                     Err(_fallback_error) => {
                         eprintln!("[AudioPlayer][ERROR] Initial fallback seek failed.");
+                        self.record_load_failed(Some(duration_ms_since(load_start)));
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -1341,6 +896,7 @@ impl AudioRuntime {
                     }
                     Err(_) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to restore playback session.");
+                        self.record_load_failed(None);
                         self.end_session(load_id);
                         return;
                     }
@@ -1537,20 +1093,20 @@ impl AudioRuntime {
         let now = Instant::now();
 
         if let Ok(state) = self.inner.lock() {
-            let stuck = self.owns_state(&state)
-                && state.is_playing
-                && state.current_path.is_some()
-                && !sink.empty()
-                && sink_pos + 0.001 >= self.last_sink_pos
-                && sink_pos <= self.last_sink_pos + 0.001
-                && state.position_secs + 1.0 < state.duration_secs;
+            let stuck = stall_detected(
+                self.owns_state(&state),
+                state.is_playing,
+                state.current_path.is_some(),
+                sink.empty(),
+                sink_pos,
+                self.last_sink_pos,
+                state.position_secs,
+                state.duration_secs,
+            );
 
             if stuck {
                 let since = self.stalled_since.get_or_insert(now);
-                let retry_due = self
-                    .last_recovery_attempt
-                    .is_none_or(|attempt| now.duration_since(attempt) >= Duration::from_secs(5));
-                if retry_due && now.duration_since(*since) >= Duration::from_secs(2) {
+                if stall_recovery_due(*since, self.last_recovery_attempt, now) {
                     recovery_request = state.current_path.as_ref().map(|path| {
                         let track = state.current_track.as_ref();
                         SessionRestoreSpec {
@@ -1689,6 +1245,7 @@ impl AudioRuntime {
             }
             Err(_) => {
                 eprintln!("[AudioPlayer][ERROR] Failed to preload next track.");
+                self.record_load_failed(None);
                 return;
             }
         };
@@ -1721,13 +1278,14 @@ impl AudioRuntime {
                 token: fresh_token,
                 track,
                 generation: fresh_generation,
-            } if token.is_current()
-                && fresh_token.is_current()
-                && fresh_generation == generation
-                && track.id == next_track.id
-                && track.file_path == next_track.file_path
-                && track.file_size == next_track.file_size
-                && track.file_modified_unix == next_track.file_modified_unix =>
+            } if preload_candidate_still_matches(
+                token.is_current(),
+                fresh_token.is_current(),
+                fresh_generation,
+                generation,
+                &track,
+                &next_track,
+            ) =>
             {
                 *track
             }
@@ -1933,11 +1491,13 @@ impl AudioRuntime {
 
         // Failsafe: if rodio doesn't report empty, but we've exceeded duration by 1s
         if let Ok(state) = self.inner.lock()
-            && state.is_owned_by(source_load_id)
-            && !track_ended
-            && state.is_playing
-            && state.duration_secs > 0.0
-            && state.position_secs >= state.duration_secs + 1.0
+            && track_completion_failsafe_ended(
+                state.is_owned_by(source_load_id),
+                track_ended,
+                state.is_playing,
+                state.duration_secs,
+                state.position_secs,
+            )
         {
             track_ended = true;
         }
@@ -2017,32 +1577,38 @@ impl AudioRuntime {
             &self.inner,
             |state| {
                 let sig = playback_signature(state);
-                let changed = pending_state_emit || prior_emit_sig.as_ref() != Some(&sig);
                 let now = Instant::now();
                 let since_last = now.duration_since(last_progress_emit);
                 let min_elapsed = since_last >= PLAYBACK_STATE_MIN_INTERVAL;
                 let progress_due =
                     playback_progress_due(last_progress_event, now, state.is_playing);
-                if min_elapsed && changed {
-                    advance_progress_sequence(state);
-                    Some(RuntimeUpdate::State {
-                        playback_state: Box::new(playback_state_from_inner(
-                            state,
-                            state.active_eq_params(&global_eq_params),
-                        )),
-                        signature: sig,
-                        now,
-                    })
-                } else if progress_due {
-                    advance_progress_sequence(state);
-                    Some(RuntimeUpdate::Progress(PlaybackProgressPayload {
-                        position_secs: state.position_secs,
-                        duration_secs: state.duration_secs,
-                        generation: state.progress_generation,
-                        sequence: state.progress_sequence,
-                    }))
-                } else {
-                    None
+                match runtime_update_kind(
+                    pending_state_emit,
+                    prior_emit_sig.as_ref() != Some(&sig),
+                    min_elapsed,
+                    progress_due,
+                ) {
+                    RuntimeUpdateKind::State => {
+                        advance_progress_sequence(state);
+                        Some(RuntimeUpdate::State {
+                            playback_state: Box::new(playback_state_from_inner(
+                                state,
+                                state.active_eq_params(&global_eq_params),
+                            )),
+                            signature: sig,
+                            now,
+                        })
+                    }
+                    RuntimeUpdateKind::Progress => {
+                        advance_progress_sequence(state);
+                        Some(RuntimeUpdate::Progress(PlaybackProgressPayload {
+                            position_secs: state.position_secs,
+                            duration_secs: state.duration_secs,
+                            generation: state.progress_generation,
+                            sequence: state.progress_sequence,
+                        }))
+                    }
+                    RuntimeUpdateKind::None => None,
                 }
             },
             |update| match update {

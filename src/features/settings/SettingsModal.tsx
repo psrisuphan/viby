@@ -4,8 +4,10 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleHelp,
+  Copy,
   Cpu,
   Database,
+  Download,
   FlaskConical,
   HardDrive,
   Image,
@@ -23,6 +25,7 @@ import { createPortal } from "react-dom";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import {
   clearPlayHistory,
+  getDiagnosticsSnapshot,
   setVolume as setRustVolume,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
@@ -559,8 +562,46 @@ function AdvancedTab() {
   const setRendererSuspensionEnabled = useSettingsStore(
     (s) => s.setRendererSuspensionEnabled,
   );
+  const diagnosticsEnabled = useSettingsStore((s) => s.diagnosticsEnabled);
+  const setDiagnosticsEnabled = useSettingsStore(
+    (s) => s.setDiagnosticsEnabled,
+  );
   const initialGpuAcceleration = useRef(gpuAcceleration);
   const [restartRequired, setRestartRequired] = useState(false);
+
+  const handleCopyDiagnostics = async () => {
+    try {
+      const snapshot = await getDiagnosticsSnapshot();
+      await navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2));
+      useToastStore
+        .getState()
+        .addToast("Diagnostics snapshot copied", "success");
+    } catch (error) {
+      notifyActionFailure(error, "Couldn't copy the diagnostics snapshot.");
+    }
+  };
+
+  const handleDownloadDiagnostics = async () => {
+    try {
+      const snapshot = await getDiagnosticsSnapshot();
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "viby-diagnostics.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      useToastStore
+        .getState()
+        .addToast("Diagnostics snapshot downloaded", "success");
+    } catch (error) {
+      notifyActionFailure(error, "Couldn't download the diagnostics snapshot.");
+    }
+  };
 
   return (
     <div className="settings-panel-list">
@@ -630,6 +671,46 @@ function AdvancedTab() {
             Restart Viby to apply this change.
           </p>
         )}
+      </section>
+
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Diagnostics</h3>
+        <div className="settings-panel-controls">
+          <div className="settings-select-row">
+            <div>
+              <div className="settings-select-label">
+                Share diagnostics with support
+              </div>
+              <div className="settings-control-desc" id="diagnostics-privacy">
+                Opt-in only. Records event kinds, timings, and counts — never
+                track titles, file paths, or search queries. The snapshot stays
+                on this device until you copy or download it.
+              </div>
+            </div>
+            <SettingsSwitch
+              checked={diagnosticsEnabled}
+              onChange={setDiagnosticsEnabled}
+              label="Share diagnostics with support"
+              describedBy="diagnostics-privacy"
+            />
+          </div>
+          <div className="settings-diagnostics-actions">
+            <button
+              type="button"
+              className="btn-diagnostics-export"
+              onClick={() => void handleCopyDiagnostics()}
+            >
+              <Copy size={14} /> Copy diagnostics JSON
+            </button>
+            <button
+              type="button"
+              className="btn-diagnostics-export"
+              onClick={() => void handleDownloadDiagnostics()}
+            >
+              <Download size={14} /> Download diagnostics JSON
+            </button>
+          </div>
+        </div>
       </section>
     </div>
   );

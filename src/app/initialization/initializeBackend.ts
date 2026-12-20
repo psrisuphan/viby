@@ -5,6 +5,7 @@ import {
   getGpuAcceleration,
   initializePlaybackPreferences,
   setBackgroundAppEnabled,
+  setDiagnosticsEnabled,
   setDiscordRpcEnabled,
   setDiscordRpcQualityEnabled,
   setEq,
@@ -42,6 +43,10 @@ export async function restoreBackendState() {
     reportFailure(
       "Failed to sync background renderer suspension:",
       setRendererSuspensionEnabled(settings.rendererSuspensionEnabled),
+    ),
+    reportFailure(
+      "Failed to sync diagnostics setting on startup:",
+      setDiagnosticsEnabled(settings.diagnosticsEnabled),
     ),
     reportFailure(
       "Failed to sync Discord RPC setting on startup:",

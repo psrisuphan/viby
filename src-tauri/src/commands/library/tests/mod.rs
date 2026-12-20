@@ -16,7 +16,7 @@ use crate::library::database::Database;
 use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
 use crate::library::scan::{
     AliasRemap, AliasRemapHook, MAX_SCAN_ERROR_DETAILS, OwnedScanGuard, ScanEvent, ScanGuard,
-    ScanSummary, finish_scan, prune_scanned_roots, run_bounded_scan_tasks,
+    ScanSummary, collect_scan_candidates, finish_scan, prune_scanned_roots, run_bounded_scan_tasks,
     run_guarded_library_scan_with, run_guarded_worker, scan_folders, scan_library_inner_guarded,
     scan_library_inner_with_folders_guarded, scan_worker_count,
 };
@@ -167,15 +167,9 @@ fn delete_rejection_trigger(db_path: &Path, track_id: &str) {
 }
 
 fn track_for_path(id: &str, path: &Path) -> Track {
-    let file_metadata = std::fs::metadata(path).ok();
-    let file_size = file_metadata
-        .as_ref()
-        .map(|metadata| metadata.len() as i64)
-        .unwrap_or(0);
-    let file_modified_unix = file_metadata
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs() as i64);
+    let fingerprint = crate::library::metadata::FileFingerprint::for_path(path);
+    let file_size = fingerprint.file_size;
+    let file_modified_unix = fingerprint.file_modified_unix_ns;
     Track {
         id: id.to_string(),
         title: format!("Track {id}"),
@@ -242,4 +236,48 @@ fn artwork_png(width: u32, height: u32) -> Vec<u8> {
         .write_to(&mut source, ImageFormat::Png)
         .unwrap();
     source.into_inner()
+}
+
+#[test]
+fn scan_candidate_detects_a_subsecond_mtime_change_at_the_same_size() {
+    let directory = TestTempDir::new("viby-fingerprint-test");
+    let path = directory.join("song.wav");
+    write_valid_wav(&path);
+    let path_string = path.to_string_lossy().into_owned();
+    let fingerprint = crate::library::metadata::FileFingerprint::for_path(&path);
+    let stored_ns = fingerprint.file_modified_unix_ns.expect("file mtime");
+
+    let fingerprint_row = |modified_unix_ns: i64| {
+        HashMap::from([(
+            path_string.clone(),
+            crate::library::database::TrackFingerprint {
+                id: "existing".to_string(),
+                file_path: path_string.clone(),
+                file_size: fingerprint.file_size,
+                file_modified_unix: Some(modified_unix_ns),
+                date_added: "2024-01-01T00:00:00Z".to_string(),
+            },
+        )])
+    };
+
+    // A stored nanosecond value one tick older (as a same-size edit within
+    // the same second would leave) must be re-read as a changed candidate.
+    let mut cache = crate::library::path_identity::CanonicalTargetCache::default();
+    let (changed, _seen_targets) = collect_scan_candidates(
+        vec![path_string.clone()],
+        &fingerprint_row(stored_ns - 1),
+        &mut cache,
+    );
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].is_changed);
+    assert_eq!(changed[0].id, "existing");
+
+    // The exact stored fingerprint stays out of the candidate set.
+    let mut cache = crate::library::path_identity::CanonicalTargetCache::default();
+    let (unchanged, _seen_targets) = collect_scan_candidates(
+        vec![path_string.clone()],
+        &fingerprint_row(stored_ns),
+        &mut cache,
+    );
+    assert!(unchanged.is_empty());
 }
