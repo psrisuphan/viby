@@ -77,17 +77,21 @@ function normalizeExpectedVersion(value, source) {
   return bare;
 }
 
-// When an expected version is set, every staged installer must carry it in
-// its filename, so a stale bundle from an earlier build cannot be published
-// alongside the current one. The CI workflow builds a single macOS runner
-// (macos-latest, arm64); Tauri names that DMG *_aarch64.dmg. An _x64 suffix
-// is also accepted for a local Intel build, but both are not required.
+// Tauri uses Viby-<version>-<release>.<arch>.rpm for RPMs and
+// Viby_<version>_... elsewhere. Compare the whole version field.
+const rpmVersionPattern = /^Viby-([^-]+)-[A-Za-z0-9.]+\.[A-Za-z0-9_]+\.rpm$/;
+const installerVersionPattern = /^Viby_([^_]+)_/;
+
 function validateInstallers(installers, platform, expectedVersion) {
   const offenders = [];
   for (const name of [...installers.keys()].sort()) {
-    if (!name.includes(expectedVersion)) {
+    const pattern = name.endsWith(".rpm")
+      ? rpmVersionPattern
+      : installerVersionPattern;
+    const installerVersion = name.match(pattern)?.[1];
+    if (installerVersion !== expectedVersion) {
       offenders.push(
-        `${name} (filename does not contain expected version ${expectedVersion})`,
+        `${name} (filename version ${installerVersion ?? "missing"} does not match expected version ${expectedVersion})`,
       );
     } else if (
       platform === "macOS" &&
