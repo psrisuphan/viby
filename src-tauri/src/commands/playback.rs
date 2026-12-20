@@ -364,13 +364,20 @@ pub fn initialize_playback_preferences(
 
 #[tauri::command]
 #[specta::specta]
-pub fn refresh_playback_metadata(
-    app: AppHandle,
-    player: State<'_, AudioPlayer>,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
-) -> Result<(), AppError> {
-    metadata_refresh::refresh_playback_metadata(&app, &player, &queue, &db)
+pub async fn refresh_playback_metadata(app: AppHandle) -> Result<(), AppError> {
+    // The refresh waits on the track-rows gate and retries while queue data
+    // changes, so it must not run on the synchronous command thread. The
+    // epoch/transition guards and snapshot-retry loop in
+    // `metadata_refresh` are unchanged; only the dispatch moves to a
+    // blocking worker, resolved from the app handle like the Track EQ
+    // commands in this file.
+    super::worker::run_blocking_app("Playback metadata refresh", move || {
+        let player = app.state::<AudioPlayer>();
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        metadata_refresh::refresh_playback_metadata(&app, &player, &queue, &db)
+    })
+    .await?
 }
 
 #[tauri::command]
