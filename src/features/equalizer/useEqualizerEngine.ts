@@ -25,6 +25,27 @@ import { parseAutoEqFilters } from "./autoeq";
 import { normalizeEqCurveAt1k } from "./curveMath";
 import { round2 } from "./EqNumericField";
 
+type CurveListMutation = {
+  seq: number;
+  curve?: TargetCurve;
+};
+
+function mergeCurveListMutations(
+  list: TargetCurve[],
+  mutations: Map<string, CurveListMutation>,
+  sinceSeq: number,
+): TargetCurve[] {
+  let merged = list;
+  for (const [name, mutation] of mutations) {
+    if (mutation.seq <= sinceSeq) continue;
+    merged = mutation.curve
+      ? [...merged.filter((c) => c.name !== name), mutation.curve]
+      : merged.filter((c) => c.name !== name);
+  }
+  merged.sort((a, b) => a.name.localeCompare(b.name));
+  return merged;
+}
+
 export function useEqualizerEngine() {
   const {
     eqEnabled,
@@ -74,15 +95,23 @@ export function useEqualizerEngine() {
   >(null);
   const curveLoadError = targetCurveLoadError ?? measurementCurveLoadError;
 
-  // A9: per-list revisions. A load captures the revision at start (bumping
-  // it, so a newer load supersedes this one); import/delete bump it too.
-  // A result arriving with an outdated revision is discarded instead of
-  // overwriting the newer list.
+  // A9: per-list load revisions supersede other loads only. Imports and
+  // deletes used to bump the revision too, discarding an in-flight load
+  // wholesale (its items vanished until a manual reload). They now record
+  // a sequenced mutation instead: a load merges mutations sequenced after
+  // it started (upserts applied, deletions dropped so a deleted item
+  // cannot resurrect) and then clears the log, since any later load
+  // re-reads disk after those mutations completed.
   const targetListRevisionRef = useRef(0);
   const measurementListRevisionRef = useRef(0);
+  const targetMutationSeqRef = useRef(0);
+  const measurementMutationSeqRef = useRef(0);
+  const targetMutationsRef = useRef(new Map<string, CurveListMutation>());
+  const measurementMutationsRef = useRef(new Map<string, CurveListMutation>());
 
   const loadTargetCurves = useCallback(async () => {
     const revision = ++targetListRevisionRef.current;
+    const mutationSeqAtStart = targetMutationSeqRef.current;
     try {
       const res = await getTargetCurves();
       if (revision !== targetListRevisionRef.current) return;
@@ -90,7 +119,14 @@ export function useEqualizerEngine() {
         name: c.name,
         points: normalizeEqCurveAt1k(c.points),
       }));
-      setTargets(normalized);
+      setTargets(
+        mergeCurveListMutations(
+          normalized,
+          targetMutationsRef.current,
+          mutationSeqAtStart,
+        ),
+      );
+      targetMutationsRef.current.clear();
       setTargetCurveLoadError(null);
     } catch (err) {
       if (revision !== targetListRevisionRef.current) return;
@@ -102,6 +138,7 @@ export function useEqualizerEngine() {
 
   const loadHeadphoneMeasurements = useCallback(async () => {
     const revision = ++measurementListRevisionRef.current;
+    const mutationSeqAtStart = measurementMutationSeqRef.current;
     try {
       const res = await getHeadphoneMeasurements();
       if (revision !== measurementListRevisionRef.current) return;
@@ -109,7 +146,14 @@ export function useEqualizerEngine() {
         name: c.name,
         points: normalizeEqCurveAt1k(c.points),
       }));
-      setMeasurements(normalized);
+      setMeasurements(
+        mergeCurveListMutations(
+          normalized,
+          measurementMutationsRef.current,
+          mutationSeqAtStart,
+        ),
+      );
+      measurementMutationsRef.current.clear();
       setMeasurementCurveLoadError(null);
     } catch (err) {
       if (revision !== measurementListRevisionRef.current) return;
@@ -143,7 +187,6 @@ export function useEqualizerEngine() {
     try {
       const newCurve = await importHeadphoneMeasurement();
       if (!newCurve) return;
-      measurementListRevisionRef.current += 1;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -151,6 +194,11 @@ export function useEqualizerEngine() {
         name: newCurve.name,
         points,
       };
+
+      measurementMutationsRef.current.set(curveWithPoints.name, {
+        seq: ++measurementMutationSeqRef.current,
+        curve: curveWithPoints,
+      });
 
       setMeasurements((prev) => {
         const next = [
@@ -180,7 +228,9 @@ export function useEqualizerEngine() {
   const handleDeleteMeasurement = async (name: string) => {
     try {
       await deleteHeadphoneMeasurement(name);
-      measurementListRevisionRef.current += 1;
+      measurementMutationsRef.current.set(name, {
+        seq: ++measurementMutationSeqRef.current,
+      });
       setMeasurements((prev) => prev.filter((t) => t.name !== name));
       setSelectedMeasurements((prev) => prev.filter((t) => t !== name));
       useToastStore
@@ -196,7 +246,6 @@ export function useEqualizerEngine() {
     try {
       const newCurve = await importTargetCurve();
       if (!newCurve) return;
-      targetListRevisionRef.current += 1;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -204,6 +253,11 @@ export function useEqualizerEngine() {
         name: newCurve.name,
         points,
       };
+
+      targetMutationsRef.current.set(curveWithPoints.name, {
+        seq: ++targetMutationSeqRef.current,
+        curve: curveWithPoints,
+      });
 
       setTargets((prev) => {
         const next = [
@@ -230,7 +284,9 @@ export function useEqualizerEngine() {
   const handleDeleteTarget = async (name: string) => {
     try {
       await deleteTargetCurve(name);
-      targetListRevisionRef.current += 1;
+      targetMutationsRef.current.set(name, {
+        seq: ++targetMutationSeqRef.current,
+      });
       setTargets((prev) => prev.filter((t) => t.name !== name));
       setSelectedTargets((prev) => prev.filter((t) => t !== name));
       useToastStore
@@ -367,16 +423,12 @@ export function useEqualizerEngine() {
 
       if (!isCurrent()) return;
 
-      // A6: re-read the latest enabled/mode instead of the render closure
-      // captured when the run started. The user may have disabled EQ or
-      // switched to Graphic while the optimizer was running; applying the
-      // generated bands to the store is fine, but the backend push must
-      // use the latest state (and must not push PEQ at all in Graphic mode,
-      // whose own push already went out on the mode switch).
+      // AutoEQ bands and their compensating preamp must stay together.
+      // Graphic shares the preamp, so discard both if it is active now.
       const latest = useSettingsStore.getState();
+      if (latest.eqMode !== "parametric") return;
       const bands = setPeqBands(result.bands);
       setEqPreamp(result.preamp);
-      if (latest.eqMode !== "parametric") return;
       try {
         await pushPeq({
           bands,
