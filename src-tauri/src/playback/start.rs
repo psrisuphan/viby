@@ -1,12 +1,17 @@
 //! Audio preparation and queue handoff for playback starts.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use tauri::{AppHandle, Manager};
 
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
-use crate::library::{database::Database, metadata, play_history::PlayHistoryWriter, scanner};
+use crate::library::{
+    database::Database, metadata, path_identity, play_history::PlayHistoryWriter, scanner,
+};
 use crate::models::{QueuePayload, Track};
 
 use super::events::emit_queue_payload_changed;
@@ -376,6 +381,93 @@ pub(crate) async fn play_album_with_ticket(
     .await?
 }
 
+/// Resolve opened files to indexed tracks by lexical identity, falling back
+/// to canonical-alias matching for opens that arrive under a different
+/// spelling than the scanned one (for example the real target of a symlinked
+/// library folder opened from a file manager).
+///
+/// The caller-provided lexical path is tried first, then the canonical path
+/// (the fast path when the input is already canonical and indexed), then —
+/// only on a miss — a lazily built index of stored track paths grouped by
+/// canonical target, built once per opened batch. Duplicate aliases for one
+/// physical file resolve through the same direct-spelling preference as scan
+/// admission (see [`path_identity::preferred_spelling`]).
+struct OpenedFileLookup<'a> {
+    db: &'a Database,
+    canonical_targets: path_identity::CanonicalTargetCache,
+    aliases_by_target: Option<HashMap<PathBuf, Vec<Track>>>,
+}
+
+impl<'a> OpenedFileLookup<'a> {
+    fn new(db: &'a Database) -> Self {
+        Self {
+            db,
+            canonical_targets: path_identity::CanonicalTargetCache::default(),
+            aliases_by_target: None,
+        }
+    }
+
+    fn find_indexed(
+        &mut self,
+        lexical_path: &Path,
+        canonical_path: &Path,
+    ) -> Result<Option<Track>, AppError> {
+        let lexical = lexical_path.to_string_lossy();
+        if let Some(track) = self
+            .db
+            .get_track_by_path(&lexical)
+            .map_err(AppError::from)?
+        {
+            return Ok(Some(track));
+        }
+        let canonical = canonical_path.to_string_lossy().into_owned();
+        if canonical.as_str() != lexical.as_ref()
+            && let Some(track) = self
+                .db
+                .get_track_by_path(&canonical)
+                .map_err(AppError::from)?
+        {
+            return Ok(Some(track));
+        }
+        if self.aliases_by_target.is_none() {
+            self.aliases_by_target = Some(Self::build_alias_index(
+                self.db,
+                &mut self.canonical_targets,
+            )?);
+        }
+        Ok(self
+            .aliases_by_target
+            .as_ref()
+            .and_then(|by_target| by_target.get(canonical_path))
+            .and_then(|candidates| preferred_alias_track(candidates, canonical_path))
+            .cloned())
+    }
+
+    fn build_alias_index(
+        db: &Database,
+        canonical_targets: &mut path_identity::CanonicalTargetCache,
+    ) -> Result<HashMap<PathBuf, Vec<Track>>, AppError> {
+        let mut by_target: HashMap<PathBuf, Vec<Track>> = HashMap::new();
+        for track in db.get_all_tracks().map_err(AppError::from)? {
+            if let Some(target) = canonical_targets.target(Path::new(&track.file_path)) {
+                by_target.entry(target).or_default().push(track);
+            }
+        }
+        Ok(by_target)
+    }
+}
+
+fn preferred_alias_track<'a>(
+    candidates: &'a [Track],
+    canonical_target: &Path,
+) -> Option<&'a Track> {
+    let preferred = path_identity::preferred_spelling(
+        candidates.iter().map(|track| track.file_path.as_str()),
+        canonical_target,
+    )?;
+    candidates.iter().find(|track| track.file_path == preferred)
+}
+
 // Called by the dedicated OpenFilesWorker in app/bootstrap.rs; keep file association and
 // startup-open metadata extraction and decoder probing off the IPC thread.
 pub(crate) fn open_audio_files(
@@ -406,27 +498,31 @@ fn open_audio_files_inner(
             let epoch = db.track_rows_epoch();
             let mut seen = HashSet::new();
             let mut tracks = Vec::new();
+            let mut opened_lookup = OpenedFileLookup::new(&db);
 
             for path in &paths {
-                let Ok(path) = path.canonicalize() else {
+                let Ok(canonical_path) = path.canonicalize() else {
                     continue;
                 };
-                if !path.is_file() || !scanner::is_audio_file(&path) {
+                if !canonical_path.is_file() || !scanner::is_audio_file(&canonical_path) {
                     continue;
                 }
-                let path = path.to_string_lossy().into_owned();
-                if !seen.insert(path.clone()) {
+                let canonical = canonical_path.to_string_lossy().into_owned();
+                if !seen.insert(canonical.clone()) {
                     continue;
                 }
 
-                let existing = db.get_track_by_path(&path).map_err(AppError::from)?;
+                // Lexical identity first, then canonical, then alias; the
+                // indexed track keeps its stored file_path for decoding
+                // below, so symlink spellings never re-key the track.
+                let existing = opened_lookup.find_indexed(path, &canonical_path)?;
                 let (track, indexed) = if let Some(track) = existing {
                     (track, true)
                 } else {
-                    let metadata = match metadata::extract_metadata_no_artwork(&path) {
+                    let metadata = match metadata::extract_metadata_no_artwork(&canonical) {
                         Ok(metadata) => metadata,
                         Err(error) => {
-                            eprintln!("[Viby] Could not open {path}: {error}");
+                            eprintln!("[Viby] Could not open {canonical}: {error}");
                             continue;
                         }
                     };
