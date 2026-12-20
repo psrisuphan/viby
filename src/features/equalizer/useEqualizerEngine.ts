@@ -19,6 +19,7 @@ import {
   type EqPreset,
   type PeqBand,
   useSettingsStore,
+  validatePeqSettings,
 } from "../settings/settingsStore";
 import { parseAutoEqFilters } from "./autoeq";
 import { normalizeEqCurveAt1k } from "./curveMath";
@@ -73,9 +74,18 @@ export function useEqualizerEngine() {
   >(null);
   const curveLoadError = targetCurveLoadError ?? measurementCurveLoadError;
 
+  // A9: per-list revisions. A load captures the revision at start (bumping
+  // it, so a newer load supersedes this one); import/delete bump it too.
+  // A result arriving with an outdated revision is discarded instead of
+  // overwriting the newer list.
+  const targetListRevisionRef = useRef(0);
+  const measurementListRevisionRef = useRef(0);
+
   const loadTargetCurves = useCallback(async () => {
+    const revision = ++targetListRevisionRef.current;
     try {
       const res = await getTargetCurves();
+      if (revision !== targetListRevisionRef.current) return;
       const normalized = res.map((c) => ({
         name: c.name,
         points: normalizeEqCurveAt1k(c.points),
@@ -83,6 +93,7 @@ export function useEqualizerEngine() {
       setTargets(normalized);
       setTargetCurveLoadError(null);
     } catch (err) {
+      if (revision !== targetListRevisionRef.current) return;
       console.error("Failed to load target curves:", err);
       setTargetCurveLoadError("Couldn't load target curves.");
       notifyActionFailure(err, "Couldn't load target curves.");
@@ -90,8 +101,10 @@ export function useEqualizerEngine() {
   }, []);
 
   const loadHeadphoneMeasurements = useCallback(async () => {
+    const revision = ++measurementListRevisionRef.current;
     try {
       const res = await getHeadphoneMeasurements();
+      if (revision !== measurementListRevisionRef.current) return;
       const normalized = res.map((c) => ({
         name: c.name,
         points: normalizeEqCurveAt1k(c.points),
@@ -99,6 +112,7 @@ export function useEqualizerEngine() {
       setMeasurements(normalized);
       setMeasurementCurveLoadError(null);
     } catch (err) {
+      if (revision !== measurementListRevisionRef.current) return;
       console.error("Failed to load headphone measurements:", err);
       setMeasurementCurveLoadError("Couldn't load headphone measurements.");
       notifyActionFailure(err, "Couldn't load headphone measurements.");
@@ -129,6 +143,7 @@ export function useEqualizerEngine() {
     try {
       const newCurve = await importHeadphoneMeasurement();
       if (!newCurve) return;
+      measurementListRevisionRef.current += 1;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -165,6 +180,7 @@ export function useEqualizerEngine() {
   const handleDeleteMeasurement = async (name: string) => {
     try {
       await deleteHeadphoneMeasurement(name);
+      measurementListRevisionRef.current += 1;
       setMeasurements((prev) => prev.filter((t) => t.name !== name));
       setSelectedMeasurements((prev) => prev.filter((t) => t !== name));
       useToastStore
@@ -180,6 +196,7 @@ export function useEqualizerEngine() {
     try {
       const newCurve = await importTargetCurve();
       if (!newCurve) return;
+      targetListRevisionRef.current += 1;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -213,6 +230,7 @@ export function useEqualizerEngine() {
   const handleDeleteTarget = async (name: string) => {
     try {
       await deleteTargetCurve(name);
+      targetListRevisionRef.current += 1;
       setTargets((prev) => prev.filter((t) => t.name !== name));
       setSelectedTargets((prev) => prev.filter((t) => t !== name));
       useToastStore
@@ -236,6 +254,16 @@ export function useEqualizerEngine() {
     selectedMeasurementCurves.length === 1
       ? selectedMeasurementCurves[0]
       : undefined;
+  // A10: selected*Curves above are the validated selection (selected names
+  // intersected with the loaded curves). Names with no loaded curve — e.g.
+  // a preset referencing a since-deleted file — are missing, not silently
+  // dropped: AutoEQ surfaces them and proceeds with the validated curves.
+  const missingMeasurementNames = selectedMeasurements.filter(
+    (name) => !measurements.some((m) => m.name === name),
+  );
+  const missingTargetNames = selectedTargets.filter(
+    (name) => !targets.some((t) => t.name === name),
+  );
   const canAutoEq = Boolean(selectedTargetCurve && selectedMeasurementCurve);
   const autoEqInputKey = [
     selectedMeasurementCurve?.name ?? "",
@@ -284,14 +312,31 @@ export function useEqualizerEngine() {
     const requestFilterCount = autoEqFilterCount;
     const requestBands = peqBands;
     const requestPreamp = eqPreamp;
+    // Validated selection used for this request (A10): the single loaded
+    // measurement/target at call time. Stale extra names in the persisted
+    // selection (deleted files) stay in the store but are not part of the
+    // request, so they must not invalidate the result.
+    const validatedMeasurementNames = [measurementCurve.name];
+    const validatedTargetNames = [targetCurve.name];
+    const missingNames = [...missingMeasurementNames, ...missingTargetNames];
+    if (missingNames.length > 0) {
+      notifyActionFailure(
+        new Error(
+          `Selected curve(s) not found: ${missingNames.join(", ")}. AutoEQ will use the remaining selected curve(s).`,
+        ),
+        "AutoEQ selection is incomplete.",
+      );
+    }
     const isCurrent = () => {
       if (requestId !== autoEqRequestIdRef.current) return false;
       const settings = useSettingsStore.getState();
       return (
-        settings.selectedMeasurements.length === 1 &&
-        settings.selectedMeasurements[0] === measurementCurve.name &&
-        settings.selectedTargets.length === 1 &&
-        settings.selectedTargets[0] === targetCurve.name &&
+        validatedMeasurementNames.every((name) =>
+          settings.selectedMeasurements.includes(name),
+        ) &&
+        validatedTargetNames.every((name) =>
+          settings.selectedTargets.includes(name),
+        ) &&
         settings.autoEqConfig === requestConfig &&
         settings.autoEqSmooth === requestSmooth &&
         settings.autoEqSteps === requestSteps &&
@@ -322,12 +367,34 @@ export function useEqualizerEngine() {
 
       if (!isCurrent()) return;
 
+      // A6: re-read the latest enabled/mode instead of the render closure
+      // captured when the run started. The user may have disabled EQ or
+      // switched to Graphic while the optimizer was running; applying the
+      // generated bands to the store is fine, but the backend push must
+      // use the latest state (and must not push PEQ at all in Graphic mode,
+      // whose own push already went out on the mode switch).
+      const latest = useSettingsStore.getState();
       const bands = setPeqBands(result.bands);
       setEqPreamp(result.preamp);
+      if (latest.eqMode !== "parametric") return;
       try {
-        await pushPeq({ bands, preamp: result.preamp });
+        await pushPeq({
+          bands,
+          preamp: result.preamp,
+          enabled: latest.eqEnabled,
+        });
       } catch {
-        // pushPeq already reported the apply failure; don't claim success.
+        // A8: roll back to the pre-run bands/preamp (the last confirmed
+        // settings; isCurrent already verified nothing else changed them)
+        // if the store still holds this run's values. pushPeq already
+        // reported the apply failure; don't claim success.
+        const current = useSettingsStore.getState();
+        if (current.peqBands === bands && current.eqPreamp === result.preamp) {
+          useSettingsStore.setState({
+            peqBands: requestBands,
+            eqPreamp: requestPreamp,
+          });
+        }
         return;
       }
 
@@ -360,12 +427,35 @@ export function useEqualizerEngine() {
         throw new Error("No valid filters found in the file.");
       }
 
+      // A8: validate the full imported set before mutating the store, so
+      // a rejected import cannot persist invalid bands across a restart.
+      const validationError = validatePeqSettings(parsed.preamp, parsed.bands);
+      if (validationError) {
+        throw new Error(validationError);
+      }
+
+      const confirmed = useSettingsStore.getState();
+      const confirmedBands = confirmed.peqBands;
+      const confirmedPreamp = confirmed.eqPreamp;
       const bands = setPeqBands(parsed.bands);
       setEqPreamp(parsed.preamp);
       try {
-        await pushPeq({ bands, preamp: parsed.preamp });
+        await pushPeq({
+          bands,
+          preamp: parsed.preamp,
+          enabled: useSettingsStore.getState().eqEnabled,
+        });
       } catch {
-        // pushPeq already reported the apply failure; don't claim success.
+        // Roll back to the confirmed settings if the store still holds
+        // this import's values. pushPeq already reported the failure;
+        // don't claim success.
+        const current = useSettingsStore.getState();
+        if (current.peqBands === bands && current.eqPreamp === parsed.preamp) {
+          useSettingsStore.setState({
+            peqBands: confirmedBands,
+            eqPreamp: confirmedPreamp,
+          });
+        }
         return;
       }
 
@@ -549,6 +639,8 @@ export function useEqualizerEngine() {
     reloadCurves,
     selectedTargetCurves,
     selectedMeasurementCurves,
+    missingMeasurementNames,
+    missingTargetNames,
     canAutoEq,
     autoEqRunning,
     toggleTarget,

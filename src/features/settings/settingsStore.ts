@@ -52,6 +52,45 @@ export interface PeqBand {
 export type AutoEqConfig = "standard" | "precise";
 export type AutoEqSmooth = "ie" | "oe" | "none";
 
+/**
+ * Mirrors the backend `validate_peq` rules (commands/playback.rs): preamp
+ * and per-band gain within ±12 dB, freq 20–20000 Hz, q 0.1–10, filter type
+ * 0–4, at most PEQ_BAND_COUNT bands. Returns an error message, or null when
+ * the full set is valid. Discrete paths (EQ import, preset load) validate
+ * with this before mutating/persisting the store (A7/A8).
+ */
+export function validatePeqSettings(
+  preamp: number,
+  bands: PeqBand[],
+): string | null {
+  if (!Number.isFinite(preamp) || preamp < -12 || preamp > 12) {
+    return "preamp must be a finite value between -12 and 12 dB";
+  }
+  if (!Array.isArray(bands)) {
+    return "invalid parametric EQ band";
+  }
+  if (bands.length > PEQ_BAND_COUNT) {
+    return `at most ${PEQ_BAND_COUNT} parametric EQ bands are allowed`;
+  }
+  const invalid = bands.some(
+    (band) =>
+      !band ||
+      !Number.isInteger(band.filterType) ||
+      band.filterType < 0 ||
+      band.filterType > 4 ||
+      !Number.isFinite(band.freq) ||
+      band.freq < 20 ||
+      band.freq > 20_000 ||
+      !Number.isFinite(band.gain) ||
+      band.gain < -12 ||
+      band.gain > 12 ||
+      !Number.isFinite(band.q) ||
+      band.q < 0.1 ||
+      band.q > 10,
+  );
+  return invalid ? "invalid parametric EQ band" : null;
+}
+
 const DEFAULT_PEQ_BANDS: PeqBand[] = [
   { enabled: true, filterType: 1, freq: 100, gain: 0, q: 0.707 },
   { enabled: true, filterType: 0, freq: 200, gain: 0, q: 1.0 },
@@ -335,11 +374,19 @@ export const useSettingsStore = create<SettingsState>()(
           return next;
         },
         setPeqBands: (bands) => {
-          const next = sortPeqBandsByFreq(bands);
+          // A7: cap at the backend limit. AutoEQ results are generated at
+          // the requested count (already ≤10); import/preset paths reject
+          // over-limit sets before reaching this setter. Persisted legacy
+          // state over the limit is left untouched here so turning EQ off
+          // still pushes to the backend (which accepts disabled pushes).
+          const next = sortPeqBandsByFreq(bands).slice(0, PEQ_BAND_COUNT);
           set({ peqBands: next });
           return next;
         },
         addPeqBand: () => {
+          if (get().peqBands.length >= PEQ_BAND_COUNT) {
+            return get().peqBands;
+          }
           const next = sortPeqBandsByFreq([
             ...get().peqBands,
             {

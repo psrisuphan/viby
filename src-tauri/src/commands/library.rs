@@ -653,7 +653,7 @@ fn collect_scan_candidates(
     files: Vec<String>,
     existing_by_path: &HashMap<String, TrackFingerprint>,
     canonical_targets_cache: &mut path_identity::CanonicalTargetCache,
-) -> Vec<ScanCandidate> {
+) -> (Vec<ScanCandidate>, HashSet<PathBuf>) {
     let date_added = crate::utils::current_timestamp();
     let canonical_targets: HashMap<&str, Option<PathBuf>> = files
         .iter()
@@ -663,6 +663,16 @@ fn collect_scan_candidates(
                 canonical_targets_cache.target(Path::new(path)),
             )
         })
+        .collect();
+    // Physical files confirmed present in this scan round. Carried into
+    // pruning (same round) so an existing row whose stored spelling still
+    // resolves to one of these targets is not pruned as lexically unseen,
+    // e.g. after a case-only rename on a case-insensitive filesystem.
+    // Canonical targets are filesystem-derived, not lowercased spellings,
+    // so distinct files on case-sensitive filesystems stay distinct.
+    let seen_canonical_targets: HashSet<PathBuf> = canonical_targets
+        .values()
+        .filter_map(|target| target.clone())
         .collect();
     // Any existing track claims its physical file regardless of which lexical
     // spelling is walked now, so a new alias never duplicates an existing ID.
@@ -724,7 +734,7 @@ fn collect_scan_candidates(
             }),
         }
     }
-    candidates
+    (candidates, seen_canonical_targets)
 }
 
 fn emit_scan_progress(app: &AppHandle, summary: &ScanSummary, status: ScanStatus) {
@@ -779,6 +789,7 @@ fn prune_scanned_roots(
     audio_empty_subtrees: &[String],
     folder_errors: &[ScanIssue],
     file_errors: &[ScanIssue],
+    seen_canonical_targets: &HashSet<PathBuf>,
 ) -> Result<usize, AppError> {
     let roots_without_file_errors: Vec<_> = scanned_roots
         .iter()
@@ -797,6 +808,7 @@ fn prune_scanned_roots(
         &roots_without_file_errors,
         audio_empty_subtrees,
         &failed_roots,
+        seen_canonical_targets,
     )
     .map_err(AppError::from)
 }
@@ -1038,7 +1050,7 @@ where
     }
 
     let reader = db.clone();
-    let (candidates, reconciled_aliases) =
+    let (candidates, reconciled_aliases, seen_canonical_targets) =
         run_guarded_worker(guard.as_ref(), "Scan preparation", move || {
             let mut canonical_targets = path_identity::CanonicalTargetCache::default();
             let plan = reader.plan_duplicate_alias_reconciliation(&mut canonical_targets)?;
@@ -1059,10 +1071,9 @@ where
                 .into_iter()
                 .map(|fingerprint| (fingerprint.file_path.clone(), fingerprint))
                 .collect();
-            Ok::<_, AppError>((
-                collect_scan_candidates(discovery.files, &existing_by_path, &mut canonical_targets),
-                reconciled,
-            ))
+            let (candidates, seen_canonical_targets) =
+                collect_scan_candidates(discovery.files, &existing_by_path, &mut canonical_targets);
+            Ok::<_, AppError>((candidates, reconciled, seen_canonical_targets))
         })
         .await??;
     summary.removed_tracks = reconciled_aliases;
@@ -1176,6 +1187,7 @@ where
             &audio_empty_subtrees,
             &folder_errors,
             &file_errors,
+            &seen_canonical_targets,
         )
     })
     .await??;
@@ -1451,10 +1463,13 @@ fn search_library(db: &Database, query: &str) -> Result<SearchResults, AppError>
     let mut albums: Vec<Album> = album_map.into_values().collect();
     albums.sort_by_key(|a| a.name.to_lowercase());
 
-    // Derive matching artists, counting tracks and unique albums per artist
+    // Derive matching artists, counting tracks and unique albums per artist.
+    // Albums are keyed by (album, album_artist) via AlbumKey, matching
+    // Database::get_albums/get_artists: the same artist on two owners'
+    // same-named albums counts as two albums.
     struct ArtistAcc {
         track_count: u32,
-        albums: HashSet<String>,
+        albums: HashSet<AlbumKey>,
     }
     let mut artist_map: HashMap<String, ArtistAcc> = HashMap::new();
     for track in &tracks {
@@ -1465,7 +1480,7 @@ fn search_library(db: &Database, query: &str) -> Result<SearchResults, AppError>
                 albums: HashSet::new(),
             });
         acc.track_count += 1;
-        acc.albums.insert(track.album.clone());
+        acc.albums.insert(track.album_key());
     }
     let mut artists: Vec<Artist> = artist_map
         .into_iter()

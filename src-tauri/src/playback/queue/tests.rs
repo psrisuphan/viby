@@ -643,3 +643,63 @@ fn add_when_finished_keeps_current_index_none() {
     assert_eq!(q.current_index, None);
     assert_eq!(q.tracks[1].id, "2");
 }
+
+#[test]
+fn entry_snapshots_distinguish_duplicate_occurrences() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("a", "A"));
+    q.add(make_track("x", "X"));
+    q.add(make_track("b", "B"));
+    q.add(make_track("x", "X"));
+
+    let (first_entry, first_track) = q.entry_snapshot_at_play_order(1).unwrap();
+    let (second_entry, second_track) = q.entry_snapshot_at_play_order(3).unwrap();
+    assert_ne!(first_entry, second_entry);
+    assert_eq!(first_track.id, second_track.id);
+    assert!(q.entry_snapshot_at_play_order(4).is_none());
+
+    assert_eq!(
+        q.jump_to_entry(second_entry).map(|track| track.id.as_str()),
+        Some("x")
+    );
+    assert_eq!(q.get_current_index(), Some(3));
+    assert_eq!(
+        q.entry_track_by_id(first_entry).map(|track| track.id),
+        Some("x".to_string())
+    );
+
+    q.jump_to_entry(first_entry);
+    assert_eq!(q.get_current_index(), Some(1));
+    q.remove(1);
+    assert!(q.entry_track_by_id(first_entry).is_none());
+    assert!(q.entry_track_by_id(second_entry).is_some());
+}
+
+#[test]
+fn jump_to_entry_follows_shuffle_play_order() {
+    let mut q = PlaybackQueue::new();
+    q.add(make_track("a", "A"));
+    q.add(make_track("b", "B"));
+    q.add(make_track("c", "C"));
+    let (entry_a, _) = q.entry_snapshot_at_play_order(0).unwrap();
+    let (entry_c, _) = q.entry_snapshot_at_play_order(2).unwrap();
+
+    q.shuffle = true;
+    q.shuffle_indices = vec![2, 0, 1];
+    q.current_index = Some(0);
+
+    let (shuffled_entry, shuffled_track) = q.entry_snapshot_at_play_order(0).unwrap();
+    assert_eq!(shuffled_entry, entry_c);
+    assert_eq!(shuffled_track.id, "c");
+
+    assert_eq!(
+        q.jump_to_entry(entry_a).map(|track| track.id.as_str()),
+        Some("a")
+    );
+    assert_eq!(q.get_current_index(), Some(1));
+    assert_eq!(
+        q.jump_to_entry(entry_c).map(|track| track.id.as_str()),
+        Some("c")
+    );
+    assert_eq!(q.get_current_index(), Some(0));
+}

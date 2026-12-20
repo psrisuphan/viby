@@ -3,7 +3,11 @@ import { useMemo, useState } from "react";
 import { setPeq } from "../../infrastructure/ipc/tauri";
 import Dropdown from "../../shared/components/Dropdown";
 import { useToastStore } from "../../shared/state/toastStore";
-import { type PeqPreset, useSettingsStore } from "../settings/settingsStore";
+import {
+  type PeqPreset,
+  useSettingsStore,
+  validatePeqSettings,
+} from "../settings/settingsStore";
 
 export default function PeqPresetControls() {
   const {
@@ -41,11 +45,34 @@ export default function PeqPresetControls() {
   });
 
   const handleLoadPreset = async (name: string) => {
-    setSelectedPeqPresetName(name);
-    if (!name) return;
+    if (!name) {
+      setSelectedPeqPresetName(name);
+      return;
+    }
     const preset = peqPresets.find((p) => p.name === name);
     if (!preset) return;
 
+    // A8: validate the whole preset before mutating/persisting anything,
+    // so a rejected preset cannot leave invalid bands in the store.
+    const validationError = validatePeqSettings(preset.preamp, preset.bands);
+    if (validationError) {
+      console.error(validationError);
+      useToastStore
+        .getState()
+        .addToast(`Failed to load PEQ preset. ${validationError}`, "error");
+      return;
+    }
+
+    // Snapshot the confirmed settings so a backend rejection rolls back
+    // exactly what this load changed (only if nothing newer replaced it).
+    const confirmed = useSettingsStore.getState();
+    const confirmedBands = confirmed.peqBands;
+    const confirmedPreamp = confirmed.eqPreamp;
+    const confirmedMeasurements = confirmed.selectedMeasurements;
+    const confirmedTargets = confirmed.selectedTargets;
+    const confirmedPresetName = confirmed.selectedPeqPresetName;
+
+    setSelectedPeqPresetName(name);
     const bands = setPeqBands(preset.bands);
     setEqPreamp(preset.preamp);
     if (preset.selectedMeasurements) {
@@ -57,7 +84,7 @@ export default function PeqPresetControls() {
 
     try {
       await setPeq(
-        eqEnabled,
+        useSettingsStore.getState().eqEnabled,
         preset.preamp,
         bands.map((b) => ({
           enabled: b.enabled,
@@ -72,6 +99,16 @@ export default function PeqPresetControls() {
         .addToast(`Loaded PEQ preset: ${name}`, "success");
     } catch (err) {
       console.error(err);
+      const latest = useSettingsStore.getState();
+      if (latest.peqBands === bands && latest.eqPreamp === preset.preamp) {
+        useSettingsStore.setState({
+          peqBands: confirmedBands,
+          eqPreamp: confirmedPreamp,
+          selectedMeasurements: confirmedMeasurements,
+          selectedTargets: confirmedTargets,
+          selectedPeqPresetName: confirmedPresetName,
+        });
+      }
       useToastStore.getState().addToast("Failed to load PEQ preset.", "error");
     }
   };

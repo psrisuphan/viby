@@ -12,6 +12,8 @@ const VISUALIZER_FRAME_INTERVAL_MS = 1000 / 30;
 export interface VisualizerSeekBarProps {
   progress: number;
   durationSecs: number;
+  /** Playback generation of the current track; changes invalidate drags. */
+  generation?: number;
   isPlaying: boolean;
   onSeek: (pct: number) => void;
   onDragProgress: (pct: number | null) => void;
@@ -26,6 +28,7 @@ export interface VisualizerSeekBarProps {
 export default function VisualizerSeekBar({
   progress,
   durationSecs,
+  generation,
   isPlaying,
   onSeek,
   onDragProgress,
@@ -45,6 +48,10 @@ export default function VisualizerSeekBar({
   const timerRef = useRef(0);
   const scheduleDrawRef = useRef<(() => void) | null>(null);
   const dragProgress = useRef<number | null>(null);
+  const dragGenerationRef = useRef<string | null>(null);
+  // Duration is part of the identity for callers that do not pass a playback
+  // generation; a track change always moves one of the two.
+  const gestureGeneration = `${generation ?? ""}:${durationSecs}`;
   const dragProgressTimerRef = useRef<TimeoutRef["current"]>(null);
   const progressRef = useRef(progress);
   const isPlayingRef = useRef(isPlaying);
@@ -177,6 +184,7 @@ export default function VisualizerSeekBar({
   const handleProgressChange = (seconds: number) => {
     clearRestartableTimeout(dragProgressTimerRef);
     if (durationSecs <= 0) return;
+    dragGenerationRef.current = gestureGeneration;
     const pct = Math.max(0, Math.min(1, seconds / durationSecs));
     dragProgress.current = pct;
     onDragProgress(pct);
@@ -185,6 +193,14 @@ export default function VisualizerSeekBar({
 
   const handleProgressCommit = (seconds: number) => {
     if (durationSecs <= 0) return;
+    // A gesture started for a previous track must not seek the new one.
+    if (
+      dragGenerationRef.current !== null &&
+      dragGenerationRef.current !== gestureGeneration
+    ) {
+      handleProgressCancel();
+      return;
+    }
     onSeek(Math.max(0, Math.min(1, seconds / durationSecs)));
     scheduleRestartableTimeout(
       dragProgressTimerRef,
@@ -200,6 +216,7 @@ export default function VisualizerSeekBar({
   const handleProgressCancel = () => {
     clearRestartableTimeout(dragProgressTimerRef);
     dragProgress.current = null;
+    dragGenerationRef.current = null;
     onDragProgress(null);
     scheduleDrawRef.current?.();
   };
@@ -216,6 +233,7 @@ export default function VisualizerSeekBar({
       ariaLabel="Playback position"
       ariaValueText={`${formatTime(progress * durationSecs)} of ${formatTime(durationSecs)}`}
       disabled={durationSecs <= 0}
+      pointerGeneration={gestureGeneration}
       getHoverValueText={formatTime}
       onValueChange={handleProgressChange}
       onValueCommit={handleProgressCommit}

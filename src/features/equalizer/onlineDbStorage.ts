@@ -1,4 +1,8 @@
-import type { OnlineDatabasePayload } from "./onlineDbParser";
+import {
+  isFiniteNumberArray,
+  isValidFrequencyAxis,
+  type OnlineDatabasePayload,
+} from "./onlineDbParser";
 
 const DB_NAME = "glacier-eq-online";
 const DB_VERSION = 1;
@@ -36,6 +40,18 @@ export async function writeDatabasePayload(
   signal?: AbortSignal,
 ): Promise<number> {
   if (signal?.aborted) throw createAbortError();
+  if (
+    !isFiniteNumberArray(payload.frequencies) ||
+    !isValidFrequencyAxis(payload.frequencies) ||
+    payload.curves.length === 0 ||
+    payload.curves.some(
+      ([, values]) =>
+        !isFiniteNumberArray(values) ||
+        values.length !== payload.frequencies.length,
+    )
+  ) {
+    throw new Error("Invalid database format: no usable curves found");
+  }
   const db = await openDb();
   if (signal?.aborted) throw createAbortError();
 

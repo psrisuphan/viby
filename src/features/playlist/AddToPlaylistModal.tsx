@@ -1,9 +1,9 @@
 import { ListMusic, Plus, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { useToastStore } from "../../shared/state/toastStore";
-import type { Track } from "../../shared/types";
+import type { Playlist, Track } from "../../shared/types";
 import { useLibraryStore } from "../library/libraryStore";
 import { addToSavedPlaylist, createSavedPlaylist } from "./playlistMutations";
 import "./AddToPlaylistModal.css";
@@ -20,14 +20,49 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
   const addToast = useToastStore((s) => s.addToast);
   const [isCreating, setIsCreating] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [isPending, setIsPending] = useState(false);
+  const [createdPlaylist, setCreatedPlaylist] = useState<Playlist | null>(null);
   const playlistListRef = useRef<HTMLDivElement>(null);
+  const pendingRef = useRef(false);
+  // A dialog session identifies this mounted instance for the current tracks.
+  // Cleanup cancels outstanding callbacks, so a request started by an older
+  // dialog cannot close (or toast over) a newer one.
+  const trackIdsKey = trackIds.join("\u0000");
+  const sessionCounterRef = useRef(0);
+  const activeSessionRef = useRef<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: trackIdsKey intentionally rotates the session when the tracked songs change
+  useEffect(() => {
+    const session = ++sessionCounterRef.current;
+    activeSessionRef.current = session;
+    return () => {
+      if (activeSessionRef.current === session) {
+        activeSessionRef.current = null;
+      }
+    };
+  }, [trackIdsKey]);
+
+  const beginPending = () => {
+    if (pendingRef.current) return false;
+    pendingRef.current = true;
+    setIsPending(true);
+    return true;
+  };
+  const endPending = () => {
+    pendingRef.current = false;
+    setIsPending(false);
+  };
+  const isCurrentSession = (session: number | null) =>
+    session !== null && activeSessionRef.current === session;
 
   const handleAddToPlaylist = async (
     playlistId: string,
     playlistName: string,
   ) => {
+    if (!beginPending()) return;
+    const session = activeSessionRef.current;
     try {
       await addToSavedPlaylist(playlistId, trackIds);
+      if (!isCurrentSession(session)) return;
       addToast(
         tracks.length === 1
           ? `Added to ${playlistName}`
@@ -37,7 +72,11 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
       onClose();
     } catch (e) {
       console.error(e);
-      addToast(`Failed to add to playlist`, "error");
+      if (isCurrentSession(session)) {
+        addToast(`Failed to add to playlist`, "error");
+      }
+    } finally {
+      endPending();
     }
   };
 
@@ -46,21 +85,39 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
   ) => {
     e.preventDefault();
     if (!newPlaylistName.trim()) return;
-
+    if (!beginPending()) return;
+    const session = activeSessionRef.current;
+    // Remember a successfully created playlist so a retry after a partial
+    // failure adds to it instead of creating a duplicate.
+    let playlistForAdd = createdPlaylist;
     try {
-      const newPlaylist = await createSavedPlaylist(newPlaylistName.trim());
-      await addToSavedPlaylist(newPlaylist.id, trackIds);
+      if (!playlistForAdd) {
+        playlistForAdd = await createSavedPlaylist(newPlaylistName.trim());
+        setCreatedPlaylist(playlistForAdd);
+      }
+      await addToSavedPlaylist(playlistForAdd.id, trackIds);
+      if (!isCurrentSession(session)) return;
 
       addToast(
         tracks.length === 1
-          ? `Added to ${newPlaylist.name}`
-          : `Added ${tracks.length} songs to ${newPlaylist.name}`,
+          ? `Added to ${playlistForAdd.name}`
+          : `Added ${tracks.length} songs to ${playlistForAdd.name}`,
         "success",
       );
       onClose();
     } catch (e) {
       console.error(e);
-      addToast(`Failed to create playlist`, "error");
+      if (!isCurrentSession(session)) return;
+      if (playlistForAdd) {
+        addToast(
+          `Playlist "${playlistForAdd.name}" was created, but adding failed. Retry will add to the existing playlist.`,
+          "error",
+        );
+      } else {
+        addToast(`Failed to create playlist`, "error");
+      }
+    } finally {
+      endPending();
     }
   };
 
@@ -102,6 +159,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
             <button
               type="button"
               className="playlist-list-item new-playlist-btn"
+              disabled={isPending}
               onClick={() => setIsCreating(true)}
             >
               <div className="playlist-icon-wrapper">
@@ -118,6 +176,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
                 autoFocus
                 placeholder="Playlist name"
                 className="search-input"
+                disabled={isPending}
                 value={newPlaylistName}
                 onChange={(e) => setNewPlaylistName(e.target.value)}
               />
@@ -125,6 +184,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
                 <button
                   type="button"
                   className="btn"
+                  disabled={isPending}
                   onClick={() => setIsCreating(false)}
                 >
                   Cancel
@@ -132,7 +192,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={!newPlaylistName.trim()}
+                  disabled={isPending || !newPlaylistName.trim()}
                 >
                   Create
                 </button>
@@ -145,6 +205,7 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
               type="button"
               key={playlist.id}
               className="playlist-list-item"
+              disabled={isPending}
               onClick={() => handleAddToPlaylist(playlist.id, playlist.name)}
             >
               <div className="playlist-icon-wrapper">

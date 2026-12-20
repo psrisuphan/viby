@@ -33,6 +33,7 @@ import {
   getArtworkCacheSize,
   invalidateArtwork,
 } from "../../shared/hooks/useArtwork";
+import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore";
 import { useToastStore } from "../../shared/state/toastStore";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getPlatform } from "../../shared/utils/platform";
@@ -157,6 +158,7 @@ export default function SettingsModal({
   const performClearHistory = async () => {
     try {
       await clearPlayHistory();
+      useHistoryRevisionStore.getState().bumpHistoryRevision();
       setClearedHistory(true);
       addToast("Play history cleared", "success");
     } catch (error) {
@@ -176,15 +178,27 @@ export default function SettingsModal({
   };
 
   const performClearAll = async () => {
+    let historyCleared = false;
     try {
       await clearPlayHistory();
+      // History is gone even if the artwork step below fails, so invalidate
+      // history views immediately instead of waiting for the whole clear.
+      historyCleared = true;
+      useHistoryRevisionStore.getState().bumpHistoryRevision();
+      setClearedHistory(true);
       await invalidateArtwork();
       setArtworkCacheSize(0);
-      setClearedHistory(true);
       setClearedArtwork(true);
       addToast("All caches cleared", "success");
     } catch (error) {
-      notifyActionFailure(error, "Couldn't clear the caches.");
+      if (historyCleared) {
+        notifyActionFailure(
+          error,
+          "Play history cleared, but the artwork cache couldn't be cleared.",
+        );
+      } else {
+        notifyActionFailure(error, "Couldn't clear the caches.");
+      }
     }
   };
 
