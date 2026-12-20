@@ -127,8 +127,8 @@ fn queue_add_retries_when_track_rows_change_while_resolving() {
 
     let _serial = serialize_playback_transition_test();
     let db = Database::open(":memory:").expect("in-memory database");
-    db.upsert_track(&sample_track("a", "/library/a.flac"))
-        .unwrap();
+    let seeded = sample_track("a", "/library/a.flac");
+    db.upsert_track(&seeded).unwrap();
     let queue = QueueState(Mutex::new(PlaybackQueue::new()));
     let attempts = AtomicUsize::new(0);
     let (resolved_tx, resolved_rx) = mpsc::channel();
@@ -165,7 +165,7 @@ fn queue_add_retries_when_track_rows_change_while_resolving() {
         resolved_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("add resolved first row");
-        db.update_track_normalization("a", -8.5, 0.75, "analysis")
+        db.update_track_normalization(&seeded, -8.5, 0.75, "analysis")
             .expect("update track row");
         release_tx.send(()).expect("release first resolution");
         let payload = add.join().expect("add join");

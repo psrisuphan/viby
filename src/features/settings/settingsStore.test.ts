@@ -206,3 +206,42 @@ describe("settings store backend write failures", () => {
     ]);
   });
 });
+
+it("pass2 failed Sound Check enable must not start analysis", async () => {
+  mocks.setSoundCheckEnabled.mockRejectedValueOnce(new Error("unavailable"));
+  await useSettingsStore.getState().setSoundCheckEnabled(true);
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(false);
+  expect(mocks.analyzeMissingNormalization).not.toHaveBeenCalled();
+});
+
+it("starts Sound Check analysis once a successful enable resolves", async () => {
+  mocks.setSoundCheckEnabled.mockResolvedValueOnce(undefined);
+
+  await expect(
+    useSettingsStore.getState().setSoundCheckEnabled(true),
+  ).resolves.toBe(true);
+
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(true);
+  expect(mocks.analyzeMissingNormalization).toHaveBeenCalledTimes(1);
+});
+
+it("rapid enable then disable must not start Sound Check analysis", async () => {
+  let resolveFirst!: () => void;
+  const firstWrite = new Promise<void>((resolve) => {
+    resolveFirst = resolve;
+  });
+  mocks.setSoundCheckEnabled
+    .mockImplementationOnce(() => firstWrite)
+    .mockResolvedValueOnce(undefined);
+
+  const enable = useSettingsStore.getState().setSoundCheckEnabled(true);
+  const disable = useSettingsStore.getState().setSoundCheckEnabled(false);
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(false);
+
+  resolveFirst();
+
+  await expect(enable).resolves.toBe(false);
+  await expect(disable).resolves.toBe(true);
+  expect(useSettingsStore.getState().soundCheckEnabled).toBe(false);
+  expect(mocks.analyzeMissingNormalization).not.toHaveBeenCalled();
+});

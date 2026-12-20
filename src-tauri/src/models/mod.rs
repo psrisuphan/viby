@@ -60,7 +60,9 @@ pub struct Track {
     /// Where the normalization data came from: "tag", "analysis", or None
     #[serde(skip_serializing, skip_deserializing)]
     pub normalization_source: Option<String>,
-    /// File modification timestamp used to detect changed files during scan
+    /// File modification timestamp used to detect changed files during scan.
+    /// Unit is nanoseconds since the Unix epoch since schema v8 (the field
+    /// and column names predate that change, when values were whole seconds).
     #[serde(skip_serializing, skip_deserializing)]
     pub file_modified_unix: Option<i64>,
     /// ISO 8601 timestamp of when this track was added to the library
@@ -339,7 +341,8 @@ pub struct TrackMetadata {
     pub replaygain_track_peak: Option<f32>,
     /// Where the normalization data came from: "tag" or None
     pub normalization_source: Option<String>,
-    /// File modification timestamp used to detect changed files during scan
+    /// File modification timestamp used to detect changed files during scan,
+    /// in nanoseconds since the Unix epoch.
     pub file_modified_unix: Option<i64>,
     /// Embedded album artwork as raw bytes (e.g., JPEG/PNG data)
     /// None if the file has no embedded artwork

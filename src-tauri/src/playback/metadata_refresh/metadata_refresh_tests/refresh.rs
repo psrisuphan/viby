@@ -196,7 +196,7 @@ fn metadata_refresh_retries_instead_of_applying_stale_rows_after_track_update() 
     let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
     player.seed_current_track_for_tests(original.clone(), 12.0);
     let queue = QueueState(Mutex::new(PlaybackQueue::new()));
-    queue.0.lock().expect("queue lock").add(original);
+    queue.0.lock().expect("queue lock").add(original.clone());
 
     let (read_tx, read_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -217,7 +217,7 @@ fn metadata_refresh_retries_instead_of_applying_stale_rows_after_track_update() 
         read_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("first metadata read completed");
-        db.update_track_normalization("t1", -8.5, 0.75, "analysis")
+        db.update_track_normalization(&original, -8.5, 0.75, "analysis")
             .expect("update track row");
         release_tx.send(()).expect("release stale read");
         refresh.join().expect("refresh join");

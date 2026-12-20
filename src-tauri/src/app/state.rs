@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::playback::transition::PlaybackTransitionTicket;
 
@@ -107,17 +108,64 @@ impl ScanLock {
     }
 }
 
-pub struct NormalizationAnalysisLock(pub AtomicBool);
+/// Outcome of asking for a normalization analysis round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalizationAnalysisStart {
+    /// No round was running; the caller now owns the worker slot.
+    Started,
+    /// A round is already running. One follow-up round is queued (further
+    /// requests while it is queued coalesce into that same follow-up), so
+    /// tracks added after the running round took its snapshot — e.g. by a
+    /// scan that finished mid-analysis — are still picked up.
+    RerunQueued,
+}
+
+#[derive(Default)]
+struct NormalizationAnalysisState {
+    running: bool,
+    rerun_requested: bool,
+}
+
+/// Serializes normalization analysis rounds and coalesces overlapping
+/// triggers (startup restore, enable toggle, scan completion) into at most
+/// one follow-up round.
+pub struct NormalizationAnalysisLock(Mutex<NormalizationAnalysisState>);
+
+impl Default for NormalizationAnalysisLock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl NormalizationAnalysisLock {
-    pub fn try_acquire(&self) -> bool {
-        self.0
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+    pub fn new() -> Self {
+        Self(Mutex::new(NormalizationAnalysisState::default()))
     }
 
-    pub fn release(&self) {
-        self.0.store(false, Ordering::SeqCst);
+    pub fn request_start(&self) -> NormalizationAnalysisStart {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.running {
+            state.rerun_requested = true;
+            NormalizationAnalysisStart::RerunQueued
+        } else {
+            state.running = true;
+            state.rerun_requested = false;
+            NormalizationAnalysisStart::Started
+        }
+    }
+
+    /// End the current round. Returns `true` when a rerun was requested
+    /// while the round ran: the worker slot stays taken and the caller runs
+    /// one follow-up round. Otherwise the slot is released.
+    pub fn finish_round(&self) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.rerun_requested {
+            state.rerun_requested = false;
+            true
+        } else {
+            state.running = false;
+            false
+        }
     }
 }
 
@@ -148,5 +196,52 @@ impl RendererLifecycleState {
             restoring: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_made_while_a_round_runs_coalesce_into_one_rerun() {
+        let lock = NormalizationAnalysisLock::new();
+        assert_eq!(
+            lock.request_start(),
+            NormalizationAnalysisStart::Started,
+            "first request starts the worker"
+        );
+
+        // A scan finishes while the worker is running, then another trigger
+        // fires: both must queue the same single follow-up round.
+        assert_eq!(
+            lock.request_start(),
+            NormalizationAnalysisStart::RerunQueued
+        );
+        assert_eq!(
+            lock.request_start(),
+            NormalizationAnalysisStart::RerunQueued
+        );
+
+        assert!(
+            lock.finish_round(),
+            "queued requests run exactly one follow-up round"
+        );
+
+        // A request during the follow-up queues one more round, and the
+        // round after that releases the slot when nothing is pending.
+        assert_eq!(
+            lock.request_start(),
+            NormalizationAnalysisStart::RerunQueued
+        );
+        assert!(lock.finish_round());
+        assert!(!lock.finish_round(), "no pending rerun releases the slot");
+
+        assert_eq!(
+            lock.request_start(),
+            NormalizationAnalysisStart::Started,
+            "a later request starts a fresh worker"
+        );
+        assert!(!lock.finish_round());
     }
 }

@@ -17,14 +17,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::ArtworkCache;
 use crate::NormalizationAnalysisLock;
+use crate::NormalizationAnalysisStart;
 use crate::ScanLock;
+use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::database::{Database, DuplicateAliasMerge, TrackFingerprint};
 use crate::library::metadata;
@@ -714,17 +715,11 @@ fn collect_scan_candidates(
             continue;
         }
         let path = Path::new(file_path);
-        let file_meta = std::fs::metadata(path).ok();
-        let file_size = file_meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-        let file_modified_unix = file_meta
-            .and_then(|m| m.modified().ok())
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs() as i64);
+        let fingerprint = metadata::FileFingerprint::for_path(path);
 
         match existing {
             Some(existing)
-                if existing.file_size == file_size
-                    && existing.file_modified_unix == file_modified_unix => {}
+                if fingerprint.matches_stored(existing.file_size, existing.file_modified_unix) => {}
             Some(existing) => candidates.push(ScanCandidate {
                 path: file_path.clone(),
                 id: existing.id.clone(),
@@ -919,7 +914,7 @@ async fn run_guarded_library_scan(
             Box::new(move || rollback_for_remap()),
         ))
     });
-    run_guarded_library_scan_with(
+    let result = run_guarded_library_scan_with(
         &db,
         guard,
         alias_hook,
@@ -947,7 +942,15 @@ async fn run_guarded_library_scan(
             }
         },
     )
-    .await
+    .await;
+    // Tracks added by this scan have no normalization tag yet. When Sound
+    // Check is enabled, analyze them now instead of waiting for the next
+    // app start or enable toggle; a scan that finishes mid-analysis queues
+    // one coalesced follow-up round.
+    if result.is_ok() {
+        maybe_start_normalization_analysis_after_scan(&app);
+    }
+    result
 }
 
 async fn run_guarded_library_scan_with<F, B, G>(
@@ -1198,109 +1201,161 @@ pub fn analyze_missing_normalization(
     app: AppHandle,
     analysis_lock: State<'_, NormalizationAnalysisLock>,
 ) -> Result<NormalizationAnalysisStatus, AppError> {
-    if !analysis_lock.try_acquire() {
-        return Ok(NormalizationAnalysisStatus {
-            started: false,
-            message: Some("Normalization analysis is already running.".to_string()),
-        });
+    Ok(
+        match start_normalization_analysis(&app, analysis_lock.inner()) {
+            NormalizationAnalysisStart::Started => NormalizationAnalysisStatus {
+                started: true,
+                message: None,
+            },
+            NormalizationAnalysisStart::RerunQueued => NormalizationAnalysisStatus {
+                started: false,
+                message: Some(
+                    "Normalization analysis is already running; a follow-up pass was queued."
+                        .to_string(),
+                ),
+            },
+        },
+    )
+}
+
+/// Request an analysis pass: start the worker, or queue one coalesced
+/// follow-up round when a pass is already running.
+fn start_normalization_analysis(
+    app: &AppHandle,
+    lock: &NormalizationAnalysisLock,
+) -> NormalizationAnalysisStart {
+    let start = lock.request_start();
+    if matches!(start, NormalizationAnalysisStart::Started) {
+        spawn_normalization_analysis(app.clone());
     }
+    start
+}
 
+fn spawn_normalization_analysis(app: AppHandle) {
+    tauri::async_runtime::spawn(
+        async move { while run_normalization_analysis_round(&app).await {} },
+    );
+}
+
+/// Trigger analysis after a completed scan when Sound Check is enabled in
+/// the backend (the same state playback uses). Tracks added by the scan —
+/// or by any scan that finishes while a round is running — are picked up
+/// by the started/coalesced round; no app restart or toggle is needed.
+fn maybe_start_normalization_analysis_after_scan(app: &AppHandle) {
+    let sound_check_enabled = app
+        .try_state::<AudioPlayer>()
+        .is_some_and(|player| player.sound_check_enabled());
+    if !sound_check_enabled {
+        return;
+    }
+    if let Some(lock) = app.try_state::<NormalizationAnalysisLock>() {
+        start_normalization_analysis(app, &lock);
+    }
+}
+
+/// One pass over the tracks missing normalization, read once up front.
+/// Returns `true` when another request arrived during the pass and the
+/// caller should run a follow-up pass (which re-reads the missing list).
+async fn run_normalization_analysis_round(app: &AppHandle) -> bool {
     let task_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let release_lock = || {
-            if let Some(lock) = task_app.try_state::<NormalizationAnalysisLock>() {
-                lock.release();
-            }
-        };
+    let finish_round = || {
+        app.try_state::<NormalizationAnalysisLock>()
+            .map(|lock| lock.finish_round())
+            .unwrap_or(false)
+    };
 
-        let tracks = {
-            let load_app = task_app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                load_app
-                    .try_state::<Database>()
-                    .map(|db| db.get_tracks_missing_normalization().unwrap_or_default())
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        let Some(tracks) = tracks else {
-            release_lock();
-            return;
-        };
+    let tracks = {
+        let load_app = task_app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            load_app
+                .try_state::<Database>()
+                .map(|db| db.get_tracks_missing_normalization().unwrap_or_default())
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let Some(tracks) = tracks else {
+        return finish_round();
+    };
 
-        let total = tracks.len();
-        let mut analyzed = 0usize;
-        let mut skipped = 0usize;
-        let mut failed = 0usize;
-        let _ = NormalizationProgress {
-            analyzed,
-            total,
-            skipped,
-            failed,
-        }
-        .emit(&task_app);
+    let total = tracks.len();
+    let mut analyzed = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let _ = NormalizationProgress {
+        analyzed,
+        total,
+        skipped,
+        failed,
+    }
+    .emit(&task_app);
 
-        for track in tracks {
-            let path = track.file_path.clone();
-            let track_id = track.id.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                crate::audio::normalization::analyze_file(&path)
-            })
-            .await;
+    for track in tracks {
+        let path = track.file_path.clone();
+        // Keep the row as read: the write-back below is conditional on
+        // this snapshot, so a rescan that lands a newer tag gain or a
+        // new fingerprint while analysis runs cannot be overwritten.
+        let snapshot = track.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            crate::audio::normalization::analyze_file(&path)
+        })
+        .await;
 
-            match result {
-                Ok(Ok(Some(analysis))) => {
-                    let update_app = task_app.clone();
-                    let updated = tauri::async_runtime::spawn_blocking(move || {
-                        update_app.try_state::<Database>().is_some_and(|db| {
-                            db.update_track_normalization(
-                                &track_id,
-                                analysis.gain_db,
-                                analysis.peak,
-                                "analysis",
-                            )
-                            .is_ok()
-                        })
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if updated {
-                        analyzed += 1;
-                    } else {
+        match result {
+            Ok(Ok(Some(analysis))) => {
+                let update_app = task_app.clone();
+                let updated = tauri::async_runtime::spawn_blocking(move || {
+                    let Some(db) = update_app.try_state::<Database>() else {
+                        return Err::<bool, String>("library database is unavailable".to_string());
+                    };
+                    db.update_track_normalization(
+                        &snapshot,
+                        analysis.gain_db,
+                        analysis.peak,
+                        "analysis",
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await;
+                match updated {
+                    Ok(Ok(true)) => analyzed += 1,
+                    // Stale snapshot or deleted row: nothing was written.
+                    Ok(Ok(false)) => skipped += 1,
+                    Ok(Err(error)) => {
                         failed += 1;
+                        eprintln!("[Normalization] {error}");
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        eprintln!("[Normalization] Analysis write failed: {error}");
                     }
                 }
-                Ok(Ok(None)) => skipped += 1,
-                Ok(Err(err)) => {
-                    failed += 1;
-                    eprintln!("[Normalization] {err}");
-                }
-                Err(err) => {
-                    failed += 1;
-                    eprintln!("[Normalization] Analysis task failed: {err}");
-                }
             }
-
-            let processed = analyzed + skipped + failed;
-            if processed == total || processed.is_multiple_of(10) {
-                let _ = NormalizationProgress {
-                    analyzed,
-                    total,
-                    skipped,
-                    failed,
-                }
-                .emit(&task_app);
+            Ok(Ok(None)) => skipped += 1,
+            Ok(Err(err)) => {
+                failed += 1;
+                eprintln!("[Normalization] {err}");
+            }
+            Err(err) => {
+                failed += 1;
+                eprintln!("[Normalization] Analysis task failed: {err}");
             }
         }
 
-        release_lock();
-    });
+        let processed = analyzed + skipped + failed;
+        if processed == total || processed.is_multiple_of(10) {
+            let _ = NormalizationProgress {
+                analyzed,
+                total,
+                skipped,
+                failed,
+            }
+            .emit(&task_app);
+        }
+    }
 
-    Ok(NormalizationAnalysisStatus {
-        started: true,
-        message: None,
-    })
+    finish_round()
 }
 
 // =============================================================================

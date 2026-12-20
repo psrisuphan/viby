@@ -292,9 +292,16 @@ export const useSettingsStore = create<SettingsState>()(
             "Could not change Sound Check.",
           );
           if (value) {
-            analyzeMissingNormalization().catch((err) =>
-              console.error("Failed to start Sound Check analysis:", err),
-            );
+            // applyBackendSetting resolves false when the backend write
+            // failed (and rolled back) or a newer request superseded this
+            // one (e.g. a rapid enable followed by disable). Only start
+            // analysis for a confirmed, still-current enable.
+            void write.then((applied) => {
+              if (!applied || !get().soundCheckEnabled) return;
+              analyzeMissingNormalization().catch((err) =>
+                console.error("Failed to start Sound Check analysis:", err),
+              );
+            });
           }
           return write;
         },
