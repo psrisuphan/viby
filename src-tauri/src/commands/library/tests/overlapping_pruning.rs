@@ -164,6 +164,7 @@ fn failed_outer_root_does_not_protect_completed_nested_root() {
             error: "fixture outer root failure".to_string(),
         }],
         &[],
+        &HashSet::new(),
     )
     .unwrap();
 
@@ -579,6 +580,7 @@ fn metadata_error_in_nested_successful_root_keeps_failed_ancestor_protection() {
             path: "/music/bad/sub/corrupt.mp3".to_string(),
             error: "fixture metadata failure".to_string(),
         }],
+        &HashSet::new(),
     )
     .unwrap();
 
@@ -636,6 +638,7 @@ fn partial_scan_prunes_healthy_roots_and_preserves_failed_root() {
             path: "/failed/unreadable.mp3".to_string(),
             error: "fixture failure".to_string(),
         }],
+        &HashSet::new(),
     )
     .unwrap();
 

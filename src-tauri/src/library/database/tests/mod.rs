@@ -7,6 +7,7 @@ use super::migrations::{
 use super::test_support::set_after_track_eq_write_hook_for_test;
 use super::*;
 use crate::models::{Playlist, Track, TrackEqOverride};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 mod aliases;

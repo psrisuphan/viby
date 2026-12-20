@@ -453,6 +453,14 @@ export const playTracks = async (
   await commands.playTracks(trackIds, startIndex, shuffle);
 };
 
+export const playAlbum = async (
+  album: string,
+  albumArtist: string,
+  shuffle = false,
+): Promise<void> => {
+  await commands.playAlbum(album, albumArtist, shuffle);
+};
+
 export const removeQueueEntry = async (entryId: number): Promise<void> => {
   await commands.removeQueueEntry(entryId);
 };

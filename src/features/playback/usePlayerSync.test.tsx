@@ -252,6 +252,38 @@ describe("usePlayerSync queue snapshot races", () => {
     });
   });
 
+  it("pass2 queue failure must not discard a successful playback snapshot", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    ipc.getQueue.mockRejectedValueOnce(new Error("unavailable"));
+    ipc.getPlaybackState.mockResolvedValueOnce({
+      ...playbackSnapshot(8, 0.5),
+      current_track: playbackTrack("pass2"),
+    });
+    await act(async () => {
+      renderHook(() => usePlayerSync());
+    });
+    expect(ipc.getPlaybackState).toHaveBeenCalled();
+    expect(usePlayerStore.getState().currentTrack?.id).toBe("pass2");
+  });
+
+  it("pass2 playback failure must not discard a successful queue snapshot", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    ipc.getPlaybackState.mockRejectedValueOnce(new Error("unavailable"));
+    ipc.getQueue.mockResolvedValueOnce({
+      tracks: [playbackTrack("q1"), playbackTrack("q2")],
+      current_index: 1,
+      revision: 3,
+    });
+    await act(async () => {
+      renderHook(() => usePlayerSync());
+    });
+    expect(ipc.getQueue).toHaveBeenCalled();
+    expect(useQueueStore.getState().currentIndex).toBe(1);
+    expect(useQueueStore.getState().tracks.map((t) => t.id)).toEqual([
+      "q1",
+      "q2",
+    ]);
+  });
   it("ignores an older overlapping resume pull after the newer pull applies", async () => {
     const queueResponses: Array<ReturnType<typeof deferred<QueuePayload>>> = [];
     let playbackRequestCount = 0;

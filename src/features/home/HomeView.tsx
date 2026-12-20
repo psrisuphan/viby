@@ -29,6 +29,7 @@ import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import ScrollArea from "../../shared/components/ScrollArea";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
+import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore";
 import type { TopArtist, Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { randomIndex } from "../../shared/utils/randomize";
@@ -367,15 +368,30 @@ export default function HomeView() {
   const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>([]);
   const [topArtists, setTopArtists] = useState<TopArtist[]>([]);
   const [recentlyAdded, setRecentlyAdded] = useState<Track[]>([]);
+  const historyRevision = useHistoryRevisionStore((s) => s.revision);
+
+  // A successful history clear (e.g. from Settings) drops the history-derived
+  // sections immediately; Recently Added is not history and stays untouched.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: historyRevision intentionally re-runs the clear when a history clear succeeds
+  useEffect(() => {
+    setRecentlyPlayed([]);
+    setTopArtists([]);
+  }, [historyRevision]);
 
   const loadHistoryData = useCallback(async () => {
+    const revisionAtStart = useHistoryRevisionStore.getState().revision;
     const [rp, ta, ra] = await Promise.allSettled([
       getRecentlyPlayed(),
       getTopArtistsPlayed(),
       getRecentlyAddedTracks(),
     ]);
-    if (rp.status === "fulfilled") setRecentlyPlayed(rp.value);
-    if (ta.status === "fulfilled") setTopArtists(ta.value);
+    // Results read before a clear must not repopulate the cleared sections.
+    const historyStillCurrent =
+      useHistoryRevisionStore.getState().revision === revisionAtStart;
+    if (historyStillCurrent && rp.status === "fulfilled")
+      setRecentlyPlayed(rp.value);
+    if (historyStillCurrent && ta.status === "fulfilled")
+      setTopArtists(ta.value);
     if (ra.status === "fulfilled") setRecentlyAdded(ra.value);
   }, []);
 
@@ -389,10 +405,13 @@ export default function HomeView() {
   useEffect(() => {
     if (!currentTrackId) return;
     const timer = setTimeout(async () => {
+      const revisionAtStart = useHistoryRevisionStore.getState().revision;
       const [rp, ta] = await Promise.allSettled([
         getRecentlyPlayed(),
         getTopArtistsPlayed(),
       ]);
+      if (useHistoryRevisionStore.getState().revision !== revisionAtStart)
+        return;
       if (rp.status === "fulfilled") setRecentlyPlayed(rp.value);
       if (ta.status === "fulfilled") setTopArtists(ta.value);
     }, 400);

@@ -30,6 +30,10 @@ const mocks = vi.hoisted(() => ({
   table: vi.fn(),
 }));
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  addToPlaylist: vi.fn().mockResolvedValue(undefined),
+  createPlaylist: vi.fn(),
+  removeFromPlaylist: vi.fn().mockResolvedValue(undefined),
+  reorderPlaylist: vi.fn().mockResolvedValue(undefined),
   getPlaylistEntries: mocks.getEntries,
   playTracks: mocks.play,
   addTracksToQueue: mocks.queue,
@@ -109,6 +113,30 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("pass2 play reflects a completed addition in an open playlist", async () => {
+  const { addToSavedPlaylist } = await import("./playlistMutations");
+  const { getPlaylists } = await import("../../infrastructure/ipc/tauri");
+  const rows = ["a", "b"].map((id, position) => ({
+    id,
+    track: track(id),
+    position,
+  }));
+  mocks.getEntries
+    .mockResolvedValueOnce(rows.slice(0, 1))
+    .mockResolvedValue(rows);
+  vi.mocked(getPlaylists).mockResolvedValueOnce([
+    { ...playlist("P"), track_count: 2 },
+  ]);
+  select("P");
+  render(<PlaylistView />);
+  await screen.findByTestId("song-table");
+  await act(async () => {
+    await addToSavedPlaylist("P", ["b"]);
+  });
+  expect(useLibraryStore.getState().playlists[0].track_count).toBe(2);
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  expect(mocks.play).toHaveBeenCalledWith(["a", "b"], 0, false);
+});
 describe("PlaylistView loading integrity", () => {
   it("clears A while B loads, ignores late responses, and disables actions after an error", async () => {
     const a = deferred<PlaylistEntry[]>();

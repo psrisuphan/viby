@@ -71,7 +71,7 @@ export default function OnlineDbModal({
     };
   }, [isOpen]);
 
-  const loadManifest = useCallback(async () => {
+  const loadManifest = useCallback(async (): Promise<boolean> => {
     const requestId = ++manifestRequestIdRef.current;
     setLoadingManifest(true);
     try {
@@ -80,16 +80,18 @@ export default function OnlineDbModal({
         requestId !== manifestRequestIdRef.current ||
         !(isMountedRef.current && isOpenRef.current)
       )
-        return;
+        return false;
       setManifest(devices);
+      return true;
     } catch (err) {
       if (
         requestId !== manifestRequestIdRef.current ||
         !(isMountedRef.current && isOpenRef.current)
       )
-        return;
+        return false;
       console.error("Failed to load search manifest:", err);
       notifyActionFailure(err, "Failed to load search manifest");
+      return false;
     } finally {
       if (requestId === manifestRequestIdRef.current) {
         setLoadingManifest(false);
@@ -146,7 +148,7 @@ export default function OnlineDbModal({
       )
         return;
       setDownloaded(true);
-      await loadManifest();
+      const manifestLoaded = await loadManifest();
       if (
         controller.signal.aborted ||
         requestId !== downloadRequestIdRef.current ||
@@ -154,6 +156,7 @@ export default function OnlineDbModal({
       ) {
         return;
       }
+      if (!manifestLoaded) return;
       useToastStore
         .getState()
         .addToast("Database downloaded successfully", "success");

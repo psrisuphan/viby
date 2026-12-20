@@ -80,24 +80,45 @@ export function usePlayerSync() {
       };
       const refreshBackendSnapshot = async () => {
         const queueRequest = queueSnapshotOrder.beginRequest();
-        try {
-          const [playback, queue] = await Promise.all([
-            getPlaybackState(),
-            getQueue(),
-          ]);
-          if (cancelled) return;
-          applyInitialSnapshot(playback);
-          const accepted = queueSnapshotOrder.acceptSnapshot(
-            queueRequest,
-            queue.revision,
-          );
-          if (accepted) {
-            const current = useQueueStore.getState();
-            setQueueState(mergeQueuePayload(current, queue, accepted));
+        // Settle independently: a failed queue read must not discard a good
+        // playback snapshot (and vice versa). Each part keeps its existing
+        // ordering guard, and the next focus/visibility refresh retries the
+        // part that failed.
+        const playbackTask = (async () => {
+          try {
+            const playback = await getPlaybackState();
+            if (!cancelled) applyInitialSnapshot(playback);
+          } catch (err) {
+            if (!cancelled) {
+              console.error(
+                "Failed to restore initial player sync state:",
+                err,
+              );
+            }
           }
-        } catch (err) {
-          console.error("Failed to restore initial player sync state:", err);
-        }
+        })();
+        const queueTask = (async () => {
+          try {
+            const queue = await getQueue();
+            if (cancelled) return;
+            const accepted = queueSnapshotOrder.acceptSnapshot(
+              queueRequest,
+              queue.revision,
+            );
+            if (accepted) {
+              const current = useQueueStore.getState();
+              setQueueState(mergeQueuePayload(current, queue, accepted));
+            }
+          } catch (err) {
+            if (!cancelled) {
+              console.error(
+                "Failed to restore initial player sync state:",
+                err,
+              );
+            }
+          }
+        })();
+        await Promise.allSettled([playbackTask, queueTask]);
       };
 
       const listenerResults = await Promise.allSettled([

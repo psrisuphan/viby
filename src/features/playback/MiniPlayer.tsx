@@ -62,6 +62,7 @@ function MiniProgressRow({
 }) {
   const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
   const durationSecs = usePlaybackProgressStore((s) => s.durationSecs);
+  const generation = usePlaybackProgressStore((s) => s.generation);
   const [dragPct, setDragPct] = useState<number | null>(null);
   const displaySecs = dragPct !== null ? dragPct * durationSecs : positionSecs;
   const remaining = Math.max(0, durationSecs - displaySecs);
@@ -79,6 +80,7 @@ function MiniProgressRow({
           durationSecs > 0 ? (dragPct ?? positionSecs / durationSecs) : 0
         }
         durationSecs={durationSecs}
+        generation={generation}
         isPlaying={
           isPlaying &&
           windowActive &&

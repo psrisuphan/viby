@@ -52,7 +52,8 @@ impl NormalizationParams {
 pub struct NormalizationSource<S> {
     input: S,
     params: Arc<NormalizationParams>,
-    base_gain_db: Option<f32>,
+    /// Raw (unclamped) gain; peak limiting applies once, after the target offset.
+    raw_gain_db: Option<f32>,
     peak: Option<f32>,
     cached_offset_db: f32,
     multiplier: f32,
@@ -65,15 +66,14 @@ impl<S> NormalizationSource<S> {
         gain_db: Option<f32>,
         peak: Option<f32>,
     ) -> Self {
-        let base_gain_db = gain_db.map(|gain| effective_gain_db(gain, peak));
         let cached_offset_db = params.target_offset_db();
-        let multiplier = base_gain_db
+        let multiplier = gain_db
             .map(|gain| db_to_linear(effective_gain_db(gain + cached_offset_db, peak)))
             .unwrap_or(1.0);
         Self {
             input,
             params,
-            base_gain_db,
+            raw_gain_db: gain_db,
             peak,
             cached_offset_db,
             multiplier,
@@ -95,7 +95,7 @@ where
             if (offset_db - self.cached_offset_db).abs() > f32::EPSILON {
                 self.cached_offset_db = offset_db;
                 self.multiplier = self
-                    .base_gain_db
+                    .raw_gain_db
                     .map(|gain| db_to_linear(effective_gain_db(gain + offset_db, self.peak)))
                     .unwrap_or(1.0);
             }
@@ -198,12 +198,24 @@ pub fn analyze_file(path: &str) -> Result<Option<NormalizationAnalysis>, String>
         .max(sample_peak)
         .max(f32::MIN_POSITIVE);
     let requested_gain = TARGET_LUFS - lufs as f32;
-    let gain_db = effective_gain_db(requested_gain, Some(true_peak));
+    Ok(Some(analysis_from_requested_gain(
+        requested_gain,
+        true_peak,
+    )))
+}
 
-    Ok(Some(NormalizationAnalysis {
-        gain_db,
-        peak: true_peak,
-    }))
+/// Build stored analysis with the raw requested gain. Peak limiting is
+/// applied at playback, once, after the target offset, so clamping here
+/// would lose the requested gain for future target changes.
+fn analysis_from_requested_gain(requested_gain_db: f32, peak: f32) -> NormalizationAnalysis {
+    NormalizationAnalysis {
+        gain_db: if requested_gain_db.is_finite() {
+            requested_gain_db
+        } else {
+            0.0
+        },
+        peak,
+    }
 }
 
 pub fn effective_gain_db(gain_db: f32, peak: Option<f32>) -> f32 {

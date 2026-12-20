@@ -1,8 +1,10 @@
+#[cfg(unix)]
+use super::OpenedFileLookup;
 use super::{
     AppError, PlayTracksPlan, PlaybackQueue, apply_play_tracks_after_handoff, handoff_loaded_track,
     handoff_opened_tracks, load_prepared_open_audio_locked, replace_queue_for_play_tracks,
     run_latest_prepare_and_apply_with_tickets, run_playback_blocking,
-    validate_and_prepare_play_tracks, validate_play_tracks,
+    validate_and_prepare_play_album, validate_and_prepare_play_tracks, validate_play_tracks,
 };
 use crate::audio::player::{AudioCommand, AudioPlayer, AudioPlayerInner, LoadId};
 use crate::library::database::Database;

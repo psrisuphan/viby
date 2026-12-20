@@ -4,6 +4,7 @@
 import {
   isFiniteNumberArray,
   isRecord,
+  isValidFrequencyAxis,
   parseDatabaseTexts,
 } from "./onlineDbParser";
 import {
@@ -333,11 +334,16 @@ export async function loadDeviceCurvePoints(
       "Curve not found in local cache. Please download the database.",
     );
   }
-
-  const points: [number, number][] = [];
-  for (let i = 0; i < Math.min(frequencies.length, dbValues.length); i++) {
-    points.push([frequencies[i], dbValues[i]]);
+  if (
+    !isValidFrequencyAxis(frequencies) ||
+    dbValues.length !== frequencies.length
+  ) {
+    throw new Error(
+      "Curve data in local cache is misaligned. Please download the database again.",
+    );
   }
 
-  return points;
+  return frequencies.map(
+    (frequency, index) => [frequency, dbValues[index]] as [number, number],
+  );
 }

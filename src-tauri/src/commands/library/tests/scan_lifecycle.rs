@@ -283,6 +283,7 @@ fn metadata_failure_preserves_tracks_in_affected_root() {
                 path: "/music/unreadable.mp3".to_string(),
                 error: "fixture failure".to_string(),
             }],
+            &HashSet::new(),
         )
         .unwrap(),
         0
