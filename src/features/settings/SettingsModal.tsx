@@ -502,9 +502,18 @@ function GeneralTab({ onOpenEqualizer }: GeneralTabProps) {
                     exponentialVolume === option.exponential ? "active" : ""
                   }
                   onClick={() => {
+                    // Preserve loudness: rebase the display volumes to the
+                    // new curve (same backend amplitudes) before flipping
+                    // the setting, then send the rebased display volume so
+                    // the backend amplitude does not jump.
+                    const displayVolume = usePlayerStore
+                      .getState()
+                      .rebaseVolumeForCurve(
+                        exponentialVolume,
+                        option.exponential,
+                      );
                     setExponentialVolume(option.exponential);
-                    const currentVol = usePlayerStore.getState().volume;
-                    setRustVolume(currentVol, { immediate: true }).catch(
+                    setRustVolume(displayVolume, { immediate: true }).catch(
                       (err) => {
                         notifyActionFailure(
                           err,

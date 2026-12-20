@@ -33,7 +33,9 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
 
 import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore";
 import { useToastStore } from "../../shared/state/toastStore";
+import { usePlayerStore } from "../playback/playerStore";
 import SettingsModal from "./SettingsModal";
+import { useSettingsStore } from "./settingsStore";
 
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -159,5 +161,69 @@ describe("SettingsModal storage clears", () => {
       ),
     );
     expect(screen.getByText(/Cleared/i)).toBeTruthy();
+  });
+});
+
+describe("SettingsModal volume slider curve", () => {
+  it("preserves loudness when switching from Natural to Linear", () => {
+    useSettingsStore.setState({ exponentialVolume: true });
+    usePlayerStore.setState({
+      volume: 0.5,
+      isMuted: false,
+      previousVolume: 0.5,
+    });
+    render(<SettingsModal isOpen initialTab="general" onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Linear" }));
+
+    // Natural 50% display is a 0.125 backend amplitude; under Linear the
+    // same amplitude is sent as a 0.125 display volume, so the backend
+    // receives 0.125 again and loudness does not jump.
+    expect(mocks.setVolume).toHaveBeenCalledWith(0.125, { immediate: true });
+    expect(useSettingsStore.getState().exponentialVolume).toBe(false);
+    expect(usePlayerStore.getState().volume).toBe(0.125);
+    expect(usePlayerStore.getState().previousVolume).toBe(0.125);
+  });
+
+  it("preserves loudness when switching from Linear to Natural", () => {
+    useSettingsStore.setState({ exponentialVolume: false });
+    usePlayerStore.setState({
+      volume: 0.125,
+      isMuted: false,
+      previousVolume: 0.125,
+    });
+    render(<SettingsModal isOpen initialTab="general" onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Natural" }));
+
+    // Linear 0.125 is a 0.125 backend amplitude, shown as 0.5 on Natural;
+    // converting that display volume back under Natural yields 0.125.
+    expect(mocks.setVolume).toHaveBeenCalledTimes(1);
+    const sentDisplayVolume = mocks.setVolume.mock.calls[0]?.[0] as number;
+    expect(sentDisplayVolume).toBeCloseTo(0.5);
+    expect(useSettingsStore.getState().exponentialVolume).toBe(true);
+    expect(usePlayerStore.getState().volume).toBeCloseTo(0.5);
+    expect(usePlayerStore.getState().previousVolume).toBeCloseTo(0.5);
+  });
+
+  it("stays muted and converts previousVolume when switching curves while muted", () => {
+    useSettingsStore.setState({ exponentialVolume: true });
+    usePlayerStore.setState({
+      volume: 0,
+      isMuted: true,
+      previousVolume: 0.8,
+    });
+    render(<SettingsModal isOpen initialTab="general" onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Linear" }));
+
+    expect(mocks.setVolume).toHaveBeenCalledWith(0, { immediate: true });
+    expect(useSettingsStore.getState().exponentialVolume).toBe(false);
+    const state = usePlayerStore.getState();
+    expect(state.volume).toBe(0);
+    expect(state.isMuted).toBe(true);
+    // Natural previous display 0.8 (backend 0.512) is shown as 0.512 on
+    // Linear, so unmuting restores the same loudness.
+    expect(state.previousVolume).toBeCloseTo(0.512);
   });
 });
