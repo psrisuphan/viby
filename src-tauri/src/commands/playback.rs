@@ -33,7 +33,9 @@ use crate::library::database::Database;
 use crate::models::{PlaybackState, QueuePayload, RepeatMode, TrackEqOverride};
 use crate::playback::advance::{self, advance_to_next};
 use crate::playback::preferences::{PlaybackPreferences, PlaybackPreferencesStore};
-use crate::playback::start::{play_track_with_ticket, play_tracks_with_ticket};
+use crate::playback::start::{
+    play_album_with_ticket, play_track_with_ticket, play_tracks_with_ticket,
+};
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, playback_ipc_ingress_ticket, request_playback_transition,
 };
@@ -205,6 +207,39 @@ pub(crate) fn dispatch_playback_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -
             });
             true
         }
+        "play_album" => {
+            let album = match playback_invoke_arg::<String>(&invoke, "play_album", "album") {
+                Ok(album) => album,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let album_artist =
+                match playback_invoke_arg::<String>(&invoke, "play_album", "albumArtist") {
+                    Ok(album_artist) => album_artist,
+                    Err(error) => {
+                        invoke.resolver.invoke_error(error);
+                        return true;
+                    }
+                };
+            let shuffle = match playback_invoke_arg::<bool>(&invoke, "play_album", "shuffle") {
+                Ok(shuffle) => shuffle,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let ticket = playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, "play_album")
+                .expect("play_album has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            invoke.resolver.respond_async(async move {
+                play_album_with_ticket(album, album_artist, shuffle, app, ticket)
+                    .await
+                    .map_err(Into::into)
+            });
+            true
+        }
         _ => false,
     }
 }
@@ -244,6 +279,23 @@ pub async fn play_tracks(
 ) -> Result<(), AppError> {
     let ticket = request_playback_transition();
     play_tracks_with_ticket(track_ids, start_index, shuffle, app, ticket).await
+}
+
+/// Replace the queue and play an album resolved from the DB in one operation.
+/// The transition ticket is issued at IPC ingress (see
+/// `dispatch_playback_invoke`) before album tracks are read, so the most
+/// recent play intent wins regardless of resolution completion order.
+/// Frontend: `invoke('play_album', { album, albumArtist, shuffle })`
+#[tauri::command]
+#[specta::specta]
+pub async fn play_album(
+    album: String,
+    album_artist: String,
+    shuffle: bool,
+    app: tauri::AppHandle,
+) -> Result<(), AppError> {
+    let ticket = request_playback_transition();
+    play_album_with_ticket(album, album_artist, shuffle, app, ticket).await
 }
 
 /// Pause the current playback.

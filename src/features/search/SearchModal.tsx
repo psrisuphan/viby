@@ -16,8 +16,8 @@ import {
   addTracksToQueue,
   addTracksToQueueNext,
   getAlbumTracks,
+  playAlbum,
   playTrack,
-  playTracks as playTracksAtomic,
   searchLibrary,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
@@ -313,14 +313,7 @@ export default function SearchModal() {
       onClick: () => {
         void runActionWithFeedback(
           async () => {
-            const tracks = await getAlbumTracks(album.name, album.artist);
-            if (tracks.length > 0) {
-              await playTracksAtomic(
-                tracks.map(({ id }) => id),
-                0,
-                false,
-              );
-            }
+            await playAlbum(album.name, album.artist, false);
             setContextMenu(null);
           },
           { failureMessage: `Couldn't play album "${album.name}".` },

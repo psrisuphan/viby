@@ -76,6 +76,36 @@ fn validate_and_prepare_play_tracks<Prepared>(
     Ok((plan, track_path, prepared))
 }
 
+/// Resolve an album's ordered track IDs from the DB. Runs inside the album
+/// play prepare step, after the ingress ticket has been issued, so a newer
+/// play/stop/album command supersedes this resolution instead of racing it.
+fn resolve_play_album_track_ids(
+    db: &Database,
+    album: &str,
+    album_artist: &str,
+) -> Result<Vec<String>, AppError> {
+    let tracks = db
+        .get_tracks_by_album_and_artist(album, album_artist)
+        .map_err(AppError::from)?;
+    if tracks.is_empty() {
+        return Err(AppError::Other(format!(
+            "Album \"{album}\" by \"{album_artist}\" has no tracks to play"
+        )));
+    }
+    Ok(tracks.into_iter().map(|track| track.id).collect())
+}
+
+fn validate_and_prepare_play_album<Prepared>(
+    db: &Database,
+    album: &str,
+    album_artist: &str,
+    shuffle: bool,
+    prepare: impl FnOnce(&str) -> Result<Prepared, String>,
+) -> Result<(PlayTracksPlan, String, Prepared), AppError> {
+    let track_ids = resolve_play_album_track_ids(db, album, album_artist)?;
+    validate_and_prepare_play_tracks(db, &track_ids, 0, shuffle, prepare)
+}
+
 fn replace_queue_for_play_tracks(queue: &mut PlaybackQueue, plan: PlayTracksPlan) {
     // Select the requested current track in the input order before shuffle
     // changes only the order of the upcoming tracks.
@@ -209,6 +239,55 @@ pub(crate) async fn play_track_with_ticket(
     .await?
 }
 
+fn commit_prepared_play_tracks(
+    app: &AppHandle,
+    ticket: PlaybackTransitionTicket,
+    plan: PlayTracksPlan,
+    prepared_path: String,
+    prepared_source: crate::audio::decoder::SymphoniaDecoder,
+    history_source: &str,
+) -> Result<(), AppError> {
+    let player = app.state::<AudioPlayer>();
+    let queue = app.state::<QueueState>();
+    let db = app.state::<Database>();
+    let selected = &plan.tracks[plan.start_index];
+    if selected.file_path != prepared_path {
+        return Err(AppError::Other(
+            "Selected track changed while audio was being prepared; retry playback".to_string(),
+        ));
+    }
+    let track_eq_override = track_eq_override_for_play(&db, &selected.id);
+    let track = plan.tracks[plan.start_index].clone();
+    let track_id = track.id.clone();
+    let path = track.file_path.clone();
+    let mut queue = queue
+        .0
+        .lock()
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    let payload = apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
+        let loaded = PLAYBACK_TRANSITION_TICKETS
+            .commit_source_with_load(ticket, || {
+                player.load_prepared_track(
+                    &path,
+                    selected.clone(),
+                    prepared_source,
+                    track_eq_override,
+                    ticket,
+                )
+            })
+            .map_err(AppError::Other)?;
+        Ok(loaded.is_some())
+    })?;
+    drop(queue);
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+
+    record_play(&app.state::<PlayHistoryWriter>(), &track_id, history_source);
+    emit_queue_payload_changed(app, &payload);
+    Ok(())
+}
+
 pub(crate) async fn play_tracks_with_ticket(
     track_ids: Vec<String>,
     start_index: usize,
@@ -217,8 +296,6 @@ pub(crate) async fn play_tracks_with_ticket(
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
     run_playback_blocking(move || {
-        let player = app.state::<AudioPlayer>();
-        let queue = app.state::<QueueState>();
         let db = app.state::<Database>();
 
         let _ = run_latest_prepare_and_apply_with_tickets(
@@ -238,43 +315,60 @@ pub(crate) async fn play_tracks_with_ticket(
             },
             |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
             |(_, plan, prepared_path, prepared_source)| {
-                let selected = &plan.tracks[plan.start_index];
-                if selected.file_path != prepared_path {
-                    return Err(AppError::Other(
-                        "Selected track changed while audio was being prepared; retry playback"
-                            .to_string(),
-                    ));
-                }
-                let track_eq_override = track_eq_override_for_play(&db, &selected.id);
-                let track = plan.tracks[plan.start_index].clone();
-                let track_id = track.id.clone();
-                let path = track.file_path.clone();
-                let mut queue = queue
-                    .0
-                    .lock()
-                    .map_err(|error| AppError::Other(error.to_string()))?;
-                let payload = apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
-                    let loaded = PLAYBACK_TRANSITION_TICKETS
-                        .commit_source_with_load(ticket, || {
-                            player.load_prepared_track(
-                                &path,
-                                selected.clone(),
-                                prepared_source,
-                                track_eq_override,
-                                ticket,
-                            )
-                        })
-                        .map_err(AppError::Other)?;
-                    Ok(loaded.is_some())
-                })?;
-                drop(queue);
-                let Some(payload) = payload else {
-                    return Ok(());
-                };
+                commit_prepared_play_tracks(
+                    &app,
+                    ticket,
+                    plan,
+                    prepared_path,
+                    prepared_source,
+                    "play_tracks",
+                )
+            },
+        )?;
+        Ok(())
+    })
+    .await?
+}
 
-                record_play(&app.state::<PlayHistoryWriter>(), &track_id, "play_tracks");
-                emit_queue_payload_changed(&app, &payload);
-                Ok(())
+/// Play an album by name + album artist as one use case. The caller issues
+/// the transition ticket at IPC ingress before this resolves any tracks, so
+/// a newer play/stop/album command always supersedes this request even if
+/// it finishes resolving and preparing first.
+pub(crate) async fn play_album_with_ticket(
+    album: String,
+    album_artist: String,
+    shuffle: bool,
+    app: tauri::AppHandle,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    run_playback_blocking(move || {
+        let db = app.state::<Database>();
+
+        let _ = run_latest_prepare_and_apply_with_tickets(
+            &PLAYBACK_TRANSITION_TICKETS,
+            ticket,
+            || {
+                db.wait_for_track_rows_idle();
+                let epoch = db.track_rows_epoch();
+                let (plan, prepared_path, prepared_source) = validate_and_prepare_play_album(
+                    &db,
+                    &album,
+                    &album_artist,
+                    shuffle,
+                    crate::audio::decoder::open_track,
+                )?;
+                Ok((epoch, plan, prepared_path, prepared_source))
+            },
+            |(epoch, _, _, _)| db.track_rows_epoch_is_stable(*epoch),
+            |(_, plan, prepared_path, prepared_source)| {
+                commit_prepared_play_tracks(
+                    &app,
+                    ticket,
+                    plan,
+                    prepared_path,
+                    prepared_source,
+                    "play_album",
+                )
             },
         )?;
         Ok(())
