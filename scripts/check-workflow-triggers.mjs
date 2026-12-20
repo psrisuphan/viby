@@ -410,6 +410,42 @@ assert.throws(
   "workflow fixtures must reject Rust scripts that run before npm ci",
 );
 
+function assertFrontendToolingSteps(jobBlock) {
+  const install = jobBlock.match(/^\s*- run:\s*npm ci\s*$/m);
+  assert.ok(install, "Frontend job must install npm dependencies with npm ci");
+  for (const script of ["typecheck:tooling", "check:browser-test-isolation"]) {
+    const step = jobBlock.match(
+      new RegExp(`^\\s*- run:\\s*npm run ${script}\\s*$`, "m"),
+    );
+    assert.ok(step, `Frontend job must run npm run ${script}`);
+    assert.ok(
+      install.index < step.index,
+      `Frontend job npm ci must precede npm run ${script}`,
+    );
+  }
+}
+
+assertFrontendToolingSteps(frontend);
+assert.throws(
+  () =>
+    assertFrontendToolingSteps(
+      frontend.replace("      - run: npm run typecheck:tooling\n", ""),
+    ),
+  /Frontend job must run npm run typecheck:tooling/,
+  "workflow fixtures must reject a Frontend job missing tooling typecheck",
+);
+assert.throws(
+  () =>
+    assertFrontendToolingSteps(
+      frontend.replace(
+        "      - run: npm run check:browser-test-isolation\n",
+        "",
+      ),
+    ),
+  /Frontend job must run npm run check:browser-test-isolation/,
+  "workflow fixtures must reject a Frontend job missing browser-test isolation",
+);
+
 const rustToolchainAction = readFileSync(
   ".github/actions/check-rust-toolchain/action.yml",
   "utf8",
