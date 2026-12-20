@@ -62,6 +62,9 @@ function deferred<T>() {
 const lastSetPeqCall = () =>
   mocks.setPeq.mock.calls[mocks.setPeq.mock.calls.length - 1];
 
+const lastSetEqCall = () =>
+  mocks.setEq.mock.calls[mocks.setEq.mock.calls.length - 1];
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getTargetCurves.mockResolvedValue([curve("IE Target A")]);
@@ -298,6 +301,7 @@ it("AutoEQ does not push PEQ after switching to Graphic mid-run", async () => {
   });
   act(() => result.current.handleModeChange("graphic"));
   await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
+  expect(useSettingsStore.getState().eqPreamp).toBe(lastSetEqCall()?.[1]);
   expect(useSettingsStore.getState().eqMode).toBe("graphic");
   expect(useSettingsStore.getState().peqBands).toEqual([band(200, 2)]);
   expect(mocks.setPeq).not.toHaveBeenCalled();
@@ -365,6 +369,9 @@ it("pass2 old load does not erase newly imported measurement", async () => {
   const { result } = renderHook(() => useEqualizerEngine());
   await act(async () => result.current.handleImportMeasurement());
   await act(async () => pending.resolve([curve("Measurement A")]));
+  expect(result.current.measurements.map((c) => c.name)).toContain(
+    "Measurement A",
+  );
   expect(result.current.measurements.map((c) => c.name)).toContain("B");
 });
 
@@ -375,5 +382,50 @@ it("old load does not erase newly imported target", async () => {
   const { result } = renderHook(() => useEqualizerEngine());
   await act(async () => result.current.handleImportTarget());
   await act(async () => pending.resolve([curve("IE Target A")]));
+  expect(result.current.targets.map((c) => c.name)).toContain("IE Target A");
   expect(result.current.targets.map((c) => c.name)).toContain("B");
+});
+
+it("load resolving after a delete during the load does not resurrect the measurement", async () => {
+  const pending = deferred<ReturnType<typeof curve>[]>();
+  mocks.getHeadphoneMeasurements
+    .mockResolvedValueOnce([curve("Measurement A"), curve("Measurement B")])
+    .mockReturnValueOnce(pending.promise);
+  mocks.deleteHeadphoneMeasurement.mockResolvedValue(undefined);
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.measurements).toHaveLength(2));
+
+  act(() => {
+    void result.current.loadHeadphoneMeasurements();
+  });
+  await act(async () =>
+    result.current.handleDeleteMeasurement("Measurement A"),
+  );
+  await act(async () =>
+    pending.resolve([curve("Measurement A"), curve("Measurement B")]),
+  );
+
+  expect(result.current.measurements.map((c) => c.name)).toEqual([
+    "Measurement B",
+  ]);
+});
+
+it("load resolving after a delete during the load does not resurrect the target", async () => {
+  const pending = deferred<ReturnType<typeof curve>[]>();
+  mocks.getTargetCurves
+    .mockResolvedValueOnce([curve("IE Target A"), curve("Target B")])
+    .mockReturnValueOnce(pending.promise);
+  mocks.deleteTargetCurve.mockResolvedValue(undefined);
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.targets).toHaveLength(2));
+
+  act(() => {
+    void result.current.loadTargetCurves();
+  });
+  await act(async () => result.current.handleDeleteTarget("IE Target A"));
+  await act(async () =>
+    pending.resolve([curve("IE Target A"), curve("Target B")]),
+  );
+
+  expect(result.current.targets.map((c) => c.name)).toEqual(["Target B"]);
 });
