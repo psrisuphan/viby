@@ -21,7 +21,13 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
   const [isCreating, setIsCreating] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [isPending, setIsPending] = useState(false);
-  const [createdPlaylist, setCreatedPlaylist] = useState<Playlist | null>(null);
+  // A playlist created during a partial failure is only reusable for a retry
+  // with the exact submitted name in the same dialog session (track set).
+  const [createdPlaylistBinding, setCreatedPlaylistBinding] = useState<{
+    playlist: Playlist;
+    name: string;
+    trackIdsKey: string;
+  } | null>(null);
   const playlistListRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef(false);
   // A dialog session identifies this mounted instance for the current tracks.
@@ -34,6 +40,11 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
   useEffect(() => {
     const session = ++sessionCounterRef.current;
     activeSessionRef.current = session;
+    // A new session (different tracks) discards any create-and-add retry
+    // binding and create-form state from the previous session.
+    setCreatedPlaylistBinding(null);
+    setNewPlaylistName("");
+    setIsCreating(false);
     return () => {
       if (activeSessionRef.current === session) {
         activeSessionRef.current = null;
@@ -87,13 +98,28 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
     if (!newPlaylistName.trim()) return;
     if (!beginPending()) return;
     const session = activeSessionRef.current;
+    const submittedName = newPlaylistName.trim();
+    const submittedTrackIdsKey = trackIdsKey;
     // Remember a successfully created playlist so a retry after a partial
-    // failure adds to it instead of creating a duplicate.
-    let playlistForAdd = createdPlaylist;
+    // failure adds to it instead of creating a duplicate — but only when the
+    // retry uses the exact same name in the same session. A changed name
+    // creates the newly named playlist instead of silently reusing this one.
+    let playlistForAdd: Playlist | null =
+      createdPlaylistBinding &&
+      createdPlaylistBinding.name === submittedName &&
+      createdPlaylistBinding.trackIdsKey === submittedTrackIdsKey
+        ? createdPlaylistBinding.playlist
+        : null;
     try {
       if (!playlistForAdd) {
-        playlistForAdd = await createSavedPlaylist(newPlaylistName.trim());
-        setCreatedPlaylist(playlistForAdd);
+        playlistForAdd = await createSavedPlaylist(submittedName);
+        if (isCurrentSession(session)) {
+          setCreatedPlaylistBinding({
+            playlist: playlistForAdd,
+            name: submittedName,
+            trackIdsKey: submittedTrackIdsKey,
+          });
+        }
       }
       await addToSavedPlaylist(playlistForAdd.id, trackIds);
       if (!isCurrentSession(session)) return;
@@ -185,7 +211,11 @@ export default function AddToPlaylistModal(props: AddToPlaylistModalProps) {
                   type="button"
                   className="btn"
                   disabled={isPending}
-                  onClick={() => setIsCreating(false)}
+                  onClick={() => {
+                    // Leaving create mode resets the retry binding.
+                    setIsCreating(false);
+                    setCreatedPlaylistBinding(null);
+                  }}
                 >
                   Cancel
                 </button>
