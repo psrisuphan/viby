@@ -42,10 +42,28 @@ pub(crate) fn collect_scan_candidates(
         .collect();
     // Any existing track claims its physical file regardless of which lexical
     // spelling is walked now, so a new alias never duplicates an existing ID.
-    let existing_targets: HashSet<PathBuf> = existing_by_path
-        .values()
-        .filter_map(|track| canonical_targets_cache.target(Path::new(&track.file_path)))
-        .collect();
+    // Keying existing rows by canonical target also pairs a discovered
+    // spelling with the row that owns its physical file when the stored
+    // spelling still resolves there (e.g. after a case-only rename on a
+    // case-insensitive volume), so that row is fingerprinted below instead
+    // of being skipped. Rows whose stored path no longer resolves are
+    // absent, so genuinely new files stay admissible as new. If duplicate
+    // rows somehow share a target, keep the same survivor reconciliation
+    // would: direct spelling first, then earliest date, ID and path.
+    let mut existing_by_target: HashMap<PathBuf, &TrackFingerprint> = HashMap::new();
+    for track in existing_by_path.values() {
+        let Some(target) = canonical_targets_cache.target(Path::new(&track.file_path)) else {
+            continue;
+        };
+        match existing_by_target.get_mut(&target) {
+            Some(current) if !is_preferred_existing(track, current, &target) => {}
+            Some(current) => *current = track,
+            None => {
+                existing_by_target.insert(target, track);
+            }
+        }
+    }
+    let existing_targets: HashSet<PathBuf> = existing_by_target.keys().cloned().collect();
     let mut new_groups: HashMap<PathBuf, Vec<&str>> = HashMap::new();
     for file_path in &files {
         if existing_by_path.contains_key(file_path) {
@@ -75,30 +93,79 @@ pub(crate) fn collect_scan_candidates(
     }
 
     let mut candidates = Vec::new();
+    // Fingerprint each existing track ID at most once per scan, however
+    // many lexical spellings of its physical file discovery walked.
+    let mut checked_existing_ids: HashSet<&str> = HashSet::new();
+    let mut emitted_new_paths: HashSet<&str> = HashSet::new();
     for file_path in &files {
-        let existing = existing_by_path.get(file_path);
-        if existing.is_none() && !admitted_new.contains(file_path.as_str()) {
-            continue;
-        }
-        let path = Path::new(file_path);
-        let fingerprint = metadata::FileFingerprint::for_path(path);
-
+        // Pair by exact spelling first, then by canonical target for a
+        // spelling whose stored path still resolves to the discovered file
+        // (e.g. after a case-only rename on a case-insensitive volume).
+        let existing = existing_by_path.get(file_path).or_else(|| {
+            canonical_targets
+                .get(file_path.as_str())
+                .and_then(|target| target.as_ref())
+                .and_then(|target| existing_by_target.get(target).copied())
+        });
         match existing {
-            Some(existing)
-                if fingerprint.matches_stored(existing.file_size, existing.file_modified_unix) => {}
-            Some(existing) => candidates.push(ScanCandidate {
-                path: file_path.clone(),
-                id: existing.id.clone(),
-                date_added: existing.date_added.clone(),
-                is_changed: true,
-            }),
-            None => candidates.push(ScanCandidate {
-                path: file_path.clone(),
-                id: uuid::Uuid::new_v4().to_string(),
-                date_added: date_added.clone(),
-                is_changed: false,
-            }),
+            Some(existing) => {
+                if !checked_existing_ids.insert(existing.id.as_str()) {
+                    continue;
+                }
+                // Fingerprint and update through the existing row's
+                // spelling: it still resolves to this physical file, and
+                // extracting/upserting by ID then leaves the stored path
+                // (and the track's ID and relations) unchanged.
+                let fingerprint =
+                    metadata::FileFingerprint::for_path(Path::new(&existing.file_path));
+                if fingerprint.matches_stored(existing.file_size, existing.file_modified_unix) {
+                    continue;
+                }
+                candidates.push(ScanCandidate {
+                    path: existing.file_path.clone(),
+                    id: existing.id.clone(),
+                    date_added: existing.date_added.clone(),
+                    is_changed: true,
+                });
+            }
+            None => {
+                if !admitted_new.contains(file_path.as_str())
+                    || !emitted_new_paths.insert(file_path.as_str())
+                {
+                    continue;
+                }
+                candidates.push(ScanCandidate {
+                    path: file_path.clone(),
+                    id: uuid::Uuid::new_v4().to_string(),
+                    date_added: date_added.clone(),
+                    is_changed: false,
+                });
+            }
         }
     }
     (candidates, seen_canonical_targets)
+}
+
+/// Whether `candidate` should replace `current` as the row representing a
+/// canonical target shared by duplicate existing rows.
+fn is_preferred_existing(
+    candidate: &TrackFingerprint,
+    current: &TrackFingerprint,
+    target: &Path,
+) -> bool {
+    let candidate_direct =
+        path_identity::is_direct_spelling(Path::new(&candidate.file_path), target);
+    let current_direct = path_identity::is_direct_spelling(Path::new(&current.file_path), target);
+    if candidate_direct != current_direct {
+        return candidate_direct;
+    }
+    (
+        candidate.date_added.as_str(),
+        candidate.id.as_str(),
+        candidate.file_path.as_str(),
+    ) < (
+        current.date_added.as_str(),
+        current.id.as_str(),
+        current.file_path.as_str(),
+    )
 }
