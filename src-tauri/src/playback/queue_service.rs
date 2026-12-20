@@ -1,7 +1,10 @@
 //! Playback queue reads and edits, including lookup of requested library IDs.
 
+use std::time::Instant;
+
 use tauri::AppHandle;
 
+use crate::diagnostics::{DiagnosticKind, duration_ms_since, record_diagnostic};
 use crate::error::AppError;
 use crate::library::database::Database;
 use crate::models::{QueuePayload, Track};
@@ -84,12 +87,22 @@ pub(crate) fn get_queue(queue: &QueueState) -> Result<QueuePayload, AppError> {
     Ok(queue_changed_payload(&q))
 }
 
+fn record_queue_resolve(app: &AppHandle, started: Instant, count: u64) {
+    record_diagnostic(
+        app,
+        DiagnosticKind::QueueResolve,
+        Some(duration_ms_since(started)),
+        Some(count),
+    );
+}
+
 pub(crate) fn add_to_queue(
     app: &AppHandle,
     track_id: String,
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
+    let started = Instant::now();
     mutate_queue_with_resolved(
         queue,
         db,
@@ -97,6 +110,7 @@ pub(crate) fn add_to_queue(
         |q, track| q.add(track),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, 1);
     Ok(())
 }
 
@@ -106,6 +120,7 @@ pub(crate) fn add_to_queue_next(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
+    let started = Instant::now();
     mutate_queue_with_resolved(
         queue,
         db,
@@ -113,6 +128,7 @@ pub(crate) fn add_to_queue_next(
         |q, track| q.add_next(track),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, 1);
     Ok(())
 }
 
@@ -122,6 +138,8 @@ pub(crate) fn add_tracks_to_queue(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
+    let count = track_ids.len() as u64;
+    let started = Instant::now();
     mutate_queue_with_resolved(
         queue,
         db,
@@ -129,6 +147,7 @@ pub(crate) fn add_tracks_to_queue(
         |q, tracks| q.add_many(tracks),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, count);
     Ok(())
 }
 
@@ -138,6 +157,8 @@ pub(crate) fn add_tracks_to_queue_next(
     queue: &QueueState,
     db: &Database,
 ) -> Result<(), AppError> {
+    let count = track_ids.len() as u64;
+    let started = Instant::now();
     mutate_queue_with_resolved(
         queue,
         db,
@@ -145,6 +166,7 @@ pub(crate) fn add_tracks_to_queue_next(
         |q, tracks| q.add_many_next(tracks),
         |payload| emit_queue_payload_changed(app, payload),
     )?;
+    record_queue_resolve(app, started, count);
     Ok(())
 }
 

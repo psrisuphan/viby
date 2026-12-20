@@ -32,6 +32,32 @@ function eventPlan(eventName, event) {
   }
 }
 
+// Pure-documentation paths have no build impact on their own. Mixed with
+// code paths they are simply ignored, so the code flags still win.
+const DOC_PATHS = new Set([
+  "README.md",
+  "PRIVACY.md",
+  "CONTRIBUTING.md",
+  "CHANGELOG.md",
+  "SECURITY.md",
+]);
+const isDocumentation = (path) =>
+  DOC_PATHS.has(path) || /^docs\/.+\.md$/s.test(path);
+
+// OS-specific Rust/Tauri config only gets Windows/macOS compile coverage
+// from the package matrix (the Rust job is Linux-only), so these paths
+// fail closed to a full plan until a dedicated platform output exists.
+const isPlatformSensitive = (path) =>
+  path.startsWith("src-tauri/src/platform/") ||
+  path.startsWith("src-tauri/src/integrations/") ||
+  path === "src-tauri/src/app/window_lifecycle.rs" ||
+  path.startsWith("src-tauri/src/app/window_lifecycle/") ||
+  /^src-tauri\/tauri[^/]*\.json$/.test(path) ||
+  path === "src-tauri/Cargo.toml" ||
+  path === "src-tauri/Cargo.lock" ||
+  path === "src-tauri/build.rs" ||
+  path.startsWith("src-tauri/capabilities/");
+
 export function plan(eventName, event, paths) {
   const override = eventPlan(eventName, event);
   if (override) return override;
@@ -40,7 +66,8 @@ export function plan(eventName, event, paths) {
   let frontend = false;
   let rust = false;
   for (const path of paths) {
-    if (path === "README.md" || /^docs\/.+\.md$/s.test(path)) continue;
+    if (isDocumentation(path)) continue;
+    if (isPlatformSensitive(path)) return full();
     if (
       path === "src/generated/bindings.ts" ||
       path.startsWith("scripts/") ||

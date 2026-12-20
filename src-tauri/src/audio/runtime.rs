@@ -16,6 +16,7 @@ use crate::audio::session::{
     append_preloaded_source, decode_preload_track, normalized_seek_position, open_session_at,
     stop_audio_session,
 };
+use crate::diagnostics::{DiagnosticKind, duration_ms_since, record_diagnostic};
 use crate::integrations::media::queue_metadata;
 use crate::library::database::Database;
 use crate::models::{PlaybackProgressPayload, PlaybackState, TrackEqOverride};
@@ -258,6 +259,15 @@ fn finish_gapless_promotion(
 }
 
 impl AudioRuntime {
+    fn record_load_failed(&self, duration_ms: Option<u64>) {
+        record_diagnostic(
+            &self.app_handle,
+            DiagnosticKind::LoadFailed,
+            duration_ms,
+            None,
+        );
+    }
+
     fn owns_state(&self, state: &AudioPlayerInner) -> bool {
         state.is_owned_by(self.source_load_id)
     }
@@ -573,6 +583,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to open audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to open audio source.");
+                    self.record_load_failed(Some(duration_ms_since(load_start)));
                     self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
@@ -587,6 +598,7 @@ impl AudioRuntime {
                 Err(_error) => {
                     debug_log_event("audio_thread", "Failed to decode audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to decode audio source.");
+                    self.record_load_failed(Some(duration_ms_since(load_start)));
                     self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
@@ -625,6 +637,7 @@ impl AudioRuntime {
                     }
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to open audio output.");
+                        self.record_load_failed(Some(duration_ms_since(load_start)));
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -653,6 +666,7 @@ impl AudioRuntime {
                     Ok(new_output) => output = new_output,
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
+                        self.record_load_failed(Some(duration_ms_since(load_start)));
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -728,6 +742,7 @@ impl AudioRuntime {
                     }
                     Err(_fallback_error) => {
                         eprintln!("[AudioPlayer][ERROR] Initial fallback seek failed.");
+                        self.record_load_failed(Some(duration_ms_since(load_start)));
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -881,6 +896,7 @@ impl AudioRuntime {
                     }
                     Err(_) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to restore playback session.");
+                        self.record_load_failed(None);
                         self.end_session(load_id);
                         return;
                     }
@@ -1229,6 +1245,7 @@ impl AudioRuntime {
             }
             Err(_) => {
                 eprintln!("[AudioPlayer][ERROR] Failed to preload next track.");
+                self.record_load_failed(None);
                 return;
             }
         };

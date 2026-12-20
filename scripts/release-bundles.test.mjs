@@ -22,6 +22,16 @@ function fixture(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const bundle = join(cwd, "src-tauri", "target", "release", "bundle");
   const output = join(cwd, "release-artifacts");
+  const spawn = (envExtra, args) => {
+    const env = { ...process.env };
+    delete env.VIBY_EXPECTED_VERSION;
+    Object.assign(env, envExtra);
+    return spawnSync(process.execPath, [cli, ...args], {
+      cwd,
+      encoding: "utf8",
+      env,
+    });
+  };
   return {
     bundle,
     output,
@@ -32,10 +42,10 @@ function fixture(t) {
       return file;
     },
     run(...args) {
-      return spawnSync(process.execPath, [cli, ...args], {
-        cwd,
-        encoding: "utf8",
-      });
+      return spawn({}, args);
+    },
+    runWithEnv(envExtra, ...args) {
+      return spawn(envExtra, args);
     },
   };
 }
@@ -183,6 +193,101 @@ test("rejects basenames that could corrupt checksum lines", {
     assert.match(result.stderr, /Unsafe installer basename/);
     assert.throws(() => readdirSync(output), { code: "ENOENT" });
     rmSync(file);
+  }
+});
+
+test("warns when no expected version is set but stages as before", (t) => {
+  const { output, put, run } = fixture(t);
+  put("dmg/Viby_0.1.0_aarch64.dmg", "disk image");
+  const result = run("macOS");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /warning: no expected version set/);
+  assertStaged(output, { "Viby_0.1.0_aarch64.dmg": "disk image" });
+});
+
+test("accepts installers carrying the expected version from the CLI flag", (t) => {
+  const { output, put, run } = fixture(t);
+  put("deb/Viby_0.1.0_amd64.deb", "deb");
+  put("rpm/Viby_0.1.0_x86_64.rpm", "rpm");
+  put("appimage/Viby_0.1.0_amd64.AppImage", "app image");
+  const result = run("Linux", "--expected-version=0.1.0");
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /warning: no expected version/);
+  assertStaged(output, {
+    "Viby_0.1.0_amd64.AppImage": "app image",
+    "Viby_0.1.0_amd64.deb": "deb",
+    "Viby_0.1.0_x86_64.rpm": "rpm",
+  });
+});
+
+test("accepts the expected version from VIBY_EXPECTED_VERSION and a v-prefixed CLI value", (t) => {
+  const envFixture = fixture(t);
+  envFixture.put("dmg/Viby_0.1.0_aarch64.dmg", "disk image");
+  const fromEnv = envFixture.runWithEnv(
+    { VIBY_EXPECTED_VERSION: "0.1.0" },
+    "macOS",
+  );
+  assert.equal(fromEnv.status, 0, fromEnv.stderr);
+
+  const cliFixture = fixture(t);
+  cliFixture.put("dmg/Viby_0.1.0_x64.dmg", "disk image");
+  const fromCli = cliFixture.run("macOS", "--expected-version", "v0.1.0");
+  assert.equal(fromCli.status, 0, fromCli.stderr);
+  assertStaged(cliFixture.output, { "Viby_0.1.0_x64.dmg": "disk image" });
+});
+
+test("rejects a stale-version DMG staged beside the expected DMG and stages nothing", (t) => {
+  const { output, put, run } = fixture(t);
+  put("dmg/Viby_0.1.0_arm64.dmg", "current");
+  put("dmg/Viby_0.0.9_x64.dmg", "stale");
+  const result = run("macOS", "--expected-version", "0.1.0");
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /Installer filenames do not match expected version 0\.1\.0/,
+  );
+  assert.match(result.stderr, /Viby_0\.0\.9_x64\.dmg/);
+  assert.doesNotMatch(result.stderr, /Viby_0\.1\.0_arm64\.dmg \(/);
+  assert.throws(() => readdirSync(output), { code: "ENOENT" });
+});
+
+test("lists every offending installer across formats when the expected version is set", (t) => {
+  const { output, put, run } = fixture(t);
+  put("deb/Viby_0.0.9_amd64.deb", "old deb");
+  put("rpm/Viby_0.1.0_x86_64.rpm", "rpm");
+  put("appimage/Viby_0.2.0_amd64.AppImage", "newer app image");
+  const result = run("Linux", "--expected-version", "0.1.0");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Viby_0\.0\.9_amd64\.deb/);
+  assert.match(result.stderr, /Viby_0\.2\.0_amd64\.AppImage/);
+  assert.throws(() => readdirSync(output), { code: "ENOENT" });
+});
+
+test("rejects a macOS DMG with the expected version but no recognized arch suffix", (t) => {
+  const { output, put, run } = fixture(t);
+  put("dmg/Viby_0.1.0.dmg", "disk image");
+  const result = run("macOS", "--expected-version", "0.1.0");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Viby_0\.1\.0\.dmg/);
+  assert.match(result.stderr, /_arm64, _aarch64, or _x64/);
+  assert.throws(() => readdirSync(output), { code: "ENOENT" });
+});
+
+test("rejects disagreeing or invalid expected versions", (t) => {
+  const { put, run, runWithEnv } = fixture(t);
+  put("dmg/Viby_0.1.0_aarch64.dmg", "disk image");
+  const disagreement = runWithEnv(
+    { VIBY_EXPECTED_VERSION: "0.1.0" },
+    "macOS",
+    "--expected-version",
+    "0.2.0",
+  );
+  assert.equal(disagreement.status, 1);
+  assert.match(disagreement.stderr, /does not match VIBY_EXPECTED_VERSION/);
+  for (const bad of ["0.1", "v0.1", "latest", "0.1.0-beta"]) {
+    const result = run("macOS", "--expected-version", bad);
+    assert.equal(result.status, 1, bad);
+    assert.match(result.stderr, /Invalid expected version/);
   }
 });
 

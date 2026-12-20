@@ -3,7 +3,7 @@ use tauri::{AppHandle, State};
 use crate::NativeWindowTheme;
 use crate::app::state::RendererLifecycleState;
 use crate::audio::player::AudioPlayer;
-use crate::integrations::discord::DiscordRpcState;
+use crate::diagnostics::{DiagnosticsSnapshot, DiagnosticsState};
 use crate::{DiscordRpcQualityEnabled, PresenceState};
 
 #[tauri::command]
@@ -18,10 +18,9 @@ pub fn set_discord_rpc_enabled(
     app: AppHandle,
     enabled: bool,
     rpc_enabled: State<'_, PresenceState>,
-    rpc: State<'_, DiscordRpcState>,
     player: State<'_, AudioPlayer>,
 ) {
-    crate::app::set_discord_rpc_enabled(app, enabled, rpc_enabled, rpc, player);
+    crate::app::set_discord_rpc_enabled(app, enabled, rpc_enabled, player);
 }
 
 #[tauri::command]
@@ -33,6 +32,18 @@ pub fn set_discord_rpc_quality_enabled(
     player: State<'_, AudioPlayer>,
 ) {
     crate::app::set_discord_rpc_quality_enabled(app, enabled, quality_enabled, player);
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_diagnostics_enabled(enabled: bool, state: State<'_, DiagnosticsState>) {
+    state.set_enabled(enabled);
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_diagnostics_snapshot(state: State<'_, DiagnosticsState>) -> DiagnosticsSnapshot {
+    state.snapshot()
 }
 
 #[tauri::command]

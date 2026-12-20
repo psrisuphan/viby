@@ -1,5 +1,6 @@
 use rusqlite::{Result as SqlResult, params};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use super::{CachedTrackEqOverride, Database, TrackFingerprint};
 use crate::library::path_identity;
@@ -744,11 +745,19 @@ impl Database {
     /// roots protect their unseen paths, except portions covered by a
     /// completed successful descendant root. Deletions run in one transaction
     /// so a failure cannot leave only part of a scan's removals applied.
+    ///
+    /// `seen_canonical_targets` carries the physical files confirmed during
+    /// this scan round's admission phase. A lexically unseen row is still
+    /// retained when its stored path resolves to one of those targets at
+    /// prune time (verified per otherwise-stale row), e.g. after a
+    /// case-only rename on a case-insensitive filesystem. Root containment
+    /// and subtree/failure protections above still gate eligibility.
     pub fn remove_missing_tracks_from_scanned_roots(
         &self,
         scanned_roots: &[(String, Vec<String>)],
         audio_empty_subtrees: &[String],
         failed_roots: &[String],
+        seen_canonical_targets: &HashSet<PathBuf>,
     ) -> SqlResult<usize> {
         // Prepare scan scope indexes before taking the writer lock. Every
         // containment decision uses the same lexical path rules.
@@ -813,6 +822,11 @@ impl Database {
                     && !protected_by_subtree
                     && !protected_by_failed_root
                     && !seen_paths.contains(file_path.as_str())
+                    // Short-circuit: only otherwise-stale rows pay for a
+                    // canonicalize, and only protect when the stored path
+                    // still resolves to a target seen in this scan round.
+                    && path_identity::canonical_target(Path::new(file_path.as_str()))
+                        .is_none_or(|target| !seen_canonical_targets.contains(&target))
             })
             .map(|(id, _)| id)
             .collect();
@@ -863,11 +877,19 @@ impl Database {
 
     pub fn get_artists(&self) -> SqlResult<Vec<Artist>> {
         let conn = self.reader();
+        // Count distinct (album, album_artist) pairs, matching get_albums:
+        // the same artist on two owners' same-named albums is two albums.
+        // SQLite has no COUNT(DISTINCT a, b), so group by the pair in a
+        // subquery and count its rows per artist.
         let mut stmt = conn.prepare(
             "SELECT artist,
-                    COUNT(DISTINCT album) as album_count,
-                    COUNT(*) as track_count
-             FROM tracks
+                    COUNT(*) as album_count,
+                    SUM(track_count) as track_count
+             FROM (
+                 SELECT artist, COUNT(*) as track_count
+                 FROM tracks
+                 GROUP BY artist, album, album_artist
+             )
              GROUP BY artist
              ORDER BY artist COLLATE NOCASE",
         )?;

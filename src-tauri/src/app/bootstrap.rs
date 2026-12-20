@@ -41,7 +41,10 @@ pub fn run() {
     let ipc_builder = ipc_builder();
     let command_invoke_handler = ipc_builder.invoke_handler();
     let invoke_handler = move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
-        if matches!(invoke.message.command(), "play_track" | "play_tracks") {
+        if matches!(
+            invoke.message.command(),
+            "play_track" | "play_tracks" | "play_album"
+        ) {
             // These async commands need their transition ticket before Tauri
             // schedules the future, so the handler captures it at IPC ingress.
             play_cmds::dispatch_playback_invoke(invoke)
@@ -95,6 +98,7 @@ pub fn run() {
             app.manage(NormalizationAnalysisLock(AtomicBool::new(false)));
             app.manage(background_app::BackgroundAppState::new(true));
             app.manage(RendererLifecycleState::new());
+            app.manage(crate::diagnostics::DiagnosticsState::new());
 
             presence::initialize(app, &app_data_dir);
             let (_tray, play_pause) = tray::initialize(app)?;

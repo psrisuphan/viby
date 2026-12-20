@@ -133,6 +133,15 @@ export const commands = {
   playTracks: (trackIds: string[], startIndex: number, shuffle: boolean) =>
     __TAURI_INVOKE<null>("play_tracks", { trackIds, startIndex, shuffle }),
   /**
+   *  Replace the queue and play an album resolved from the DB in one operation.
+   *  The transition ticket is issued at IPC ingress (see
+   *  `dispatch_playback_invoke`) before album tracks are read, so the most
+   *  recent play intent wins regardless of resolution completion order.
+   *  Frontend: `invoke('play_album', { album, albumArtist, shuffle })`
+   */
+  playAlbum: (album: string, albumArtist: string, shuffle: boolean) =>
+    __TAURI_INVOKE<null>("play_album", { album, albumArtist, shuffle }),
+  /**
    *  Pause the current playback.
    *  Frontend: `invoke('pause')`
    */
@@ -237,7 +246,7 @@ export const commands = {
   deleteTrackEqOverride: (trackId: string) =>
     __TAURI_INVOKE<null>("delete_track_eq_override", { trackId }),
   /**
-   *  Update the 8-band parametric equalizer.
+   *  Update the 10-band parametric equalizer.
    *  Frontend: `invoke('set_peq', { enabled, preamp, bands: [{enabled, filter_type, freq, gain, q}] })`
    */
   setPeq: (enabled: boolean, preamp: number | null, bands: PeqBandParam[]) =>
@@ -399,6 +408,10 @@ export const commands = {
     __TAURI_INVOKE<void>("set_discord_rpc_enabled", { enabled }),
   setDiscordRpcQualityEnabled: (enabled: boolean) =>
     __TAURI_INVOKE<void>("set_discord_rpc_quality_enabled", { enabled }),
+  setDiagnosticsEnabled: (enabled: boolean) =>
+    __TAURI_INVOKE<void>("set_diagnostics_enabled", { enabled }),
+  getDiagnosticsSnapshot: () =>
+    __TAURI_INVOKE<DiagnosticsSnapshot>("get_diagnostics_snapshot"),
   setFrontendVisible: (visible: boolean) =>
     __TAURI_INVOKE<void>("set_frontend_visible", { visible }),
   setRendererSuspensionEnabled: (enabled: boolean) =>
@@ -547,6 +560,40 @@ export type BackgroundAppStatus = {
 };
 
 export type BoundedCurvePoints = [number | null, number | null][];
+
+export type DiagnosticEvent = {
+  timestamp_secs: number;
+  kind: DiagnosticKind;
+  duration_ms: number | null;
+  count: number | null;
+};
+
+export type DiagnosticKind =
+  | "scan_completed"
+  | "queue_resolve"
+  | "load_failed"
+  /**
+   *  Reserved: no underrun counter/hook is reachable today without new
+   *  plumbing through the audio output layer, so nothing emits this yet.
+   */
+  | "underrun"
+  /**
+   *  Reserved: peak RSS is sampled into
+   *  [`DiagnosticsSnapshot::peak_rss_bytes`] at snapshot time instead of
+   *  being emitted as a periodic event.
+   */
+  | "peak_rss_sample";
+
+export type DiagnosticsSnapshot = {
+  enabled: boolean;
+  events: DiagnosticEvent[];
+  /**
+   *  Peak resident set size in bytes, sampled at snapshot time.
+   *  `Some` only on Linux (from `/proc/self/status` `VmHWM`); `null`
+   *  elsewhere. See `sample_peak_rss_bytes`.
+   */
+  peak_rss_bytes: number | null;
+};
 
 export type EqResponseRequest = {
   mode: string;
