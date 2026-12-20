@@ -407,9 +407,27 @@ pub(crate) fn skip_tracks(
     Ok(())
 }
 
+/// Capture the stable identity of the queue occurrence at a play-order
+/// index. This is a brief queue lock with no I/O, so callers can run it at
+/// IPC ingress (before any slow preparation is scheduled) and pass the
+/// result to [`play_queue_index`]. `Ok(None)` means the index was out of
+/// range (or no queue state was available to the caller); passing that
+/// `None` through abandons the transition ticket as a silent no-op.
+pub(crate) fn capture_queue_entry_id(
+    queue: &QueueState,
+    index: usize,
+) -> Result<Option<u64>, AppError> {
+    let q = queue
+        .0
+        .lock()
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    Ok(q.entry_snapshot_at_play_order(index)
+        .map(|(entry_id, _)| entry_id))
+}
+
 pub(crate) fn play_queue_index(
     app: &AppHandle,
-    index: usize,
+    entry_id: Option<u64>,
     player: &AudioPlayer,
     queue: &QueueState,
     db: &Database,
@@ -422,20 +440,22 @@ pub(crate) fn play_queue_index(
         db,
         &history,
         ticket,
-        index,
+        entry_id,
         crate::audio::decoder::open_track,
         &|payload| emit_queue_position_changed(app, payload),
     )
 }
 
-/// Play the entry at a queue play-order index, mirroring the preparation
-/// pattern in `play_track_with_ticket`: capture the entry identity when the
-/// command is accepted, open the decoder outside the queue and transition
-/// locks, then revalidate the ticket, track-row epoch, queue revision, and
-/// entry identity before moving the cursor, emitting the position event, or
-/// recording history. A file that cannot be opened therefore leaves the
-/// current source, cursor, and history untouched, and the error is returned
-/// to the caller instead of stopping the playing track on the audio thread.
+/// Play the queue entry identified by `entry_id`, mirroring the preparation
+/// pattern in `play_track_with_ticket`: the caller captures the exact entry
+/// identity when the command is accepted (at IPC ingress, via
+/// [`capture_queue_entry_id`]), preparation opens the decoder outside the
+/// queue and transition locks, then the ticket, track-row epoch, queue
+/// revision, and entry identity are revalidated before moving the cursor,
+/// emitting the position event, or recording history. A file that cannot be
+/// opened therefore leaves the current source, cursor, and history
+/// untouched, and the error is returned to the caller instead of stopping
+/// the playing track on the audio thread.
 // The injected opener and emitter seams keep this testable without a Tauri
 // app; bundling them would only obscure the transition wiring.
 #[allow(clippy::too_many_arguments)]
@@ -445,25 +465,14 @@ fn play_queue_index_inner(
     db: &Database,
     history: &PlayHistoryWriter,
     ticket: PlaybackTransitionTicket,
-    index: usize,
+    entry_id: Option<u64>,
     mut open_track: impl FnMut(&str) -> Result<SymphoniaDecoder, String>,
     emit_position: &dyn Fn(&QueuePositionPayload),
 ) -> Result<(), AppError> {
-    // Capture the exact queue occurrence (duplicates share a track ID) before
-    // any slow preparation. An out-of-range index keeps the previous silent
-    // no-op, except that the pending play is abandoned so ownership of a
-    // still-playing source is restored for EOF advancement.
-    let entry_id = {
-        let q = match queue.0.lock() {
-            Ok(q) => q,
-            Err(error) => {
-                PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
-                return Err(AppError::Other(error.to_string()));
-            }
-        };
-        q.entry_snapshot_at_play_order(index)
-            .map(|(entry_id, _)| entry_id)
-    };
+    // No entry was captured at ingress (out-of-range index or unavailable
+    // queue state): keep the previous silent no-op, except that the pending
+    // play is abandoned so ownership of a still-playing source is restored
+    // for EOF advancement.
     let Some(entry_id) = entry_id else {
         PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
         return Ok(());

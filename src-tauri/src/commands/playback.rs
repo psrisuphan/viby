@@ -37,7 +37,8 @@ use crate::playback::start::{
     play_album_with_ticket, play_track_with_ticket, play_tracks_with_ticket,
 };
 use crate::playback::transition::{
-    PLAYBACK_TRANSITION_TICKETS, playback_ipc_ingress_ticket, request_playback_transition,
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, playback_ipc_ingress_ticket,
+    request_playback_transition,
 };
 use crate::playback::{controls, metadata_refresh, queue_service};
 
@@ -237,6 +238,43 @@ pub(crate) fn dispatch_playback_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -
                 play_album_with_ticket(album, album_artist, shuffle, app, ticket)
                     .await
                     .map_err(Into::into)
+            });
+            true
+        }
+        "play_queue_index" => {
+            let index = match playback_invoke_arg::<usize>(&invoke, "play_queue_index", "index") {
+                Ok(index) => index,
+                Err(error) => {
+                    invoke.resolver.invoke_error(error);
+                    return true;
+                }
+            };
+            let ticket =
+                playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, "play_queue_index")
+                    .expect("play_queue_index has an ingress ticket");
+            let app = invoke.message.webview().app_handle().clone();
+            // Capture the exact queue occurrence at ingress with a brief queue
+            // lock only (no I/O), before any slow preparation is scheduled, so
+            // queue edits during preparation revalidate against the clicked
+            // entry rather than whatever later shifts into this index. A
+            // missing queue state or out-of-range index yields `None`, which
+            // `play_queue_index_with_ticket` abandons as a silent no-op.
+            let entry_capture = match app.try_state::<QueueState>() {
+                Some(queue) => advance::capture_queue_entry_id(&queue, index),
+                None => Ok(None),
+            };
+            if entry_capture.is_err() {
+                // Abandon synchronously at ingress, as the former inner path
+                // did, so EOF ownership of a still-playing source is restored
+                // without waiting for the async task to be polled.
+                PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+            }
+            invoke.resolver.respond_async(async move {
+                match entry_capture {
+                    Ok(entry_id) => play_queue_index_with_ticket(entry_id, app, ticket).await,
+                    Err(error) => Err(error),
+                }
+                .map_err(Into::into)
             });
             true
         }
@@ -966,17 +1004,49 @@ pub fn clear_history(app: tauri::AppHandle, queue: State<'_, QueueState>) -> Res
     queue_service::clear_history(&app, &queue)
 }
 
+/// Run queue-index playback on a blocking worker. Preparation waits on the
+/// track-rows gate and opens the decoder file, so it must not run on the
+/// synchronous command/protocol thread; the ticket/epoch/revision/entry
+/// revalidation in `advance` is unchanged. A captured `None` entry
+/// (out-of-range index or unavailable queue state at ingress) abandons the
+/// ticket here as a silent no-op, without spawning the worker.
+async fn play_queue_index_with_ticket(
+    entry_id: Option<u64>,
+    app: AppHandle,
+    ticket: PlaybackTransitionTicket,
+) -> Result<(), AppError> {
+    if entry_id.is_none() {
+        PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+        return Ok(());
+    }
+    super::worker::run_blocking_app("Queue index playback", move || {
+        let player = app.state::<AudioPlayer>();
+        let queue = app.state::<QueueState>();
+        let db = app.state::<Database>();
+        advance::play_queue_index(&app, entry_id, &player, &queue, &db, ticket)
+    })
+    .await?
+}
+
+// Play the queue entry at a play-order index. IPC dispatch normally captures
+// the ticket and entry identity before scheduling (see
+// `dispatch_playback_invoke`); issuing them here keeps direct async
+// invocations correct as well. The frontend-visible signature is unchanged
+// from the former synchronous command. (Plain comment, not a doc comment, so
+// the specta-generated frontend bindings are unchanged.)
 #[tauri::command]
 #[specta::specta]
-pub fn play_queue_index(
-    app: tauri::AppHandle,
-    index: usize,
-    player: State<'_, AudioPlayer>,
-    queue: State<'_, QueueState>,
-    db: State<'_, Database>,
-) -> Result<(), AppError> {
+pub async fn play_queue_index(app: tauri::AppHandle, index: usize) -> Result<(), AppError> {
     let ticket = request_playback_transition();
-    advance::play_queue_index(&app, index, &player, &queue, &db, ticket)
+    let queue = app.state::<QueueState>();
+    let entry_id = match advance::capture_queue_entry_id(&queue, index) {
+        Ok(entry_id) => entry_id,
+        Err(error) => {
+            PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+            return Err(error);
+        }
+    };
+    play_queue_index_with_ticket(entry_id, app, ticket).await
 }
 
 #[tauri::command]

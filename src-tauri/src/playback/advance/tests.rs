@@ -247,13 +247,17 @@ impl QueueIndexHarness {
             .expect("read play history")
     }
 
-    /// Run `play_queue_index_inner` on a thread whose decoder preparation
+    /// Capture the entry at `index` (as IPC ingress now does), then run
+    /// `play_queue_index_inner` on a thread whose decoder preparation
     /// blocks on the first open until the test releases it.
     fn play_index_with_blocked_open(
         &self,
         ticket: PlaybackTransitionTicket,
         index: usize,
     ) -> BlockedPlay {
+        let entry_id = capture_queue_entry_id(&self.queue, index)
+            .expect("entry capture should succeed")
+            .expect("queue index should be in range");
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let emitted = Arc::new(Mutex::new(Vec::new()));
@@ -282,7 +286,16 @@ impl QueueIndexHarness {
                     .expect("emitted lock")
                     .push(payload.clone());
             };
-            play_queue_index_inner(&player, &queue, &db, &history, ticket, index, open, &emit)
+            play_queue_index_inner(
+                &player,
+                &queue,
+                &db,
+                &history,
+                ticket,
+                Some(entry_id),
+                open,
+                &emit,
+            )
         });
         (handle, started_rx, release_tx, emitted, open_calls)
     }
@@ -304,13 +317,16 @@ fn play_queue_index_with_missing_file_preserves_current_track_cursor_and_history
             emitted.lock().expect("emitted lock").push(payload.clone());
         }
     };
+    let entry_id = capture_queue_entry_id(&harness.queue, 2)
+        .expect("entry capture should succeed")
+        .expect("queue index should be in range");
     let result = play_queue_index_inner(
         &harness.player,
         &harness.queue,
         &harness.db,
         &harness.history,
         ticket,
-        2,
+        Some(entry_id),
         crate::audio::decoder::open_track,
         &emit,
     );
@@ -352,13 +368,16 @@ fn play_queue_index_with_openable_file_advances_exactly_once() {
             emitted.lock().expect("emitted lock").push(payload.clone());
         }
     };
+    let entry_id = capture_queue_entry_id(&harness.queue, 2)
+        .expect("entry capture should succeed")
+        .expect("queue index should be in range");
     let result = play_queue_index_inner(
         &harness.player,
         &harness.queue,
         &harness.db,
         &harness.history,
         ticket,
-        2,
+        Some(entry_id),
         crate::audio::decoder::open_track,
         &emit,
     );
@@ -428,6 +447,90 @@ fn stop_during_queue_index_preparation_supersedes_without_touching_current_track
     );
     harness.history.shutdown();
     let _ = std::fs::remove_file(&wav_path);
+}
+
+#[test]
+fn newer_play_during_queue_index_preparation_supersedes_without_touching_current_track() {
+    let _serial = serialize_playback_transition_test();
+    let wav_path = queue_index_wav_path("superseded-by-play");
+    write_queue_index_wav(&wav_path);
+    let harness = queue_index_harness(wav_path.to_string_lossy().into_owned());
+    let playing = harness.seed_playing_source();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+    let (handle, started_rx, release_tx, emitted, open_calls) =
+        harness.play_index_with_blocked_open(ticket, 2);
+
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("preparation should reach the decoder open");
+    let newer = PLAYBACK_TRANSITION_TICKETS.issue_play();
+    assert!(PLAYBACK_TRANSITION_TICKETS.is_current(newer));
+    assert!(!PLAYBACK_TRANSITION_TICKETS.is_current(ticket));
+    release_tx.send(()).expect("release preparation");
+    let result = handle.join().expect("play thread should finish");
+    assert!(result.is_ok(), "a superseded play returns Ok: {result:?}");
+    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+
+    // After release, the stale queue-index play must commit nothing: no
+    // load/stop command, no cursor or player change, no history, no event.
+    harness.assert_current_is_a();
+    assert_eq!(harness.history_ids(), Vec::<String>::new());
+    assert!(
+        emitted.lock().unwrap().is_empty(),
+        "no queue-position event may be emitted for a superseded play"
+    );
+    assert!(
+        PLAYBACK_TRANSITION_TICKETS.is_current(newer),
+        "the newer play remains the latest request"
+    );
+    assert!(
+        PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_none(),
+        "the newer pending play owns the transition slot"
+    );
+    PLAYBACK_TRANSITION_TICKETS.abandon_play(newer);
+    harness.history.shutdown();
+    let _ = std::fs::remove_file(&wav_path);
+}
+
+#[test]
+fn play_queue_index_out_of_range_is_silent_noop_and_restores_eof_ownership() {
+    let _serial = serialize_playback_transition_test();
+    let harness = queue_index_harness("/music/c.wav".to_string());
+    let playing = harness.seed_playing_source();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+
+    // Ingress capture of an out-of-range index yields no entry.
+    let entry_id =
+        capture_queue_entry_id(&harness.queue, 99).expect("entry capture should succeed");
+    assert_eq!(entry_id, None);
+
+    let emitted = Arc::new(Mutex::new(Vec::new()));
+    let emit = {
+        let emitted = Arc::clone(&emitted);
+        move |payload: &QueuePositionPayload| {
+            emitted.lock().expect("emitted lock").push(payload.clone());
+        }
+    };
+    let result = play_queue_index_inner(
+        &harness.player,
+        &harness.queue,
+        &harness.db,
+        &harness.history,
+        ticket,
+        entry_id,
+        |_: &str| panic!("an out-of-range queue index must not open any file"),
+        &emit,
+    );
+    result.expect("an out-of-range queue index is a silent no-op");
+
+    harness.assert_current_is_a();
+    assert_eq!(harness.history_ids(), Vec::<String>::new());
+    assert!(emitted.lock().unwrap().is_empty());
+    assert!(
+        PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_some(),
+        "EOF ownership of the still-playing source must be restored"
+    );
+    harness.history.shutdown();
 }
 
 #[test]
