@@ -37,8 +37,8 @@ use crate::playback::start::{
     play_album_with_ticket, play_track_with_ticket, play_tracks_with_ticket,
 };
 use crate::playback::transition::{
-    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, playback_ipc_ingress_ticket,
-    request_playback_transition,
+    PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
+    playback_ipc_ingress_ticket, request_playback_transition,
 };
 use crate::playback::{controls, metadata_refresh, queue_service};
 
@@ -1019,13 +1019,43 @@ async fn play_queue_index_with_ticket(
         PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
         return Ok(());
     }
-    super::worker::run_blocking_app("Queue index playback", move || {
+    run_queue_index_worker(&PLAYBACK_TRANSITION_TICKETS, ticket, move || {
         let player = app.state::<AudioPlayer>();
         let queue = app.state::<QueueState>();
         let db = app.state::<Database>();
         advance::play_queue_index(&app, entry_id, &player, &queue, &db, ticket)
     })
-    .await?
+    .await
+}
+
+async fn run_queue_index_worker(
+    tickets: &PlaybackTransitionTickets,
+    ticket: PlaybackTransitionTicket,
+    task: impl FnOnce() -> Result<(), AppError> + Send + 'static,
+) -> Result<(), AppError> {
+    // A panic before commit bypasses the normal cleanup in advance.
+    // abandon_play only clears this ticket, never a newer request.
+    super::worker::run_blocking_app("Queue index playback", task)
+        .await
+        .inspect_err(|_| tickets.abandon_play(ticket))?
+}
+
+#[test]
+fn queue_index_worker_panic_restores_eof_ownership() {
+    use crate::playback::transition::SourceOwnership;
+
+    let tickets = PlaybackTransitionTickets::default();
+    let owner = tickets.issue_queue_edit();
+    let ticket = tickets.issue_play();
+    assert_eq!(tickets.source_state(owner), SourceOwnership::PendingPlay);
+    let result = tauri::async_runtime::block_on(run_queue_index_worker(&tickets, ticket, || {
+        panic!("simulated queue preparation failure")
+    }));
+    assert!(result.is_err());
+    assert!(matches!(
+        tickets.source_state(owner),
+        SourceOwnership::Owned(_)
+    ));
 }
 
 // Play the queue entry at a play-order index. IPC dispatch normally captures
