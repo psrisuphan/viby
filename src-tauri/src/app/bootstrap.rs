@@ -2,8 +2,9 @@ use super::state::{ArtworkCache, NormalizationAnalysisLock, RendererLifecycleSta
 use super::{
     external_launch, media_controls, presence, runtime, target_reference, tray, window_lifecycle,
 };
-use crate::commands::{library as lib_cmds, playback as play_cmds};
+use crate::commands::playback as play_cmds;
 use crate::ipc_builder;
+use crate::library::artwork;
 use crate::library::database::Database;
 use crate::models::PlaybackState;
 use crate::platform::{background_app, gnome_search, window_state::cleanup_window_state_temp};
@@ -30,6 +31,16 @@ fn artwork_protocol_response(
             .body(Vec::new()),
     }
     .expect("valid artwork protocol response")
+}
+
+/// Track ID carried by a `viby-artwork://` request path: strip the leading
+/// slash and the optional `localhost` host segment the webviews add.
+fn artwork_request_track_id(raw_path: &str) -> String {
+    let mut path = raw_path.trim_start_matches('/');
+    if let Some(stripped) = path.strip_prefix("localhost/") {
+        path = stripped;
+    }
+    path.to_string()
 }
 #[cfg(test)]
 mod tests;
@@ -60,24 +71,33 @@ pub fn run() {
     };
 
     tauri::Builder::default()
-        .register_uri_scheme_protocol("viby-artwork", |ctx, request| {
-            let app = ctx.app_handle();
-            let mut path = request.uri().path().trim_start_matches('/');
-            if let Some(stripped) = path.strip_prefix("localhost/") {
-                path = stripped;
-            }
+        // Asynchronous responder: the callback only parses the request and
+        // hands the blocking database/file/decode work to a worker, so the
+        // protocol thread is not held during I/O. Each request is answered
+        // exactly once, independently of the others.
+        .register_asynchronous_uri_scheme_protocol("viby-artwork", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let track_id = artwork_request_track_id(request.uri().path());
+            let size = artwork::artwork_size_from_query(request.uri().query());
 
-            // Get states
-            let db = app.state::<Database>();
-            let artwork_cache = app.state::<Mutex<ArtworkCache>>();
-            let size = lib_cmds::artwork_size_from_query(request.uri().query());
-
-            artwork_protocol_response(lib_cmds::fetch_sized_artwork(
-                path,
-                size,
-                &db,
-                &artwork_cache,
-            ))
+            tauri::async_runtime::spawn(async move {
+                // Bound concurrent decodes before committing a blocking
+                // worker; the permit is held until the fetch completes.
+                let _permit = artwork::acquire_artwork_permit().await;
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let db = app.state::<Database>();
+                    let artwork_cache = app.state::<Mutex<ArtworkCache>>();
+                    artwork::fetch_sized_artwork(&track_id, size, &db, &artwork_cache)
+                })
+                .await;
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => Err(crate::error::AppError::Other(format!(
+                        "Artwork worker failed: {error}"
+                    ))),
+                };
+                responder.respond(artwork_protocol_response(result));
+            });
         })
         .on_window_event(window_lifecycle::on_window_event)
         .plugin(tauri_plugin_single_instance::init(

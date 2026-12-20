@@ -72,6 +72,13 @@ fn artwork_protocol_never_caches_hits_misses_or_failures() {
 }
 
 #[test]
+fn artwork_request_track_id_strips_slash_and_localhost_host() {
+    assert_eq!(artwork_request_track_id("/track-1"), "track-1");
+    assert_eq!(artwork_request_track_id("/localhost/track-1"), "track-1");
+    assert_eq!(artwork_request_track_id("track-1"), "track-1");
+}
+
+#[test]
 fn playback_debug_diagnostic_contains_only_non_identifying_signals() {
     let diagnostic = playback_debug_diagnostic(true, 12.345);
 

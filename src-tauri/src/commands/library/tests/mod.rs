@@ -1,19 +1,26 @@
 use super::{
-    AliasRemap, AliasRemapHook, FULLSCREEN_ARTWORK_SIZE, MAX_SCAN_ERROR_DETAILS, OwnedScanGuard,
-    STANDARD_ARTWORK_SIZE, ScanEvent, ScanGuard, ScanIssue, ScanSummary, THUMBNAIL_ARTWORK_SIZE,
-    artwork_fallback_candidates, artwork_size_from_query, artwork_source_key, build_reveal_command,
-    collect_scan_candidates, fetch_raw_artwork, fetch_sized_artwork, finish_scan,
-    normalize_windows_explorer_path, prune_scanned_roots, read_bounded_artwork,
-    register_library_folders, resize_artwork, resolve_artwork_source, resolve_track_path_to_reveal,
-    run_bounded_scan_tasks, run_clear_play_history_blocking, run_guarded_library_scan_with,
-    run_guarded_worker, scan_folders, scan_library_inner_guarded,
-    scan_library_inner_with_folders_guarded, scan_worker_count, unregister_library_folder,
+    build_reveal_command, normalize_windows_explorer_path, register_library_folders,
+    resolve_track_path_to_reveal, run_clear_play_history_blocking, unregister_library_folder,
     windows_explorer_raw_arg,
 };
 use crate::error::AppError;
+use crate::library::artwork::resize::resize_artwork;
+use crate::library::artwork::selection::{
+    artwork_fallback_candidates, artwork_source_key, read_bounded_artwork, resolve_artwork_source,
+};
+use crate::library::artwork::{
+    FULLSCREEN_ARTWORK_SIZE, STANDARD_ARTWORK_SIZE, THUMBNAIL_ARTWORK_SIZE,
+    artwork_size_from_query, fetch_raw_artwork, fetch_sized_artwork,
+};
 use crate::library::database::Database;
 use crate::library::play_history::{PlayHistoryShutdownOutcome, PlayHistoryWriter};
-use crate::models::{ScanPayload, ScanRootOutcome, ScanRootStatus, ScanStatus, Track};
+use crate::library::scan::{
+    AliasRemap, AliasRemapHook, MAX_SCAN_ERROR_DETAILS, OwnedScanGuard, ScanEvent, ScanGuard,
+    ScanSummary, collect_scan_candidates, finish_scan, prune_scanned_roots, run_bounded_scan_tasks,
+    run_guarded_library_scan_with, run_guarded_worker, scan_folders, scan_library_inner_guarded,
+    scan_library_inner_with_folders_guarded, scan_worker_count,
+};
+use crate::models::{ScanIssue, ScanPayload, ScanRootOutcome, ScanRootStatus, ScanStatus, Track};
 use crate::{ArtworkCache, ScanLock};
 use image::{DynamicImage, ImageFormat};
 use std::collections::{HashMap, HashSet};

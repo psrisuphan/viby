@@ -137,7 +137,7 @@ fn native_cover_url(app_handle: &AppHandle, track: &Track) -> Option<String> {
     let db = app_handle.state::<Database>();
     let artwork_cache = app_handle.state::<Mutex<ArtworkCache>>();
     let (artwork_bytes, mime_type) =
-        crate::commands::library::fetch_raw_artwork(&track.id, &db, &artwork_cache)
+        crate::library::artwork::fetch_raw_artwork(&track.id, &db, &artwork_cache)
             .ok()
             .flatten()?;
 

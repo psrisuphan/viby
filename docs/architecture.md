@@ -105,8 +105,9 @@ A user can add a folder or start a rescan. On startup the main shell records a
 missing auto-scan timestamp or checks whether an existing timestamp is due.
 This is not a continuous filesystem watcher.
 
-1. [Library commands](../src-tauri/src/commands/library.rs) acquire an owned
-   scan guard. A competing scan returns a busy error without sending a second
+1. The [library scan service](../src-tauri/src/library/scan/) (behind the
+   thin [library commands](../src-tauri/src/commands/library.rs) adapter)
+   acquires an owned scan guard. A competing scan returns a busy error without sending a second
    stream of progress events. Root mutations share the guard. The guard stays
    held through terminal events; if the command caller is cancelled,
    worker-held guard clones keep it until blocking SQLite work finishes.
@@ -170,8 +171,14 @@ This is not a continuous filesystem watcher.
 - [Artwork requests](../src/shared/hooks/useArtwork.ts) use a track ID, size
   (128, 384 or 768 pixels) and a webview cache revision. On Windows the
   webview fetches bytes through the typed IPC command; elsewhere the local
-  `viby-artwork://` protocol resolves the source and returns image bytes, not
-  a public URL. Missing artwork returns 404; read failures return 500.
+  `viby-artwork://` protocol returns image bytes, not a public URL. Both
+  adapters call the [artwork service](../src-tauri/src/library/artwork/),
+  which owns source selection, validated decode and resize. The protocol
+  handler is asynchronous: it parses the request, runs the blocking work on
+  a worker and answers through Tauri's responder, so protocol threads are
+  not held during database, file or decode I/O. Both artwork adapters share
+  a decode bound (parallelism clamped to 1-4, as in the scan runner) so a
+  burst of cover requests cannot start unbounded image decodes. Missing artwork returns 404; read failures return 500.
   Responses specify `no-store`. The [native cache](../src-tauri/src/app/state.rs)
   limits both entry count and bytes and tracks two values: an epoch advanced on
   every clear (including memory-pressure clears when the main window hides)
