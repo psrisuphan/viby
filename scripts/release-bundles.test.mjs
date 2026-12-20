@@ -208,7 +208,7 @@ test("warns when no expected version is set but stages as before", (t) => {
 test("accepts installers carrying the expected version from the CLI flag", (t) => {
   const { output, put, run } = fixture(t);
   put("deb/Viby_0.1.0_amd64.deb", "deb");
-  put("rpm/Viby_0.1.0_x86_64.rpm", "rpm");
+  put("rpm/Viby-0.1.0-1.x86_64.rpm", "rpm");
   put("appimage/Viby_0.1.0_amd64.AppImage", "app image");
   const result = run("Linux", "--expected-version=0.1.0");
   assert.equal(result.status, 0, result.stderr);
@@ -216,7 +216,7 @@ test("accepts installers carrying the expected version from the CLI flag", (t) =
   assertStaged(output, {
     "Viby_0.1.0_amd64.AppImage": "app image",
     "Viby_0.1.0_amd64.deb": "deb",
-    "Viby_0.1.0_x86_64.rpm": "rpm",
+    "Viby-0.1.0-1.x86_64.rpm": "rpm",
   });
 });
 
@@ -254,7 +254,7 @@ test("rejects a stale-version DMG staged beside the expected DMG and stages noth
 test("lists every offending installer across formats when the expected version is set", (t) => {
   const { output, put, run } = fixture(t);
   put("deb/Viby_0.0.9_amd64.deb", "old deb");
-  put("rpm/Viby_0.1.0_x86_64.rpm", "rpm");
+  put("rpm/Viby-0.1.0-1.x86_64.rpm", "rpm");
   put("appimage/Viby_0.2.0_amd64.AppImage", "newer app image");
   const result = run("Linux", "--expected-version", "0.1.0");
   assert.equal(result.status, 1);
@@ -282,13 +282,17 @@ test("rejects a substring-decoy DMG version that merely contains the expected ve
 test("rejects substring-decoy versions across Linux and Windows installer formats", (t) => {
   const linux = fixture(t);
   linux.put("deb/Viby_10.1.0_amd64.deb", "decoy deb");
-  linux.put("rpm/Viby_10.1.0_x86_64.rpm", "decoy rpm");
+  linux.put("rpm/Viby-10.1.0-1.x86_64.rpm", "decoy rpm");
   linux.put("appimage/Viby_10.1.0_amd64.AppImage", "decoy app image");
   const linuxResult = linux.run("Linux", "--expected-version", "0.1.0");
   assert.equal(linuxResult.status, 1);
+  assert.match(
+    linuxResult.stderr,
+    /filename version 10\.1\.0 does not match expected version 0\.1\.0/,
+  );
   for (const name of [
     "Viby_10.1.0_amd64.deb",
-    "Viby_10.1.0_x86_64.rpm",
+    "Viby-10.1.0-1.x86_64.rpm",
     "Viby_10.1.0_amd64.AppImage",
   ]) {
     assert.match(linuxResult.stderr, new RegExp(name.replaceAll(".", "\\.")));
