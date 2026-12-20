@@ -1,18 +1,20 @@
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
+use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::{database::Database, play_history::PlayHistoryWriter};
-use crate::models::Track;
+use crate::models::{QueuePositionPayload, Track};
 use crate::utils::{debug_log_event, playback_debug_enabled};
 
 use super::events::{emit_queue_position_changed, queue_position_payload};
-use super::queue::{PlaybackQueue, QueueState};
+use super::queue::{PlaybackQueue, QueueState, same_preload_identity};
 use super::support::{record_play, track_eq_override_for_play};
 use super::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
-    lock_playback_transition, request_playback_transition, run_latest_transition,
+    lock_playback_transition, request_playback_transition,
+    run_latest_prepare_and_apply_with_tickets, run_latest_transition,
 };
 
 struct QueueTransaction<'a> {
@@ -140,6 +142,33 @@ fn commit_selected_track(
     let loaded = PLAYBACK_TRANSITION_TICKETS
         .commit_source_with_load(ticket, || {
             player.load_track_with_eq_override(&path, track.clone(), track_eq_override, ticket)
+        })
+        .map_err(AppError::Other)?;
+    Ok(loaded.is_some())
+}
+
+/// Enqueue an already-opened decoder source. Unlike
+/// [`commit_selected_track`], the audio thread never re-opens the file, so a
+/// missing or undecodable file cannot reach `end_session` and stop the track
+/// that is currently playing.
+fn commit_prepared_selected_track(
+    player: &AudioPlayer,
+    db: &Database,
+    ticket: PlaybackTransitionTicket,
+    track: &Track,
+    prepared_source: SymphoniaDecoder,
+) -> Result<bool, AppError> {
+    let path = track.file_path.clone();
+    let track_eq_override = track_eq_override_for_play(db, &track.id);
+    let loaded = PLAYBACK_TRANSITION_TICKETS
+        .commit_source_with_load(ticket, || {
+            player.load_prepared_track(
+                &path,
+                track.clone(),
+                prepared_source,
+                track_eq_override,
+                ticket,
+            )
         })
         .map_err(AppError::Other)?;
     Ok(loaded.is_some())
@@ -386,38 +415,125 @@ pub(crate) fn play_queue_index(
     db: &Database,
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
-    let _ = run_latest_transition(ticket, || {
-        let (selected, payload) = {
-            let mut q = queue.0.lock().map_err(|e| AppError::Other(e.to_string()))?;
-            let mut transaction = QueueTransaction::begin(&mut q);
-            let selected = transaction.queue_mut().jump_to(index).cloned();
-            if let Some(track) = &selected {
-                if !commit_selected_track(player, db, ticket, track)? {
+    let history = app.state::<PlayHistoryWriter>();
+    play_queue_index_inner(
+        player,
+        queue,
+        db,
+        &history,
+        ticket,
+        index,
+        crate::audio::decoder::open_track,
+        &|payload| emit_queue_position_changed(app, payload),
+    )
+}
+
+/// Play the entry at a queue play-order index, mirroring the preparation
+/// pattern in `play_track_with_ticket`: capture the entry identity when the
+/// command is accepted, open the decoder outside the queue and transition
+/// locks, then revalidate the ticket, track-row epoch, queue revision, and
+/// entry identity before moving the cursor, emitting the position event, or
+/// recording history. A file that cannot be opened therefore leaves the
+/// current source, cursor, and history untouched, and the error is returned
+/// to the caller instead of stopping the playing track on the audio thread.
+// The injected opener and emitter seams keep this testable without a Tauri
+// app; bundling them would only obscure the transition wiring.
+#[allow(clippy::too_many_arguments)]
+fn play_queue_index_inner(
+    player: &AudioPlayer,
+    queue: &QueueState,
+    db: &Database,
+    history: &PlayHistoryWriter,
+    ticket: PlaybackTransitionTicket,
+    index: usize,
+    mut open_track: impl FnMut(&str) -> Result<SymphoniaDecoder, String>,
+    emit_position: &dyn Fn(&QueuePositionPayload),
+) -> Result<(), AppError> {
+    // Capture the exact queue occurrence (duplicates share a track ID) before
+    // any slow preparation. An out-of-range index keeps the previous silent
+    // no-op, except that the pending play is abandoned so ownership of a
+    // still-playing source is restored for EOF advancement.
+    let entry_id = {
+        let q = match queue.0.lock() {
+            Ok(q) => q,
+            Err(error) => {
+                PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+                return Err(AppError::Other(error.to_string()));
+            }
+        };
+        q.entry_snapshot_at_play_order(index)
+            .map(|(entry_id, _)| entry_id)
+    };
+    let Some(entry_id) = entry_id else {
+        PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
+        return Ok(());
+    };
+
+    let _ = run_latest_prepare_and_apply_with_tickets(
+        &PLAYBACK_TRANSITION_TICKETS,
+        ticket,
+        || {
+            db.wait_for_track_rows_idle();
+            let epoch = db.track_rows_epoch();
+            let (track, queue_revision) = {
+                let q = queue
+                    .0
+                    .lock()
+                    .map_err(|error| AppError::Other(error.to_string()))?;
+                let track = q.entry_track_by_id(entry_id).ok_or_else(|| {
+                    AppError::Other(
+                        "The selected queue entry is no longer available; playback was not changed"
+                            .to_string(),
+                    )
+                })?;
+                (track, q.revision())
+            };
+            let prepared_source = open_track(&track.file_path).map_err(AppError::Other)?;
+            Ok((epoch, queue_revision, track, prepared_source))
+        },
+        |(epoch, queue_revision, track, _)| {
+            if !db.track_rows_epoch_is_stable(*epoch) {
+                return false;
+            }
+            let Ok(q) = queue.0.lock() else {
+                return false;
+            };
+            q.revision() == *queue_revision
+                && q.entry_track_by_id(entry_id)
+                    .is_some_and(|current| same_preload_identity(&current, track))
+        },
+        |(_, _, track, prepared_source)| {
+            let track_id = track.id.clone();
+            let payload = {
+                let mut q = queue
+                    .0
+                    .lock()
+                    .map_err(|error| AppError::Other(error.to_string()))?;
+                let mut transaction = QueueTransaction::begin(&mut q);
+                // Defensive revalidation inside the cursor transaction: the
+                // still-current check above already ran under the transition
+                // lock, but never enqueue a prepared source for a different
+                // entry than the one that was opened.
+                let Some(selected) = transaction.queue_mut().jump_to_entry(entry_id).cloned()
+                else {
+                    return Ok(());
+                };
+                if !same_preload_identity(&selected, &track) {
                     return Ok(());
                 }
-            } else if !PLAYBACK_TRANSITION_TICKETS.is_current(ticket) {
-                return Ok(());
-            }
-            let payload = selected
-                .as_ref()
-                .map(|_| queue_position_payload(transaction.queue()));
-            transaction.commit();
-            (selected, payload)
-        };
-        if let Some(payload) = payload {
-            emit_queue_position_changed(app, &payload);
-        }
-
-        if let Some(track) = selected {
-            record_play(
-                &app.state::<PlayHistoryWriter>(),
-                &track.id,
-                "play_queue_index",
-            );
-        }
-
-        Ok(())
-    })?;
+                if !commit_prepared_selected_track(player, db, ticket, &selected, prepared_source)?
+                {
+                    return Ok(());
+                }
+                let payload = queue_position_payload(transaction.queue());
+                transaction.commit();
+                payload
+            };
+            emit_position(&payload);
+            record_play(history, &track_id, "play_queue_index");
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

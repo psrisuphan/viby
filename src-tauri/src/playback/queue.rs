@@ -602,6 +602,46 @@ impl PlaybackQueue {
         }
     }
 
+    /// Snapshot the stable entry identity and track at a play-order position
+    /// without moving the cursor. Entry IDs distinguish duplicate occurrences
+    /// of the same track, so a caller can re-find the exact entry after slow
+    /// preparation even if queue edits moved it.
+    pub(crate) fn entry_snapshot_at_play_order(&self, index: usize) -> Option<(u64, Track)> {
+        let actual_index = self.resolve_index(index)?;
+        Some((
+            *self.entry_ids.get(actual_index)?,
+            self.tracks.get(actual_index)?.clone(),
+        ))
+    }
+
+    /// Current track for a stable entry identity, wherever queue edits have
+    /// moved that entry in the play order.
+    pub(crate) fn entry_track_by_id(&self, entry_id: u64) -> Option<Track> {
+        let actual_index = self
+            .entry_ids
+            .iter()
+            .position(|&candidate| candidate == entry_id)?;
+        self.tracks.get(actual_index).cloned()
+    }
+
+    /// Move the cursor to a stable entry identity at its current play-order
+    /// position and return that entry's track.
+    pub(crate) fn jump_to_entry(&mut self, entry_id: u64) -> Option<&Track> {
+        let actual_index = self
+            .entry_ids
+            .iter()
+            .position(|&candidate| candidate == entry_id)?;
+        let play_order_index = if self.shuffle {
+            self.shuffle_indices
+                .iter()
+                .position(|&actual| actual == actual_index)?
+        } else {
+            actual_index
+        };
+        self.current_index = Some(play_order_index);
+        self.tracks.get(actual_index)
+    }
+
     // =========================================================================
     // Shuffle
     // =========================================================================
@@ -936,7 +976,7 @@ fn shuffle_indices(indices: &mut [usize]) {
     }
 }
 
-fn same_preload_identity(left: &Track, right: &Track) -> bool {
+pub(crate) fn same_preload_identity(left: &Track, right: &Track) -> bool {
     left.id == right.id
         && left.file_path == right.file_path
         && left.file_size == right.file_size
