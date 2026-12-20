@@ -256,7 +256,7 @@ fn scan_candidate_detects_a_subsecond_mtime_change_at_the_same_size() {
     // A stored nanosecond value one tick older (as a same-size edit within
     // the same second would leave) must be re-read as a changed candidate.
     let mut cache = crate::library::path_identity::CanonicalTargetCache::default();
-    let changed = collect_scan_candidates(
+    let (changed, _seen_targets) = collect_scan_candidates(
         vec![path_string.clone()],
         &fingerprint_row(stored_ns - 1),
         &mut cache,
@@ -267,7 +267,7 @@ fn scan_candidate_detects_a_subsecond_mtime_change_at_the_same_size() {
 
     // The exact stored fingerprint stays out of the candidate set.
     let mut cache = crate::library::path_identity::CanonicalTargetCache::default();
-    let unchanged = collect_scan_candidates(
+    let (unchanged, _seen_targets) = collect_scan_candidates(
         vec![path_string.clone()],
         &fingerprint_row(stored_ns),
         &mut cache,
