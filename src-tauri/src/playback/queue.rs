@@ -331,9 +331,13 @@ impl PlaybackQueue {
 
     /// Clear history and up-next but keep the currently playing track.
     pub fn clear_keeping_current(&mut self) {
-        if let Some(curr) = self.current_index {
-            let current_track = self.tracks[curr].clone();
-            let current_entry_id = self.entry_ids[curr];
+        // `current_index` is a play-order position, so resolve it through
+        // the shuffle indices before indexing the natural-order tracks.
+        if let Some(curr) = self.current_index
+            && let Some(actual) = self.resolve_index(curr)
+            && let Some(current_track) = self.tracks.get(actual).cloned()
+            && let Some(current_entry_id) = self.entry_ids.get(actual).copied()
+        {
             self.tracks.clear();
             self.entry_ids.clear();
             self.tracks.push(current_track);
