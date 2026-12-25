@@ -745,25 +745,6 @@ fn quant_band_stereo_decode(
         *remaining_bits,
         disable_inv,
     );
-    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {
-        // #region agent log
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-        {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            let line = format!(
-                "{{\"sessionId\":\"bea564\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H7\",\"location\":\"crates/opus-decoder/src/celt/bands.rs:260\",\"message\":\"stereo_theta_decode\",\"data\":{{\"packet_idx\":{},\"band\":{},\"itheta\":{},\"qalloc\":{},\"delta\":{},\"inv\":{}}},\"timestamp\":{}}}\n",
-                packet_idx, band_idx, itheta, qalloc, delta, inv, ts
-            );
-            let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-        }
-        // #endregion
-    }
     if trace_this_packet && band_idx >= 9 {
         // #region agent log
         debug_trace!(
@@ -2061,43 +2042,6 @@ pub(crate) fn quant_all_bands_stereo(
             (cmx, cmy)
         } else {
             let mut mid_hist = vec![0.0f32; n];
-            if trace_this_packet && (i == 12 || i >= 18) {
-                // #region agent log
-                let log_path = std::env::current_dir()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                    .join(".cursor")
-                    .join("debug-bea564.log");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log_path)
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let line = format!(
-                        "{{\"sessionId\":\"bea564\",\"runId\":\"run-tv01-tv10-debug1\",\"hypothesisId\":\"H2\",\"location\":\"crates/opus-decoder/src/celt/bands.rs:quant_all_bands_stereo\",\"message\":\"stereo_band_entry\",\"data\":{{\"packet_idx\":{},\"band\":{},\"n\":{},\"b\":{},\"b_blocks\":{},\"frame_blocks\":{},\"remaining_band_bits\":{},\"intensity\":{},\"dual_stereo_on\":{},\"tf_change\":{},\"recombine\":{},\"time_divide\":{},\"fill_theta\":{},\"fill_tf\":{}}},\"timestamp\":{}}}\n",
-                        packet_idx,
-                        i,
-                        n,
-                        b,
-                        b_blocks,
-                        frame_blocks,
-                        remaining_band_bits,
-                        intensity,
-                        dual_stereo_on,
-                        tf_change,
-                        recombine,
-                        time_divide,
-                        fill_theta,
-                        fill,
-                        ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-                // #endregion
-            }
             let cm = quant_band_stereo_decode(
                 mode,
                 &mut x_after[..n],
@@ -2122,29 +2066,6 @@ pub(crate) fn quant_all_bands_stereo(
                 trace_this_packet,
                 packet_idx,
             );
-            if trace_this_packet && (i == 12 || i >= 18) {
-                // #region agent log
-                let log_path = std::env::current_dir()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                    .join(".cursor")
-                    .join("debug-bea564.log");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log_path)
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let line = format!(
-                        "{{\"sessionId\":\"bea564\",\"runId\":\"run-tv01-tv10-debug1\",\"hypothesisId\":\"H3\",\"location\":\"crates/opus-decoder/src/celt/bands.rs:quant_all_bands_stereo\",\"message\":\"stereo_band_exit\",\"data\":{{\"packet_idx\":{},\"band\":{},\"cm\":{},\"remaining_band_bits\":{}}},\"timestamp\":{}}}\n",
-                        packet_idx, i, cm, remaining_band_bits, ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-                // #endregion
-            }
             if i + 1 < end {
                 norm_hist_x[band_start..band_start + n].copy_from_slice(&mid_hist);
             }

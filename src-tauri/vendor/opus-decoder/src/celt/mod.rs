@@ -862,23 +862,6 @@ impl CeltDecoder {
                     self.deemph_mem[1]
                 );
             }
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H4\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:184\",\"message\":\"target_pkt_channels_and_config\",\"data\":{{\"packet_idx\":{},\"config\":{},\"end\":{},\"coded_channels\":{},\"output_channels\":{}}},\"timestamp\":{}}}\n",
-                    packet_idx, config, end, coded_channels, self.channels, ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         let total_bits = (active_len * 8) as i32;
         let trace_pkt38_stage = |_stage: &str, _ec: &EcDec<'_>| {};
@@ -925,48 +908,6 @@ impl CeltDecoder {
                 postfilter_qg,
                 postfilter_tapset
             );
-        }
-        // #region agent log
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-        {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            let line = format!(
-                "{{\"sessionId\":\"4200c5\",\"runId\":\"run-postfilter-overlap-scan\",\"hypothesisId\":\"H10\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:227\",\"message\":\"postfilter_decoded\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"postfilter_active\":{},\"postfilter_pitch\":{},\"postfilter_qg\":{},\"postfilter_tapset\":{}}},\"timestamp\":{}}}\n",
-                packet_idx,
-                coded_channels,
-                postfilter_pitch > 0,
-                postfilter_pitch,
-                postfilter_qg,
-                postfilter_tapset,
-                ts
-            );
-            let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-        }
-        // #endregion
-        if postfilter_pitch > 0 {
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-postfilter-overlap-scan\",\"hypothesisId\":\"H11\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:249\",\"message\":\"postfilter_active_but_not_applied_in_rust\",\"data\":{{\"packet_idx\":{},\"postfilter_pitch\":{},\"postfilter_qg\":{},\"postfilter_tapset\":{},\"comb_filter_applied\":false}},\"timestamp\":{}}}\n",
-                    packet_idx, postfilter_pitch, postfilter_qg, postfilter_tapset, ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         tell = ec.tell();
         if trace_this_packet {
@@ -1131,48 +1072,6 @@ impl CeltDecoder {
             if boost > 0 {
                 dynalloc_logp = (dynalloc_logp - 1).max(2);
             }
-            if trace_this_packet {
-                // #region agent log
-                debug_trace!(
-                    "R pkt{} dynalloc band={} width={} quanta={} cap={} boost={} tell:{}->{} total_bits_q={} dynalloc_logp={}",
-                    packet_idx,
-                    i,
-                    width,
-                    quanta,
-                    cap[i],
-                    boost,
-                    tell_before_dyn_band,
-                    tell,
-                    total_bits_q,
-                    dynalloc_logp
-                );
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let line = format!(
-                        "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H8\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:318\",\"message\":\"dynalloc_band_state\",\"data\":{{\"packet_idx\":{},\"band\":{},\"width\":{},\"quanta\":{},\"cap\":{},\"boost\":{},\"tell_before\":{},\"tell_after\":{},\"total_bits_q\":{},\"dynalloc_logp\":{}}},\"timestamp\":{}}}\n",
-                        packet_idx,
-                        i,
-                        width,
-                        quanta,
-                        cap[i],
-                        boost,
-                        tell_before_dyn_band,
-                        tell,
-                        total_bits_q,
-                        dynalloc_logp,
-                        ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-                // #endregion
-            }
         }
         if trace_this_packet {
             debug_trace!(
@@ -1301,30 +1200,6 @@ impl CeltDecoder {
                 ec.tell_frac(),
                 (active_len as i32 * 8) << 3
             );
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H2\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:368\",\"message\":\"tell_before_fine_with_alloc\",\"data\":{{\"packet_idx\":{},\"tell\":{},\"total_bits_q\":{},\"channels\":{},\"intensity\":{},\"dual_stereo\":{},\"coded_bands\":{}}},\"timestamp\":{}}}\n",
-                    packet_idx,
-                    ec.tell_frac(),
-                    (active_len as i32 * 8) << 3,
-                    coded_channels,
-                    alloc.intensity,
-                    alloc.dual_stereo,
-                    alloc.coded_bands,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         quant_bands::unquant_fine_energy(
             self.mode,
@@ -1348,26 +1223,6 @@ impl CeltDecoder {
                 packet_idx,
                 ec.tell_frac()
             );
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H3\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:383\",\"message\":\"tell_before_bands_actual\",\"data\":{{\"packet_idx\":{},\"tell\":{},\"channels\":{}}},\"timestamp\":{}}}\n",
-                    packet_idx,
-                    ec.tell_frac(),
-                    coded_channels,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         let mut mdct_in = vec![0.0f32; frame_size_48k];
         let tell_before_bands_decode = ec.tell_frac();
@@ -1381,31 +1236,6 @@ impl CeltDecoder {
         } else {
             "quant_all_bands_mono"
         };
-        if trace_this_packet {
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H5\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:434\",\"message\":\"band_decode_path_selected\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"path\":\"{}\",\"intensity\":{},\"dual_stereo\":{},\"tell_before\":{}}},\"timestamp\":{}}}\n",
-                    packet_idx,
-                    coded_channels,
-                    band_decode_path,
-                    alloc.intensity,
-                    alloc.dual_stereo,
-                    tell_before_bands_decode,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
-        }
         let collapse_masks = if let Some(ref mut side) = mdct_side {
             bands::quant_all_bands_stereo(
                 self.mode,
@@ -1510,31 +1340,6 @@ impl CeltDecoder {
             );
             // #endregion
         }
-        if trace_this_packet {
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let tell_after = ec.tell_frac();
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H6\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:450\",\"message\":\"band_decode_consumed_bits\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"tell_before\":{},\"tell_after\":{},\"consumed\":{}}},\"timestamp\":{}}}\n",
-                    packet_idx,
-                    coded_channels,
-                    tell_before_bands_decode,
-                    tell_after,
-                    tell_after as i32 - tell_before_bands_decode as i32,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
-        }
         if trace_this_packet && coded_channels == 2 {
             let mid_abs = mdct_in.iter().map(|v| v.abs()).sum::<f32>();
             let side_abs = mdct_side
@@ -1546,23 +1351,6 @@ impl CeltDecoder {
             } else {
                 "multi_channel_output"
             };
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-stereo-probe\",\"hypothesisId\":\"H9\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:486\",\"message\":\"stereo_vectors_before_denorm\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"mid_abs\":{},\"side_abs\":{},\"output_strategy\":\"{}\"}},\"timestamp\":{}}}\n",
-                    packet_idx, coded_channels, mid_abs, side_abs, output_strategy, ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         self.last_split_count = 0;
         if packet_idx == 0 {
@@ -1577,66 +1365,10 @@ impl CeltDecoder {
                 }
                 band_abs.push_str(&format!("{:.6}", acc));
             }
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-norm-band-scan\",\"hypothesisId\":\"H21\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:676\",\"message\":\"norm_band_abs_snapshot\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"start\":{},\"end\":{},\"lm\":{},\"band_abs_csv\":\"{}\"}},\"timestamp\":{}}}\n",
-                    packet_idx, coded_channels, start, end, lm, band_abs, ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         if (packet_idx == 0 || (2128..=2129).contains(&packet_idx)) && is_transient {
             let m_blocks = 1usize << lm;
             let short_len = frame_size_48k / m_blocks.max(1);
-            // #region agent log
-            if m_blocks == 8 && short_len > 0 {
-                let mut block_abs = [0.0f32; 8];
-                for b in 0..8 {
-                    let mut acc = 0.0f32;
-                    for j in 0..short_len {
-                        acc += mdct_in[j * m_blocks + b].abs();
-                    }
-                    block_abs[b] = acc;
-                }
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let line = format!(
-                        "{{\"sessionId\":\"4200c5\",\"runId\":\"run-norm-block-scan\",\"hypothesisId\":\"H20\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:684\",\"message\":\"norm_block_abs_snapshot\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"blocks\":{},\"short_len\":{},\"block_abs\":[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]}},\"timestamp\":{}}}\n",
-                        packet_idx,
-                        coded_channels,
-                        m_blocks,
-                        short_len,
-                        block_abs[0],
-                        block_abs[1],
-                        block_abs[2],
-                        block_abs[3],
-                        block_abs[4],
-                        block_abs[5],
-                        block_abs[6],
-                        block_abs[7],
-                        ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-            }
-            // #endregion
         }
         // Anti-collapse bit (consumed from range coder for transient frames).
         let mut anti_collapse_on = 0u32;
@@ -2076,23 +1808,6 @@ impl CeltDecoder {
                 }
                 b0_csv.push_str(&format!("{:.6}", acc));
             }
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-band-block0-scan\",\"hypothesisId\":\"H25\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:734\",\"message\":\"denorm_band_block0_abs\",\"data\":{{\"packet_idx\":{},\"start\":{},\"end\":{},\"lm\":{},\"band_block0_abs_csv\":\"{}\"}},\"timestamp\":{}}}\n",
-                    packet_idx, start, end, lm, b0_csv, ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
 
         if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
@@ -2106,35 +1821,6 @@ impl CeltDecoder {
                 ovl_sum,
                 &overlap_tail[..ovl_n]
             );
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-postfilter-overlap-scan\",\"hypothesisId\":\"H12\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:734\",\"message\":\"overlap_in_snapshot\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"overlap_len\":{},\"overlap_abs_sum\":{},\"overlap_first8\":[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]}} ,\"timestamp\":{}}}\n",
-                    packet_idx,
-                    coded_channels,
-                    overlap_tail.len(),
-                    ovl_sum,
-                    overlap_tail.first().copied().unwrap_or(0.0),
-                    overlap_tail.get(1).copied().unwrap_or(0.0),
-                    overlap_tail.get(2).copied().unwrap_or(0.0),
-                    overlap_tail.get(3).copied().unwrap_or(0.0),
-                    overlap_tail.get(4).copied().unwrap_or(0.0),
-                    overlap_tail.get(5).copied().unwrap_or(0.0),
-                    overlap_tail.get(6).copied().unwrap_or(0.0),
-                    overlap_tail.get(7).copied().unwrap_or(0.0),
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
 
         // Match libopus buffer flow: shift history before new synthesis.
@@ -2191,34 +1877,6 @@ impl CeltDecoder {
         let trace_transient_pkt5 =
             packet_idx == 5 && is_transient && lm == 3 && frame_size_48k == 960;
         let trace_long_pkt6 = packet_idx == 6 && !is_transient && lm == 3 && frame_size_48k == 960;
-        if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let denorm_abs: f32 = denorm.iter().map(|x| x.abs()).sum();
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-synthesis-path-scan\",\"hypothesisId\":\"H15\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:769\",\"message\":\"synthesis_path_decision\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"is_transient\":{},\"lm\":{},\"frame_size_48k\":{},\"postfilter_active\":{},\"postfilter_pitch\":{},\"denorm_abs_sum\":{}}},\"timestamp\":{}}}\n",
-                    packet_idx,
-                    coded_channels,
-                    is_transient,
-                    lm,
-                    frame_size_48k,
-                    postfilter_pitch > 0,
-                    postfilter_pitch,
-                    denorm_abs,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
-        }
         if trace_transient_pkt5 {
             let denorm_abs: f32 = denorm.iter().map(|x| x.abs()).sum();
             let data = format!(
@@ -2355,47 +2013,6 @@ impl CeltDecoder {
                     );
                     // #endregion
                 }
-                if (packet_idx == 0 || (2127..=2129).contains(&packet_idx))
-                    && (packet_idx == 0 || b == 0 || b + 1 == m_blocks)
-                {
-                    // #region agent log
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-                    {
-                        let ts = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis())
-                            .unwrap_or(0);
-                        let head_abs: f32 = self.decode_mem
-                            [out_offset..out_offset + self.mode.overlap]
-                            .iter()
-                            .map(|x| x.abs())
-                            .sum();
-                        let tail_abs: f32 = self.decode_mem
-                            [out_offset + short_len..out_offset + short_len + self.mode.overlap]
-                            .iter()
-                            .map(|x| x.abs())
-                            .sum();
-                        let line = format!(
-                            "{{\"sessionId\":\"4200c5\",\"runId\":\"run-synthesis-path-scan\",\"hypothesisId\":\"H16\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:804\",\"message\":\"short_mdct_block_snapshot\",\"data\":{{\"packet_idx\":{},\"block\":{},\"blocks_total\":{},\"short_len\":{},\"overlap\":{},\"overlap_in_abs_sum\":{},\"short_coeff_abs_sum\":{},\"short_coeff_abs_contig\":{},\"short_tmp_head_abs_sum\":{},\"short_tmp_tail_abs_sum\":{}}},\"timestamp\":{}}}\n",
-                            packet_idx,
-                            b,
-                            m_blocks,
-                            short_len,
-                            self.mode.overlap,
-                            overlap_in_abs,
-                            short_coeff_abs,
-                            short_coeff_abs_contig,
-                            head_abs,
-                            tail_abs,
-                            ts
-                        );
-                        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                    }
-                    // #endregion
-                }
             }
             base_synth.copy_from_slice(&self.decode_mem[out_start..out_start + frame_size_48k]);
             if trace_transient_pkt5 {
@@ -2516,34 +2133,6 @@ impl CeltDecoder {
                 );
                 // #endregion
             }
-            if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
-                // #region agent log
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let head_abs: f32 = self.decode_mem[out_start..out_start + self.mode.overlap]
-                        .iter()
-                        .map(|x| x.abs())
-                        .sum();
-                    let tail_abs: f32 = self.decode_mem[out_start + frame_size_48k
-                        ..out_start + frame_size_48k + self.mode.overlap]
-                        .iter()
-                        .map(|x| x.abs())
-                        .sum();
-                    let line = format!(
-                        "{{\"sessionId\":\"4200c5\",\"runId\":\"run-synthesis-path-scan\",\"hypothesisId\":\"H17\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:854\",\"message\":\"long_mdct_snapshot\",\"data\":{{\"packet_idx\":{},\"frame_size_48k\":{},\"overlap\":{},\"mdct_head_abs_sum\":{},\"mdct_tail_abs_sum\":{}}},\"timestamp\":{}}}\n",
-                        packet_idx, frame_size_48k, self.mode.overlap, head_abs, tail_abs, ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-                // #endregion
-            }
             base_synth.copy_from_slice(&self.decode_mem[out_start..out_start + frame_size_48k]);
         }
         if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
@@ -2557,35 +2146,6 @@ impl CeltDecoder {
                 ovl_sum,
                 &overlap_tail[..ovl_n]
             );
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-postfilter-overlap-scan\",\"hypothesisId\":\"H13\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:793\",\"message\":\"overlap_out_snapshot\",\"data\":{{\"packet_idx\":{},\"coded_channels\":{},\"overlap_len\":{},\"overlap_abs_sum\":{},\"overlap_first8\":[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]}} ,\"timestamp\":{}}}\n",
-                    packet_idx,
-                    coded_channels,
-                    overlap_tail.len(),
-                    ovl_sum,
-                    overlap_tail.first().copied().unwrap_or(0.0),
-                    overlap_tail.get(1).copied().unwrap_or(0.0),
-                    overlap_tail.get(2).copied().unwrap_or(0.0),
-                    overlap_tail.get(3).copied().unwrap_or(0.0),
-                    overlap_tail.get(4).copied().unwrap_or(0.0),
-                    overlap_tail.get(5).copied().unwrap_or(0.0),
-                    overlap_tail.get(6).copied().unwrap_or(0.0),
-                    overlap_tail.get(7).copied().unwrap_or(0.0),
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         if packet_idx == 905 {
             let post_imdct_abs: f32 = base_synth.iter().map(|x| x.abs()).sum();
@@ -2745,34 +2305,6 @@ impl CeltDecoder {
                         .map(|x| x.abs())
                         .sum();
                 }
-                // #region agent log
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let line = format!(
-                        "{{\"sessionId\":\"4200c5\",\"runId\":\"run-precomb-chunk-scan\",\"hypothesisId\":\"H23\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:1018\",\"message\":\"precomb_chunk_abs\",\"data\":{{\"packet_idx\":{},\"chunk_size\":{},\"chunk_abs\":[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}],\"total_abs\":{}}},\"timestamp\":{}}}\n",
-                        packet_idx,
-                        chunk,
-                        chunk_abs[0],
-                        chunk_abs[1],
-                        chunk_abs[2],
-                        chunk_abs[3],
-                        chunk_abs[4],
-                        chunk_abs[5],
-                        chunk_abs[6],
-                        chunk_abs[7],
-                        postfilter_before_abs,
-                        ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-                // #endregion
             }
         }
         let pf_period = self.postfilter_period.max(COMBFILTER_MINPERIOD as i32) as usize;
@@ -2913,38 +2445,6 @@ impl CeltDecoder {
                     post_prefix_csv.push_str(&format!("{i}:{:.6}", self.decode_mem[out_start + i]));
                 }
             }
-            // #region agent log
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"4200c5\",\"runId\":\"run-postfilter-apply\",\"hypothesisId\":\"H19\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:980\",\"message\":\"comb_filter_applied\",\"data\":{{\"packet_idx\":{},\"lm\":{},\"postfilter_pitch\":{},\"postfilter_gain\":{},\"postfilter_tapset\":{},\"state_pitch\":{},\"state_gain\":{},\"state_tapset\":{},\"pre_abs_sum\":{},\"post_abs_sum\":{},\"pre_s163\":{},\"post_s163\":{},\"post_win_csv\":\"{}\",\"post_win2_csv\":\"{}\",\"post_prefix_csv\":\"{}\"}},\"timestamp\":{}}}\n",
-                    packet_idx,
-                    lm,
-                    postfilter_pitch,
-                    postfilter_gain,
-                    decoded_tapset,
-                    pf_period,
-                    self.postfilter_gain,
-                    self.postfilter_tapset,
-                    postfilter_before_abs,
-                    postfilter_after_abs,
-                    pre_s163,
-                    post_s163,
-                    post_win_csv,
-                    post_win2_csv,
-                    post_prefix_csv,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-            // #endregion
         }
         if packet_idx == 905 {
             let post_comb = &self.decode_mem[out_start..out_start + frame_size_48k];
@@ -3324,23 +2824,6 @@ impl CeltDecoder {
                         win2_csv.push_str(&format!("{i}:{:.6}:{si}", ch_synth[i]));
                     }
                 }
-                // #region agent log
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-bea564.log")
-                {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let line = format!(
-                        "{{\"sessionId\":\"4200c5\",\"runId\":\"run-deemph-scan\",\"hypothesisId\":\"H26\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:1110\",\"message\":\"deemph_window_packet0\",\"data\":{{\"packet_idx\":{},\"channel\":{},\"window_csv\":\"{}\",\"window2_csv\":\"{}\"}},\"timestamp\":{}}}\n",
-                        packet_idx, ch, win_csv, win2_csv, ts
-                    );
-                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-                }
-                // #endregion
             }
             self.write_output_channel_i16(out, &ch_synth, ch, accum)?;
             if packet_idx == 6 && ch == 0 {
@@ -3372,31 +2855,6 @@ impl CeltDecoder {
             }
         }
 
-        if packet_idx == 38 {
-            // #region agent log H103
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/Users/tadeusz/Opus/Rasopus/.cursor/debug-9a4e1c.log")
-            {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let line = format!(
-                    "{{\"sessionId\":\"9a4e1c\",\"runId\":\"tv09-pkt38-celt-stage\",\"hypothesisId\":\"H103\",\"location\":\"crates/opus-decoder/src/celt/mod.rs:3300\",\"message\":\"pkt38_before_final_range\",\"data\":{{\"tell\":{},\"tell_frac\":{},\"rng\":{},\"seed\":{},\"is_transient\":{},\"anti_collapse_on\":{},\"lm\":{}}},\"timestamp\":{}}}\n",
-                    ec.tell(),
-                    ec.tell_frac(),
-                    ec.rng(),
-                    self.rng_seed,
-                    is_transient,
-                    anti_collapse_on,
-                    lm,
-                    ts
-                );
-                let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-            }
-        }
         self.final_range = ec.final_range();
         if packet_idx < 5 {
             debug_trace!(

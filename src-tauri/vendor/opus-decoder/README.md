@@ -1,3 +1,6 @@
+> This copy is vendored in viby from opus-decoder 0.1.1. The only source change is
+> removing leftover debug logging that opened files while decoding.
+
 # opus-decoder
 
 [![Crates.io](https://img.shields.io/crates/v/opus-decoder.svg)](https://crates.io/crates/opus-decoder)
