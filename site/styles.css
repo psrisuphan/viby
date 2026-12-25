@@ -14,7 +14,6 @@
   --graphite: #0e0f11;
   --plate: #1a1c1f;
   --bone: #eef1ea;
-  --mist: #a9afad;
   --vinyl: #79ec83;
   --gutter: clamp(20px, 4.4vw, 72px);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
@@ -418,10 +417,6 @@ h1 {
     var(--c),
     color-mix(in oklab, var(--c), #0e0f11 72%) 78%
   );
-}
-
-.room i:first-child {
-  display: none;
 }
 
 .captions {

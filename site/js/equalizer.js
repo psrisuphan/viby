@@ -105,7 +105,6 @@
       h.focus({ preventScroll: true });
       h.setPointerCapture(event.pointerId);
       h.classList.add("is-held");
-      root.classList.add("is-touched");
     });
     h.addEventListener("pointermove", (event) => {
       if (!h.hasPointerCapture(event.pointerId)) return;
@@ -131,7 +130,6 @@
       else if (event.key === "End") set(i, LIMIT);
       else return;
       event.preventDefault();
-      root.classList.add("is-touched");
     });
     return h;
   });
@@ -152,7 +150,6 @@
         goal[i] = v;
       });
       markPreset(name);
-      root.classList.add("is-touched");
       wake();
     });
     presetBox.append(b);
@@ -405,7 +402,6 @@
     playing = next;
     button.setAttribute("aria-pressed", String(playing));
     button.lastElementChild.textContent = playing ? "Pause" : "Play the loop";
-    root.classList.toggle("is-playing", playing);
     if (playing) {
       start().catch(() => toggle(false));
       wake();

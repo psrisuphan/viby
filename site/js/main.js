@@ -373,9 +373,9 @@
     }
 
     const fade = 1 - soft(span(p, 0.93, 1));
-    rooms[1].style.opacity = String(t1 * fade);
-    rooms[2].style.opacity = String(t2 * fade);
-    rooms[3].style.opacity = String(t3 * fade);
+    rooms[0].style.opacity = String(t1 * fade);
+    rooms[1].style.opacity = String(t2 * fade);
+    rooms[2].style.opacity = String(t3 * fade);
 
     const marks = calm.matches
       ? [0, 0.225, 0.49, 0.74, 9]
