@@ -528,6 +528,35 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
 
+for (const [job, jobName, guard] of [
+  [rustBlock, "Rust job", undefined],
+  [packageBlock, "package job", "runner.os == 'Linux'"],
+]) {
+  const install = splitSteps(block(job, "steps", 4)).filter((step) =>
+    /^ {8}uses: \.\/\.github\/actions\/install-linux-deps$/m.test(step),
+  );
+  assert.equal(
+    install.length,
+    1,
+    `${jobName} must install Linux packages through the composite action`,
+  );
+  assert.equal(field(install[0], "if", 8), guard);
+}
+assert.doesNotMatch(
+  workflow,
+  /apt-get/,
+  "Linux packages must come from scripts/install-linux-deps.sh",
+);
+const linuxDepsAction = readFileSync(
+  ".github/actions/install-linux-deps/action.yml",
+  "utf8",
+);
+assert.match(
+  linuxDepsAction,
+  /uses: actions\/cache@[^\n]+\n\s+if: github\.ref_type != 'tag'\n/,
+  "release tags must install fresh Linux packages",
+);
+
 // Job level matters: rust-cache keys on CARGO_* only if its own step sees them.
 const packageEnv = block(packageBlock, "env", 4);
 const shipsBundle =
