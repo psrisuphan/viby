@@ -109,15 +109,20 @@ export default function PeqBandRow({
         className="eq-band-row-val eq-peq-val-q"
       />
 
-      {/* Bypass */}
-      <div className="eq-band-row-bypass-wrap">
+      {/* On / bypassed */}
+      <div className="eq-band-row-enabled-wrap">
         <input
           type="checkbox"
           className="eq-peq-check"
           checked={band.enabled}
           disabled={disabled}
           onChange={(e) => onChange({ enabled: e.target.checked })}
-          title="Enable / bypass"
+          aria-label={`Parametric EQ band ${index + 1} on`}
+          title={
+            band.enabled
+              ? "Band is on. Clear to bypass it."
+              : "Band is bypassed. Tick to turn it on."
+          }
         />
       </div>
 

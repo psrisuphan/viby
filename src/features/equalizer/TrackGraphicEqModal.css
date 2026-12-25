@@ -11,6 +11,13 @@
   pointer-events: auto;
 }
 
+/* Own stacking context so the shared dialog sits above the popover. */
+.track-eq-confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-player-eq-modal) + 1);
+}
+
 .track-eq-popover {
   position: absolute;
   width: min(500px, calc(100vw - 24px));
