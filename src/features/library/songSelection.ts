@@ -13,7 +13,9 @@ export type SelectionMode = "replace" | "toggle" | "range" | "add-range";
 export type SongRowKeyAction =
   | { type: "move"; index: number; extend: boolean }
   | { type: "play" }
-  | { type: "toggle" };
+  | { type: "toggle" }
+  | { type: "remove" }
+  | { type: "reorder"; delta: -1 | 1 };
 
 /** Cmd on macOS (Ctrl+click opens the context menu there), Ctrl elsewhere. */
 function hasPlatformModifier(
@@ -50,9 +52,24 @@ export function getSongRowKeyAction(
   targetIsRow: boolean,
   index: number,
   modifiers: SelectionModifiers,
+  { canRemove = false, canReorder = false } = {},
 ): SongRowKeyAction | null {
-  if (!targetIsRow || modifiers.altKey) return null;
+  if (!targetIsRow) return null;
   const hasCommandModifier = modifiers.ctrlKey || modifiers.metaKey;
+  if (modifiers.altKey) {
+    if (!canReorder || hasCommandModifier || modifiers.shiftKey) return null;
+    if (key === "ArrowUp") return { type: "reorder", delta: -1 };
+    if (key === "ArrowDown") return { type: "reorder", delta: 1 };
+    return null;
+  }
+  if (
+    canRemove &&
+    (key === "Delete" || key === "Backspace") &&
+    !hasCommandModifier &&
+    !modifiers.shiftKey
+  ) {
+    return { type: "remove" };
+  }
   if (key === "ArrowDown" && !hasCommandModifier) {
     return { type: "move", index: index + 1, extend: modifiers.shiftKey };
   }

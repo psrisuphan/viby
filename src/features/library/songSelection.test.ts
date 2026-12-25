@@ -51,6 +51,21 @@ describe("song selection", () => {
     }
   });
 
+  it("maps remove and reorder keys only where they are allowed", () => {
+    const allowed = { canRemove: true, canReorder: true };
+    for (const key of ["Delete", "Backspace"]) {
+      expect(getSongRowKeyAction(key, true, 2, none, allowed)).toEqual({
+        type: "remove",
+      });
+      expect(getSongRowKeyAction(key, false, 2, none, allowed)).toBeNull();
+      expect(getSongRowKeyAction(key, true, 2, none)).toBeNull();
+    }
+    expect(getSongRowKeyAction("ArrowUp", true, 2, alt, allowed)).toEqual({
+      type: "reorder",
+      delta: -1,
+    });
+  });
+
   it("uses Cmd on macOS and Ctrl elsewhere", () => {
     expect(getClickSelectionMode(none, "macos")).toBe("replace");
     expect(getClickSelectionMode(shift, "macos")).toBe("range");

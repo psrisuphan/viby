@@ -158,6 +158,26 @@
   opacity: 1;
 }
 
+.song-row.dragging {
+  opacity: 0.4;
+}
+
+.song-drag-ghost {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 280px;
+  height: 100%;
+  margin-left: var(--space-3xl);
+  padding-inline: var(--space-lg);
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  box-shadow: var(--shadow-md);
+}
+
 /* Columns */
 .col-play {
   display: flex;
