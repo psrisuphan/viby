@@ -722,10 +722,13 @@ impl AudioPlayer {
         Ok(())
     }
 
+    /// User requests go through `playback::controls`, which also covers a play
+    /// that is still opening. Must not take the player state lock.
     pub fn pause(&self) {
         self.send(AudioCommand::Pause);
     }
 
+    /// See [`Self::pause`].
     pub fn resume(&self) {
         self.send(AudioCommand::Resume);
     }

@@ -37,7 +37,7 @@ fn stale_play_does_not_load_or_commit_after_queue_edit_or_stop() {
         }
         let mut loaded = false;
         let result = tickets
-            .commit_source_with_load(pending, || -> Result<(), ()> {
+            .commit_source_with_load(pending, |_| -> Result<(), ()> {
                 loaded = true;
                 Ok(())
             })
@@ -75,7 +75,7 @@ fn load_commit_blocks_concurrent_stop_or_queue_edit_issuance() {
         let play_tickets = Arc::clone(&tickets);
         let play = thread::spawn(move || {
             let loaded = play_tickets
-                .commit_source_with_load(pending, || -> Result<(), ()> {
+                .commit_source_with_load(pending, |_| -> Result<(), ()> {
                     load_entered_tx.send(()).unwrap();
                     release_load_rx.recv().unwrap();
                     Ok(())

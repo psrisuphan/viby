@@ -427,7 +427,7 @@ pub async fn play_album(
 #[tauri::command]
 #[specta::specta]
 pub fn pause(player: State<'_, AudioPlayer>) {
-    player.pause();
+    controls::pause_playback(&player);
 }
 
 /// Resume playback after pausing.
@@ -435,7 +435,7 @@ pub fn pause(player: State<'_, AudioPlayer>) {
 #[tauri::command]
 #[specta::specta]
 pub fn resume(player: State<'_, AudioPlayer>) {
-    player.resume();
+    controls::resume_playback(&player);
 }
 
 /// Stop playback and clear the current track.
