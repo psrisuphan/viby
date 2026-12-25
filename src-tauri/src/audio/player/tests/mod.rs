@@ -237,10 +237,11 @@ fn media_artwork_disk_cache_is_bounded() {
         std::fs::write(dir.join(format!("{index}.jpg")), [index]).unwrap();
     }
 
-    prune_artwork_files(&dir, 2, u64::MAX);
+    let keep = dir.join("3.jpg");
+    prune_artwork_files(&dir, &keep, 2, u64::MAX);
 
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-    prune_artwork_files(&dir, usize::MAX, 1);
+    prune_artwork_files(&dir, &keep, usize::MAX, 1);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }

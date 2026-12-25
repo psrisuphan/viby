@@ -1,6 +1,6 @@
 use super::{
     FileUriPrefix, MetadataQueue, NativeMetadataWorker, build_file_uri, path_to_file_uri,
-    publish_metadata_if_current,
+    prune_artwork_files, publish_metadata_if_current, store_artwork_file,
 };
 use crate::models::Track;
 
@@ -183,4 +183,83 @@ fn poison_mutex<T>(mutex: &std::sync::Mutex<T>) {
         let _guard = mutex.lock().unwrap();
         panic!("poison mutex");
     }));
+}
+
+struct ArtworkDir(std::path::PathBuf);
+
+impl ArtworkDir {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("viby-media-artwork-{}", uuid::Uuid::new_v4())))
+    }
+
+    fn file_count(&self) -> usize {
+        std::fs::read_dir(&self.0).unwrap().count()
+    }
+}
+
+impl Drop for ArtworkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn changed_cover_gets_a_new_file_and_identical_covers_share_one() {
+    let dir = ArtworkDir::new();
+    let old = store_artwork_file(&dir.0, b"old cover", "jpg").unwrap();
+    // Same length, so only the content can tell them apart.
+    let new = store_artwork_file(&dir.0, b"new cover", "jpg").unwrap();
+    assert_ne!(old, new);
+    assert_eq!(std::fs::read(&old).unwrap(), b"old cover");
+    assert_eq!(std::fs::read(&new).unwrap(), b"new cover");
+
+    let modified = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let file = std::fs::File::options().write(true).open(&new).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    assert_eq!(
+        store_artwork_file(&dir.0, b"new cover", "jpg").unwrap(),
+        new
+    );
+    // An untouched timestamp shows the file was reused, not rewritten.
+    assert_eq!(
+        std::fs::metadata(&new).unwrap().modified().unwrap(),
+        modified
+    );
+    // No temporary file is left behind either.
+    assert_eq!(dir.file_count(), 2);
+}
+
+#[test]
+fn truncated_cover_is_written_again() {
+    let dir = ArtworkDir::new();
+    let path = store_artwork_file(&dir.0, b"complete cover", "png").unwrap();
+    std::fs::write(&path, b"comp").unwrap();
+
+    assert_eq!(
+        store_artwork_file(&dir.0, b"complete cover", "png").unwrap(),
+        path
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"complete cover");
+}
+
+#[test]
+fn storing_a_cover_prunes_old_files_but_keeps_the_returned_one() {
+    let dir = ArtworkDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    // Make every other file look newer than the one about to be stored.
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3_600);
+    for index in 0..100 {
+        let file = std::fs::File::create(dir.0.join(format!("{index}.jpg"))).unwrap();
+        file.set_modified(future).unwrap();
+    }
+
+    let path = store_artwork_file(&dir.0, b"cover", "jpg").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"cover");
+    assert_eq!(dir.file_count(), 96);
+
+    // Even a cover that exceeds the byte limit by itself is kept.
+    prune_artwork_files(&dir.0, &path, 96, 1);
+    assert!(path.exists());
+    assert_eq!(dir.file_count(), 1);
 }
