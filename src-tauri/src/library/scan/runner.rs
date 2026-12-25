@@ -41,9 +41,11 @@ fn spawn_scan_task<I, O, W>(
 /// fixed-size batches that delay fast results behind earlier slow files.
 /// Dropping this future drops the JoinSet, so queued work is not submitted
 /// after cancellation and at most `worker_count` jobs remain in flight.
+/// A worker that panics is reported as an error naming `worker_label`.
 pub(crate) async fn run_bounded_scan_tasks<J, I, O, W, C>(
     jobs: J,
     worker_count: usize,
+    worker_label: &str,
     worker: W,
     mut on_result: C,
 ) where
@@ -83,7 +85,7 @@ pub(crate) async fn run_bounded_scan_tasks<J, I, O, W, C>(
                 let path = task_paths
                     .remove(&error.id())
                     .unwrap_or_else(|| "unknown scan file".to_string());
-                on_result(path, Err(format!("Metadata worker failed: {error}")));
+                on_result(path, Err(format!("{worker_label} failed: {error}")));
             }
         }
 
@@ -253,6 +255,7 @@ where
     run_bounded_scan_tasks(
         jobs,
         worker_count,
+        "Metadata worker",
         move |candidate| {
             let _guard = worker_guard.clone();
             metadata::extract_metadata_no_artwork(&candidate.path).map(|meta| (candidate, meta))
