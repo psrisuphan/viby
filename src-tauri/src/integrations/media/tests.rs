@@ -1,8 +1,13 @@
 use super::{
-    FileUriPrefix, MetadataQueue, NativeMetadataWorker, build_file_uri, path_to_file_uri,
-    prune_artwork_files, publish_metadata_if_current, store_artwork_file,
+    FileUriPrefix, MetadataQueue, NativeMetadataWorker, apply_metadata, build_file_uri,
+    latest_track_row, path_to_file_uri, prune_artwork_files, publish_metadata_if_current,
+    store_artwork_file, submit_current_track,
 };
+use crate::audio::player::AudioPlayer;
+use crate::library::database::Database;
 use crate::models::Track;
+use std::sync::{Mutex, TryLockError};
+use std::time::Duration;
 
 fn test_track(title: &str) -> Track {
     Track {
@@ -95,6 +100,81 @@ fn publish_helper_discards_stale_generation_and_publishes_current() {
         titles.push("current")
     });
     assert_eq!(*published.lock().unwrap(), vec!["current"]);
+}
+
+#[test]
+fn refresh_submits_nothing_without_a_loaded_track() {
+    submit_current_track(
+        &Mutex::new(()),
+        || None,
+        |track| panic!("submitted {}", track.id),
+    );
+}
+
+#[test]
+fn refreshed_track_is_not_published_over_a_newer_one() {
+    let controls = Mutex::new(Vec::new());
+    let worker = Mutex::new(MetadataQueue::default());
+    submit_current_track(
+        &controls,
+        || {
+            // Reading before locking would let a newer track be submitted
+            // between the read and this submission.
+            assert!(matches!(controls.try_lock(), Err(TryLockError::WouldBlock)));
+            Some(test_track("old track"))
+        },
+        |track| {
+            worker.lock().unwrap().submit(Some(track));
+        },
+    );
+    let refresh = worker.lock().unwrap().next().unwrap();
+    worker.lock().unwrap().submit(Some(test_track("new track")));
+    let newer = worker.lock().unwrap().next().unwrap();
+
+    for request in [newer, refresh] {
+        publish_metadata_if_current(&controls, &worker, request.generation, |published| {
+            published.push(request.track.unwrap().id);
+        });
+    }
+    assert_eq!(*controls.lock().unwrap(), ["new track"]);
+}
+
+#[test]
+fn metadata_uses_the_latest_library_row() {
+    let db = Database::open(":memory:").unwrap();
+    let played = test_track("track");
+    assert_eq!(latest_track_row(&db, played.clone()).title, "track");
+
+    let mut edited = played.clone();
+    edited.title = "Edited title".into();
+    db.upsert_track(&edited).unwrap();
+    assert_eq!(latest_track_row(&db, played).title, "Edited title");
+}
+
+#[test]
+fn paused_position_is_restored_after_the_metadata_that_resets_it() {
+    let (player, _commands) = AudioPlayer::new_for_test();
+    let track = test_track("track");
+    player.seed_current_track_for_tests(track.clone(), 42.0);
+    let applied = |published: Option<&Track>| {
+        let mut calls = Vec::new();
+        apply_metadata(
+            &mut calls,
+            published,
+            |calls| calls.push(None),
+            || Some(player.get_state()),
+            |calls, playback| calls.push(Some(playback)),
+        );
+        calls
+    };
+
+    let paused = souvlaki::MediaPlayback::Paused {
+        progress: Some(souvlaki::MediaPosition(Duration::from_secs(42))),
+    };
+    assert_eq!(applied(Some(&track)), [None, Some(paused)]);
+    // Another track's position must not be shown for this metadata.
+    assert_eq!(applied(Some(&test_track("replaced"))), [None]);
+    assert_eq!(applied(None), [None]);
 }
 
 fn uri_from_parts(prefix: Option<FileUriPrefix>, parts: &[&str]) -> String {

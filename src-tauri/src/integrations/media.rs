@@ -4,8 +4,9 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 use crate::ArtworkCache;
+use crate::audio::player::{AudioPlayer, media_playback_for};
 use crate::library::database::Database;
-use crate::models::Track;
+use crate::models::{PlaybackState, Track};
 
 #[derive(Default)]
 pub(crate) struct NativeMetadataWorker(Mutex<MetadataQueue>);
@@ -72,6 +73,37 @@ pub(crate) fn queue_metadata(app: &AppHandle, track: Option<Track>) {
     }
 }
 
+/// Republishes the loaded track after its cover or tags may have changed.
+pub(crate) fn refresh_current_metadata(app: &AppHandle) {
+    let (Some(controls), Some(player)) = (
+        app.try_state::<Mutex<souvlaki::MediaControls>>(),
+        app.try_state::<AudioPlayer>(),
+    ) else {
+        return;
+    };
+    submit_current_track(
+        &controls,
+        || player.get_state().current_track,
+        |track| queue_metadata(app, Some(track)),
+    );
+}
+
+/// Reads the current track only after locking controls. The player changes its
+/// track before submitting it under the same lock, so a track that replaces the
+/// one read here is always submitted later and wins.
+pub(crate) fn submit_current_track<C>(
+    controls: &Mutex<C>,
+    current_track: impl FnOnce() -> Option<Track>,
+    submit: impl FnOnce(Track),
+) {
+    let _controls = controls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(track) = current_track() {
+        submit(track);
+    }
+}
+
 fn publish_metadata(app: &AppHandle) {
     let worker = app.state::<NativeMetadataWorker>();
     loop {
@@ -85,6 +117,7 @@ fn publish_metadata(app: &AppHandle) {
         };
         // DB, tag/artwork reads, image decoding and file writes happen off
         // transport and without holding either the queue or controls lock.
+        let track = track.map(|track| latest_track_row(&app.state::<Database>(), track));
         let cover_url = track
             .as_ref()
             .and_then(|track| native_cover_url(app, track));
@@ -92,23 +125,74 @@ fn publish_metadata(app: &AppHandle) {
             continue;
         };
         publish_metadata_if_current(&controls, &worker.0, generation, |controls| {
-            let metadata = track
-                .as_ref()
-                .map_or_else(souvlaki::MediaMetadata::default, |track| {
-                    souvlaki::MediaMetadata {
-                        title: Some(&track.title),
-                        artist: Some(&track.artist),
-                        album: Some(&track.album),
-                        cover_url: cover_url.as_deref(),
-                        duration: Some(std::time::Duration::from_secs_f64(
-                            track.duration_secs.max(0.0),
-                        )),
+            apply_metadata(
+                controls,
+                track.as_ref(),
+                |controls| set_track_metadata(controls, track.as_ref(), cover_url.as_deref()),
+                || {
+                    app.try_state::<AudioPlayer>()
+                        .map(|player| player.get_state())
+                },
+                |controls, playback| {
+                    if let Err(error) = controls.set_playback(playback) {
+                        eprintln!("[Viby] Failed to restore system media playback state: {error}");
                     }
-                });
-            if let Err(error) = controls.set_metadata(metadata) {
-                eprintln!("[Viby] Failed to update system media metadata: {error}");
-            }
+                },
+            );
         });
+    }
+}
+
+/// The player's copy of a track can predate the scan that requested a refresh.
+/// A track without a library row keeps the submitted values.
+fn latest_track_row(db: &Database, track: Track) -> Track {
+    db.get_track(&track.id).ok().flatten().unwrap_or(track)
+}
+
+fn set_track_metadata(
+    controls: &mut souvlaki::MediaControls,
+    track: Option<&Track>,
+    cover_url: Option<&str>,
+) {
+    let metadata = track.map_or_else(souvlaki::MediaMetadata::default, |track| {
+        souvlaki::MediaMetadata {
+            title: Some(&track.title),
+            artist: Some(&track.artist),
+            album: Some(&track.album),
+            cover_url,
+            duration: Some(std::time::Duration::from_secs_f64(
+                track.duration_secs.max(0.0),
+            )),
+        }
+    });
+    if let Err(error) = controls.set_metadata(metadata) {
+        eprintln!("[Viby] Failed to update system media metadata: {error}");
+    }
+}
+
+/// Sets the metadata, then the playback state. On macOS new metadata drops the
+/// elapsed time, and no progress update would restore it while paused. The state
+/// is skipped if the player has moved on, since that track publishes its own.
+fn apply_metadata<C>(
+    controls: &mut C,
+    track: Option<&Track>,
+    set_metadata: impl FnOnce(&mut C),
+    playback_state: impl FnOnce() -> Option<PlaybackState>,
+    set_playback: impl FnOnce(&mut C, souvlaki::MediaPlayback),
+) {
+    set_metadata(controls);
+    let Some(track) = track else {
+        return;
+    };
+    if let Some(state) = playback_state()
+        && state
+            .current_track
+            .is_some_and(|current| current.id == track.id)
+    {
+        set_playback(
+            controls,
+            media_playback_for(state.is_playing, true, state.position_secs),
+        );
     }
 }
 
