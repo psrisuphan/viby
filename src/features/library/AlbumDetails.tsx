@@ -1,5 +1,12 @@
 import { ArrowLeft, Disc, Play, Shuffle } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useUiStore } from "../../app/state/uiStore";
 import {
   getAlbumTracks,
@@ -47,6 +54,11 @@ export default function AlbumDetails({
   const { artworkUrl } = useArtwork(selectedAlbum?.artwork_track_id || null, {
     size: 768,
   });
+
+  // The scroll container is shared with the view this page was opened from.
+  useLayoutEffect(() => {
+    if (albumKey && scrollRef?.current) scrollRef.current.scrollTop = 0;
+  }, [albumKey, scrollRef]);
 
   // Fetch tracks from the backend whenever the selected album changes.
   // This avoids filtering all 1000+ tracks in the frontend store.
@@ -230,6 +242,7 @@ export default function AlbumDetails({
               onSortChange={setSort}
               hideArtwork={true}
               hideAlbumColumn={true}
+              showTrackNumbers={true}
               scrollRef={scrollRef}
             />
           )}

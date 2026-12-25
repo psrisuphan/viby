@@ -13,6 +13,7 @@ import {
   Suspense,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -142,6 +143,12 @@ export default function LibraryView() {
     () => ({ current: scrollElement }),
     [scrollElement],
   );
+
+  // The library views share one scroll container; open the songs at the top.
+  const showsSongs = activeLibraryView === "songs";
+  useLayoutEffect(() => {
+    if (showsSongs && scrollElement) scrollElement.scrollTop = 0;
+  }, [showsSongs, scrollElement]);
 
   const handlePlayAllSongs = () => {
     if (filteredTracks.length === 0) return;

@@ -100,6 +100,8 @@ type SongTableProps = (
   isLibraryEmpty?: boolean;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
+  /** Number rows by album track number instead of list position. */
+  showTrackNumbers?: boolean;
   compact?: boolean;
   scrollRef?: React.RefObject<HTMLElement | null>;
 };
@@ -112,6 +114,7 @@ interface SongRowProps {
   scrollMargin: number;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
+  showTrackNumbers?: boolean;
   loadArtworkPaused?: boolean;
   onPlay: (index: number) => void;
   onContextMenu: (index: number, anchor: ContextMenuAnchor) => void;
@@ -156,6 +159,7 @@ const SongRow = memo(
     scrollMargin,
     hideAlbumColumn,
     hideArtwork,
+    showTrackNumbers,
     loadArtworkPaused,
     onPlay,
     onContextMenu,
@@ -243,7 +247,7 @@ const SongRow = memo(
       >
         <div role="gridcell" className="col-play">
           <span className="track-number">
-            {track.track_number || virtualRow.index + 1}
+            {(showTrackNumbers && track.track_number) || virtualRow.index + 1}
           </span>
           <button
             type="button"
@@ -331,6 +335,7 @@ export default function SongTable({
   isLibraryEmpty = false,
   hideAlbumColumn,
   hideArtwork,
+  showTrackNumbers,
   compact = false,
   scrollRef,
 }: SongTableProps) {
@@ -361,6 +366,7 @@ export default function SongTable({
     playlistRows?.[0]?.id ?? tracks?.[0]?.id ?? null,
   );
   const songRowHadFocusRef = useRef(false);
+  const previousRowsRef = useRef<readonly SongTableRow[]>([]);
   const [tracksForPlaylist, setTracksForPlaylist] = useState<Track[] | null>(
     null,
   );
@@ -387,8 +393,9 @@ export default function SongTable({
 
   // Virtualizer for handling large lists (e.g. 20,000+ songs) smoothly
   const [scrollMargin, setScrollMargin] = useState(0);
+  const isEmpty = visibleRows.length === 0;
   useLayoutEffect(() => {
-    if (!scrollRef?.current || !parentRef.current || !bodyRef.current) return;
+    if (isEmpty || !scrollRef?.current || !parentRef.current) return;
     const update = () => {
       if (!bodyRef.current) return;
       const listTop = bodyRef.current.getBoundingClientRect().top;
@@ -399,7 +406,7 @@ export default function SongTable({
     const observer = new ResizeObserver(update);
     observer.observe(parentRef.current);
     return () => observer.disconnect();
-  }, [scrollRef]);
+  }, [scrollRef, isEmpty]);
 
   const rowHeight = compact ? 36 : 48;
   const rowVirtualizer = useVirtualizer({
@@ -434,6 +441,15 @@ export default function SongTable({
   }, [rowHeight, rowVirtualizer, scrollMargin, scrollRef]);
 
   useLayoutEffect(() => {
+    const previousRows = previousRowsRef.current;
+    previousRowsRef.current = visibleRows;
+    const isFirstRender = previousRows.length === 0;
+    if (
+      previousRows.length === visibleRows.length &&
+      previousRows.every((row, index) => row.id === visibleRows[index].id)
+    ) {
+      return;
+    }
     const visibleIds = new Set(visibleRows.map((row) => row.id));
     setSelection((current) => {
       const selectedIds = new Set(
@@ -455,16 +471,19 @@ export default function SongTable({
       songRowHadFocusRef.current = false;
       return;
     }
-    const preservedIndex = visibleRows.findIndex(
-      (row) => row.id === focusedRowIdRef.current,
-    );
+    const preservedIndex = isFirstRender
+      ? 0
+      : visibleRows.findIndex((row) => row.id === focusedRowIdRef.current);
     const nextIndex = Math.max(0, preservedIndex);
     focusedRowIdRef.current = visibleRows[nextIndex].id;
     setFocusedRowIndex(nextIndex);
     pendingFocusIndexRef.current = songRowHadFocusRef.current
       ? nextIndex
       : null;
-    rowVirtualizer.scrollToIndex(nextIndex, { align: "center" });
+    // On first render this would scroll an album or artist header away.
+    if (!isFirstRender) {
+      rowVirtualizer.scrollToIndex(nextIndex, { align: "center" });
+    }
   }, [visibleRows, rowVirtualizer.scrollToIndex]);
 
   useLayoutEffect(() => {
@@ -839,7 +858,7 @@ export default function SongTable({
     );
   };
 
-  if (visibleRows.length === 0) {
+  if (isEmpty) {
     return (
       <div
         className={`empty-state${isLibraryEmpty ? " empty-library-state" : ""}`}
@@ -865,11 +884,12 @@ export default function SongTable({
 
   return (
     <div
-      className={`song-table-container${compact ? " song-table-container--compact" : ""}`}
+      className={`song-table-container${compact ? " song-table-container--compact" : ""}${hideAlbumColumn ? " song-table-container--no-album" : ""}`}
       ref={parentRef}
     >
       <div
         role="grid"
+        className="song-table-grid"
         aria-label="Songs"
         aria-multiselectable="true"
         aria-rowcount={visibleRows.length + 1}
@@ -907,6 +927,7 @@ export default function SongTable({
                 scrollMargin={scrollMargin}
                 hideAlbumColumn={hideAlbumColumn}
                 hideArtwork={hideArtwork}
+                showTrackNumbers={showTrackNumbers}
                 loadArtworkPaused={loadArtworkPaused}
                 onPlay={handlePlay}
                 onContextMenu={handleContextMenu}

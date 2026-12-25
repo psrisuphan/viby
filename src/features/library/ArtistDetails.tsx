@@ -1,5 +1,5 @@
 import { ArrowLeft, Mic2, Play, Shuffle } from "lucide-react";
-import { type RefObject, useMemo } from "react";
+import { type RefObject, useLayoutEffect, useMemo } from "react";
 import { useUiStore } from "../../app/state/uiStore";
 import { playTracks as playTracksAtomic } from "../../infrastructure/ipc/tauri";
 import { useArtwork } from "../../shared/hooks/useArtwork";
@@ -21,7 +21,13 @@ export default function ArtistDetails({
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const tracks = useLibraryStore((s) => s.tracks);
   const albums = useLibraryStore((s) => s.albums);
-  const [sort, setSort] = useTrackSort(selectedArtist?.name);
+  const artistName = selectedArtist?.name;
+  const [sort, setSort] = useTrackSort(artistName);
+
+  // The scroll container is shared with the view this page was opened from.
+  useLayoutEffect(() => {
+    if (artistName && scrollRef?.current) scrollRef.current.scrollTop = 0;
+  }, [artistName, scrollRef]);
 
   const artistTracks = useMemo(() => {
     if (!selectedArtist) return [];
