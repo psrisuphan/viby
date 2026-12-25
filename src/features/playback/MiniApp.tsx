@@ -1,5 +1,6 @@
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useState } from "react";
+import { useGlobalShortcuts } from "../../app/lifecycle/useGlobalShortcuts";
 import { useUnhandledActionRejection } from "../../app/lifecycle/useUnhandledActionRejection";
 import { useUiStore } from "../../app/state/uiStore";
 import { leaveMiniPlayer } from "../../infrastructure/ipc/tauri";
@@ -18,6 +19,7 @@ const MINI_QUEUE_SIZE = new LogicalSize(420, 500);
 export default function MiniApp() {
   usePlayerSync();
   useThemeStorageSync();
+  useGlobalShortcuts({ search: false });
   useUnhandledActionRejection();
   const isQueueOpen = useUiStore((s) => s.isQueueOpen);
   const [isExiting, setIsExiting] = useState(false);
