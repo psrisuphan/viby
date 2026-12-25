@@ -84,21 +84,18 @@ describe("SongTable memoized rows", () => {
     );
     artworkIds.length = 0;
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Apple" }));
+    const rowA = screen.getByRole("row", { name: /Apple/ });
+    const rowB = screen.getByRole("row", { name: /Bravo/ });
+    fireEvent.click(rowA);
 
     expect(artworkIds).toEqual(["a"]);
-    expect(
-      screen.getByRole<HTMLInputElement>("checkbox", { name: "Select Apple" })
-        .checked,
-    ).toBe(true);
+    expect(rowA.getAttribute("aria-selected")).toBe("true");
+    expect(rowB.getAttribute("aria-selected")).toBe("false");
 
     artworkIds.length = 0;
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Apple" }));
+    fireEvent.click(rowA, { ctrlKey: true });
 
     expect(artworkIds).toEqual(["a"]);
-    expect(
-      screen.getByRole<HTMLInputElement>("checkbox", { name: "Select Apple" })
-        .checked,
-    ).toBe(false);
+    expect(rowA.getAttribute("aria-selected")).toBe("false");
   });
 });

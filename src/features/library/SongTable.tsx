@@ -1,4 +1,27 @@
-import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+// biome-ignore-all lint/a11y/useSemanticElements: virtual rows are absolutely positioned, which <table> elements do not support
+// biome-ignore-all lint/a11y/useFocusableInteractive: each row is one roving tab stop, so its cells and the header row are not
+import {
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  type DraggableSyntheticListeners,
+  DragOverlay,
+  MouseSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import {
+  defaultRangeExtractor,
+  type Range,
+  useVirtualizer,
+  type VirtualItem,
+} from "@tanstack/react-virtual";
 import {
   ArrowUpToLine,
   Disc,
@@ -6,6 +29,7 @@ import {
   Info,
   ListMusic,
   ListPlus,
+  ListX,
   Mic2,
   Play,
   X,
@@ -18,13 +42,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { useUiStore } from "../../app/state/uiStore";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
 import {
   addToQueue,
   addToQueueNext,
   addTracksToQueue,
-  playTrack,
+  addTracksToQueueNext,
+  playTracks,
   revealTrackInFolder,
 } from "../../infrastructure/ipc/tauri";
 import ContextMenu, {
@@ -44,17 +70,20 @@ import { usePlayerStore } from "../playback/playerStore";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import { findTrackAlbum } from "./findTrackAlbum";
 import { useLibraryStore } from "./libraryStore";
+import { moveRowsBy, moveRowsTo } from "./reorderRows";
 import { revealTrackWithFeedback } from "./revealTrack";
 import {
+  getClickSelectionMode,
   getSelectedTracksInVisibleOrder,
   getSongRowKeyAction,
-  type SelectionModifiers,
+  isSelectAllShortcut,
+  type SelectionMode,
   updateSongSelection,
 } from "./songSelection";
 import {
   createTrackComparator,
   cycleSort,
-  type SortDirection,
+  type TrackSort,
   type TrackSortField,
 } from "./sortTracks";
 import TrackMetadataModal from "./TrackMetadataModal";
@@ -64,22 +93,57 @@ function isInteractiveSongRowTarget(target: EventTarget): boolean {
   return (
     target instanceof Element &&
     target.closest(
-      'button, input, select, textarea, a[href], [role="button"], [role="checkbox"], [contenteditable="true"]',
+      'button, input, select, textarea, a[href], [role="button"], [contenteditable="true"]',
     ) !== null
   );
 }
 
+interface SongSelectionState {
+  selectedIds: ReadonlySet<string>;
+  /** Fixed end of Shift ranges. */
+  anchorId: string | null;
+}
+
+const EMPTY_SELECTION: SongSelectionState = {
+  selectedIds: new Set(),
+  anchorId: null,
+};
+
+type SongTableRow = Pick<PlaylistEntry, "id" | "track">;
+
+// Row reordering is announced by the table's own status region.
+const SILENT_DRAG_ACCESSIBILITY = {
+  announcements: {
+    onDragStart: () => undefined,
+    onDragOver: () => undefined,
+    onDragEnd: () => undefined,
+    onDragCancel: () => undefined,
+  },
+};
+
 type SongTableProps = (
-  | { tracks: readonly Track[]; playlistRows?: never }
   | {
-      playlistRows: readonly Pick<PlaylistEntry, "id" | "track">[];
+      tracks: readonly Track[];
+      playlistRows?: never;
+      onRemoveRows?: never;
+      onReorderRows?: never;
+    }
+  | {
+      playlistRows: readonly SongTableRow[];
       tracks?: never;
+      onRemoveRows?: (entryIds: string[]) => void;
+      /** Receives every entry ID in its new order. */
+      onReorderRows?: (entryIds: string[]) => void;
     }
 ) & {
-  defaultSort?: { field: TrackSortField; direction: SortDirection } | null;
+  /** Pass with `onSortChange` when the parent also needs the order on screen. */
+  sort?: TrackSort | null;
+  onSortChange?: (sort: TrackSort | null) => void;
   isLibraryEmpty?: boolean;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
+  /** Number rows by album track number instead of list position. */
+  showTrackNumbers?: boolean;
   compact?: boolean;
   scrollRef?: React.RefObject<HTMLElement | null>;
 };
@@ -89,25 +153,28 @@ interface SongRowProps {
   isCurrent: boolean;
   isPlaying: boolean;
   virtualRow: VirtualItem;
-  totalTracks: number;
   scrollMargin: number;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
+  showTrackNumbers?: boolean;
   loadArtworkPaused?: boolean;
-  onPlay: (track: Track) => void;
-  onContextMenu: (track: Track, anchor: ContextMenuAnchor) => void;
-  onSelect: (
-    index: number,
-    checked: boolean,
-    modifiers: SelectionModifiers,
-  ) => void;
-  onMoveFocus: (index: number) => void;
+  onPlay: (index: number) => void;
+  onContextMenu: (index: number, anchor: ContextMenuAnchor) => void;
+  onSelect: (index: number, mode: SelectionMode) => void;
+  onMove: (fromIndex: number, toIndex: number, extend: boolean) => void;
   onFocusRow: (index: number) => void;
   onBlurRow: (relatedTarget: EventTarget | null) => void;
   selected: boolean;
   focused: boolean;
   onAlbumClick?: (track: Track) => void;
   onArtistClick?: (track: Track) => void;
+  onRemove?: () => void;
+  onReorder?: (index: number, delta: -1 | 1) => void;
+  dragRef?: (element: HTMLElement | null) => void;
+  dragListeners?: DraggableSyntheticListeners;
+  dragOffset?: number;
+  dragTransition?: string;
+  isDragging?: boolean;
 }
 
 const addedDateFormatter = new Intl.DateTimeFormat("en", {
@@ -138,21 +205,28 @@ const SongRow = memo(
     isCurrent,
     isPlaying,
     virtualRow,
-    totalTracks,
     scrollMargin,
     hideAlbumColumn,
     hideArtwork,
+    showTrackNumbers,
     loadArtworkPaused,
     onPlay,
     onContextMenu,
     onSelect,
-    onMoveFocus,
+    onMove,
     onFocusRow,
     onBlurRow,
     selected,
     focused,
     onAlbumClick,
     onArtistClick,
+    onRemove,
+    onReorder,
+    dragRef,
+    dragListeners,
+    dragOffset,
+    dragTransition,
+    isDragging,
   }: SongRowProps) => {
     const { artworkUrl } = useArtwork(!hideArtwork ? track.id : null, {
       paused: loadArtworkPaused,
@@ -160,19 +234,30 @@ const SongRow = memo(
     });
 
     return (
-      <li
-        className={`song-row ${isCurrent ? "active" : ""}${selected ? " selected" : ""}`}
+      <div
+        role="row"
+        ref={dragRef}
+        {...dragListeners}
+        className={`song-row ${isCurrent ? "active" : ""}${selected ? " selected" : ""}${isDragging ? " dragging" : ""}`}
         style={{
           position: "absolute",
-          top: 0,
+          // Not a transform: WebKit misreports rects of stacked transforms,
+          // which breaks drag collision detection (see QueuePanel).
+          top: `${virtualRow.start - scrollMargin}px`,
           left: 0,
           width: "100%",
           height: `${virtualRow.size}px`,
-          transform: `translateY(${virtualRow.start - scrollMargin}px)`,
+          transform:
+            dragOffset === undefined
+              ? undefined
+              : `translateY(${dragOffset}px)`,
+          transition: dragTransition,
         }}
         data-song-index={virtualRow.index}
-        aria-posinset={virtualRow.index + 1}
-        aria-setsize={totalTracks}
+        // The header is row 1.
+        aria-rowindex={virtualRow.index + 2}
+        aria-selected={selected}
+        aria-keyshortcuts={onReorder && "Alt+ArrowUp Alt+ArrowDown"}
         tabIndex={focused ? 0 : -1}
         onFocus={() => onFocusRow(virtualRow.index)}
         onBlur={(event) => onBlurRow(event.relatedTarget)}
@@ -180,7 +265,7 @@ const SongRow = memo(
           if (event.target === event.currentTarget) {
             const anchor = getKeyboardContextMenuAnchor(event);
             if (anchor) {
-              onContextMenu(track, anchor);
+              onContextMenu(virtualRow.index, anchor);
               return;
             }
           }
@@ -188,43 +273,60 @@ const SongRow = memo(
             event.key,
             event.target === event.currentTarget,
             virtualRow.index,
-            selected,
-            {
-              shiftKey: event.shiftKey,
-              ctrlKey: event.ctrlKey,
-              metaKey: event.metaKey,
-              altKey: event.altKey,
-            },
+            event,
+            { canRemove: !!onRemove, canReorder: !!onReorder },
           );
           if (!action) return;
           event.preventDefault();
-          if (action.type === "move-focus") onMoveFocus(action.index);
-          if (action.type === "play") onPlay(track);
-          if (action.type === "select") {
-            onSelect(virtualRow.index, action.checked, action.modifiers);
+          if (action.type === "move") {
+            onMove(virtualRow.index, action.index, action.extend);
+          }
+          if (action.type === "play") onPlay(virtualRow.index);
+          if (action.type === "toggle") onSelect(virtualRow.index, "toggle");
+          // Holding the key must not eat through the playlist.
+          if (action.type === "remove" && !event.repeat) onRemove?.();
+          if (action.type === "reorder") {
+            onReorder?.(virtualRow.index, action.delta);
           }
         }}
+        onClick={(event) => {
+          const mode = getClickSelectionMode(event, platform);
+          // A plain click on a link or button only runs that control.
+          if (mode === "replace" && isInteractiveSongRowTarget(event.target)) {
+            return;
+          }
+          event.currentTarget.focus({ preventScroll: true });
+          onSelect(virtualRow.index, mode);
+        }}
         onDoubleClick={(event) => {
-          if (isInteractiveSongRowTarget(event.target)) return;
-          onPlay(track);
+          if (
+            isInteractiveSongRowTarget(event.target) ||
+            getClickSelectionMode(event, platform) !== "replace"
+          ) {
+            return;
+          }
+          onPlay(virtualRow.index);
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          onContextMenu(track, {
+          onContextMenu(virtualRow.index, {
             x: event.clientX,
             y: event.clientY,
             returnFocusTo: event.currentTarget,
           });
         }}
       >
-        <div className="col-play">
+        <div role="gridcell" className="col-play">
           <span className="track-number">
-            {track.track_number || virtualRow.index + 1}
+            {(showTrackNumbers && track.track_number) || virtualRow.index + 1}
           </span>
           <button
             type="button"
             className="row-play-btn"
-            onClick={() => onPlay(track)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPlay(virtualRow.index);
+            }}
             aria-label={`Play ${track.title}`}
           >
             <Play size={16} fill="currentColor" />
@@ -237,33 +339,7 @@ const SongRow = memo(
             </div>
           )}
         </div>
-        <div className="col-title truncate" title={track.title}>
-          <input
-            type="checkbox"
-            className="song-select-checkbox"
-            checked={selected}
-            aria-label={`Select ${track.title}`}
-            onChange={(event) => {
-              const nativeEvent = event.nativeEvent as MouseEvent;
-              onSelect(virtualRow.index, event.currentTarget.checked, {
-                shiftKey: nativeEvent.shiftKey,
-                ctrlKey: nativeEvent.ctrlKey,
-                metaKey: nativeEvent.metaKey,
-                altKey: nativeEvent.altKey,
-              });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === " " && event.shiftKey) {
-                event.preventDefault();
-                onSelect(virtualRow.index, true, {
-                  shiftKey: true,
-                  ctrlKey: event.ctrlKey,
-                  metaKey: event.metaKey,
-                  altKey: event.altKey,
-                });
-              }
-            }}
-          />
+        <div role="gridcell" className="col-title truncate" title={track.title}>
           {!hideArtwork && (
             <div className="row-artwork">
               {artworkUrl ? (
@@ -277,52 +353,82 @@ const SongRow = memo(
           )}
           <span>{track.title}</span>
         </div>
-        <button
-          type="button"
-          className="col-artist truncate clickable song-row-navigation"
-          title={track.artist}
-          aria-label={`Go to artist ${track.artist}`}
-          onClick={(e) => {
-            if (onArtistClick) {
-              e.stopPropagation();
-              onArtistClick(track);
-            }
-          }}
-        >
-          {track.artist}
-        </button>
-        {!hideAlbumColumn && (
+        <div role="gridcell" className="col-artist">
           <button
             type="button"
-            className="col-album truncate clickable song-row-navigation"
-            title={track.album}
-            aria-label={`Go to album ${track.album}`}
-            onClick={(e) => {
-              if (onAlbumClick) {
-                e.stopPropagation();
-                onAlbumClick(track);
-              }
+            className="truncate song-row-navigation"
+            title={track.artist}
+            aria-label={`Go to artist ${track.artist}`}
+            onClick={(event) => {
+              if (getClickSelectionMode(event, platform) !== "replace") return;
+              event.stopPropagation();
+              onArtistClick?.(track);
             }}
           >
-            {track.album}
+            {track.artist}
           </button>
+        </div>
+        {!hideAlbumColumn && (
+          <div role="gridcell" className="col-album">
+            <button
+              type="button"
+              className="truncate song-row-navigation"
+              title={track.album}
+              aria-label={`Go to album ${track.album}`}
+              onClick={(event) => {
+                if (getClickSelectionMode(event, platform) !== "replace") {
+                  return;
+                }
+                event.stopPropagation();
+                onAlbumClick?.(track);
+              }}
+            >
+              {track.album}
+            </button>
+          </div>
         )}
-        <div className="col-time">{formatTime(track.duration_secs)}</div>
-        <div className="col-added" title={track.date_added}>
+        <div role="gridcell" className="col-time">
+          {formatTime(track.duration_secs)}
+        </div>
+        <div role="gridcell" className="col-added" title={track.date_added}>
           {formatDateAdded(track.date_added)}
         </div>
-      </li>
+      </div>
     );
   },
 );
 
+/** Separate from SongRow so other lists do not pay for drag and drop. */
+function SortableSongRow({
+  rowId,
+  ...props
+}: SongRowProps & { rowId: string }) {
+  // `attributes` is left out: it would replace the row's role and tab stop.
+  const { setNodeRef, listeners, transform, transition, isDragging } =
+    useSortable({ id: rowId, disabled: !props.onReorder });
+  return (
+    <SongRow
+      {...props}
+      dragRef={setNodeRef}
+      dragListeners={listeners}
+      dragOffset={transform?.y}
+      dragTransition={transition}
+      isDragging={isDragging}
+    />
+  );
+}
+
 export default function SongTable({
   tracks,
   playlistRows,
-  defaultSort = null,
+  onRemoveRows,
+  onReorderRows,
+  sort,
+  onSortChange,
   isLibraryEmpty = false,
   hideAlbumColumn,
   hideArtwork,
+  showTrackNumbers,
   compact = false,
   scrollRef,
 }: SongTableProps) {
@@ -339,36 +445,30 @@ export default function SongTable({
     () => new Map(artists.map((artist) => [artist.name, artist])),
     [artists],
   );
+  const isPlaylist = playlistRows !== undefined;
   const parentRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   const [contextMenu, setContextMenu] = useState<
-    (ContextMenuAnchor & { track: Track }) | null
+    (ContextMenuAnchor & { rows: SongTableRow[] }) | null
   >(null);
-  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(
-    null,
-  );
+  const [selection, setSelection] =
+    useState<SongSelectionState>(EMPTY_SELECTION);
   const [focusedRowIndex, setFocusedRowIndex] = useState(0);
   const pendingFocusIndexRef = useRef<number | null>(null);
-  const pendingSelectionLayoutRef = useRef<{
-    rowIndex: number;
-    rowTop: number;
-    viewport: HTMLElement;
-  } | null>(null);
   const focusedRowIdRef = useRef<string | null>(
     playlistRows?.[0]?.id ?? tracks?.[0]?.id ?? null,
   );
   const songRowHadFocusRef = useRef(false);
+  const previousRowsRef = useRef<readonly SongTableRow[]>([]);
+  const previousSortRef = useRef<TrackSort | null>(null);
   const [tracksForPlaylist, setTracksForPlaylist] = useState<Track[] | null>(
     null,
   );
+  const [moveStatus, setMoveStatus] = useState("");
   const [metadataTrack, setMetadataTrack] = useState<Track | null>(null);
-  const [sortConfig, setSortConfig] = useState<{
-    field: TrackSortField;
-    direction: SortDirection;
-  } | null>(defaultSort);
+  const [localSort, setLocalSort] = useState<TrackSort | null>(null);
+  const sortConfig = sort === undefined ? localSort : sort;
   const visibleRows = useMemo(() => {
     const rows = playlistRows
       ? [...playlistRows]
@@ -389,10 +489,12 @@ export default function SongTable({
 
   // Virtualizer for handling large lists (e.g. 20,000+ songs) smoothly
   const [scrollMargin, setScrollMargin] = useState(0);
+  const isEmpty = visibleRows.length === 0;
   useLayoutEffect(() => {
-    if (!scrollRef?.current || !parentRef.current) return;
+    if (isEmpty || !scrollRef?.current || !parentRef.current) return;
     const update = () => {
-      const listTop = parentRef.current!.getBoundingClientRect().top;
+      if (!bodyRef.current) return;
+      const listTop = bodyRef.current.getBoundingClientRect().top;
       const scrollTop = scrollRef!.current!.getBoundingClientRect().top;
       setScrollMargin(listTop - scrollTop + scrollRef!.current!.scrollTop);
     };
@@ -400,28 +502,81 @@ export default function SongTable({
     const observer = new ResizeObserver(update);
     observer.observe(parentRef.current);
     return () => observer.disconnect();
-  }, [scrollRef]);
+  }, [scrollRef, isEmpty]);
 
+  const rowHeight = compact ? 36 : 48;
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  // Keep the dragged row mounted when it is auto-scrolled out of range.
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const indexes = defaultRangeExtractor(range);
+      const draggedIndex = draggedId
+        ? visibleRows.findIndex((row) => row.id === draggedId)
+        : -1;
+      return draggedIndex < 0 || indexes.includes(draggedIndex)
+        ? indexes
+        : [...indexes, draggedIndex].sort((left, right) => left - right);
+    },
+    [draggedId, visibleRows],
+  );
   const rowVirtualizer = useVirtualizer({
     count: visibleRows.length,
     getItemKey,
     getScrollElement: () => (scrollRef ? scrollRef.current : parentRef.current),
-    estimateSize: () => (compact ? 36 : 48),
+    estimateSize: () => rowHeight,
     overscan: 6,
+    rangeExtractor,
     scrollMargin: scrollRef ? scrollMargin : 0,
+    // Keep keyboard-focused rows clear of the sticky header and floating bar,
+    // which sits above the scroll container's own 24px bottom padding.
+    scrollPaddingStart: compact ? 25 : 33,
+    scrollPaddingEnd: selection.selectedIds.size > 1 ? 88 : 0,
   });
   const virtualItems = rowVirtualizer.getVirtualItems();
   const loadArtworkPaused = !!rowVirtualizer.isScrolling;
 
+  // Switching Artwork/Compact keeps this table mounted, so keep the same songs
+  // in view at the new row height.
+  const measuredRowHeightRef = useRef(rowHeight);
   useLayoutEffect(() => {
+    const previousHeight = measuredRowHeightRef.current;
+    if (previousHeight === rowHeight) return;
+    measuredRowHeightRef.current = rowHeight;
+    rowVirtualizer.measure();
+    const viewport = scrollRef?.current;
+    if (viewport && viewport.scrollTop > scrollMargin) {
+      viewport.scrollTop =
+        scrollMargin +
+        ((viewport.scrollTop - scrollMargin) * rowHeight) / previousHeight;
+    }
+  }, [rowHeight, rowVirtualizer, scrollMargin, scrollRef]);
+
+  useLayoutEffect(() => {
+    const previousRows = previousRowsRef.current;
+    previousRowsRef.current = visibleRows;
+    const sortChanged = previousSortRef.current !== sortConfig;
+    previousSortRef.current = sortConfig;
+    const isFirstRender = previousRows.length === 0;
+    if (
+      previousRows.length === visibleRows.length &&
+      previousRows.every((row, index) => row.id === visibleRows[index].id)
+    ) {
+      return;
+    }
     const visibleIds = new Set(visibleRows.map((row) => row.id));
-    setSelectedRowIds((current) => {
-      const next = new Set([...current].filter((id) => visibleIds.has(id)));
-      return next.size === current.size ? current : next;
+    setSelection((current) => {
+      const selectedIds = new Set(
+        [...current.selectedIds].filter((id) => visibleIds.has(id)),
+      );
+      const anchorId =
+        current.anchorId !== null && visibleIds.has(current.anchorId)
+          ? current.anchorId
+          : null;
+      return selectedIds.size === current.selectedIds.size &&
+        anchorId === current.anchorId
+        ? current
+        : { selectedIds, anchorId };
     });
-    setSelectionAnchorId((current) =>
-      current && visibleIds.has(current) ? current : null,
-    );
     if (visibleRows.length === 0) {
       focusedRowIdRef.current = null;
       pendingFocusIndexRef.current = null;
@@ -429,17 +584,33 @@ export default function SongTable({
       songRowHadFocusRef.current = false;
       return;
     }
-    const preservedIndex = visibleRows.findIndex(
-      (row) => row.id === focusedRowIdRef.current,
-    );
-    const nextIndex = Math.max(0, preservedIndex);
+    const preservedIndex = isFirstRender
+      ? 0
+      : visibleRows.findIndex((row) => row.id === focusedRowIdRef.current);
+    let nextIndex = Math.max(0, preservedIndex);
+    if (isPlaylist && !isFirstRender && preservedIndex < 0) {
+      // The focused entry was removed: continue from the one after it.
+      const removedIndex = previousRows.findIndex(
+        (row) => row.id === focusedRowIdRef.current,
+      );
+      const neighbor = previousRows
+        .slice(Math.max(0, removedIndex))
+        .find((row) => visibleIds.has(row.id));
+      nextIndex = neighbor
+        ? visibleRows.findIndex((row) => row.id === neighbor.id)
+        : visibleRows.length - 1;
+    }
     focusedRowIdRef.current = visibleRows[nextIndex].id;
     setFocusedRowIndex(nextIndex);
     pendingFocusIndexRef.current = songRowHadFocusRef.current
       ? nextIndex
       : null;
-    rowVirtualizer.scrollToIndex(nextIndex, { align: "center" });
-  }, [visibleRows, rowVirtualizer.scrollToIndex]);
+    // On first render this would scroll an album or artist header away, and
+    // after a playlist edit it would move the rows being worked on.
+    if (!isFirstRender && (!isPlaylist || sortChanged)) {
+      rowVirtualizer.scrollToIndex(nextIndex, { align: "center" });
+    }
+  }, [visibleRows, sortConfig, isPlaylist, rowVirtualizer.scrollToIndex]);
 
   useLayoutEffect(() => {
     const pendingIndex = pendingFocusIndexRef.current;
@@ -492,7 +663,9 @@ export default function SongTable({
         (activeElement === document.body ||
           activeElement === document.documentElement ||
           !!activeRow);
-      if (focusWasInSongList && !activeRowIsVisible) fallback.row.focus();
+      if (focusWasInSongList && !activeRowIsVisible) {
+        fallback.row.focus({ preventScroll: true });
+      }
     }
   }, [
     focusedRowIndex,
@@ -501,102 +674,132 @@ export default function SongTable({
     scrollRef,
     rowVirtualizer.scrollToIndex,
   ]);
-  const selectedTracks = useMemo(
-    () =>
-      getSelectedTracksInVisibleOrder(visibleRows, selectedRowIds).map(
-        ({ track }) => track,
-      ),
-    [visibleRows, selectedRowIds],
+  const selectedRows = useMemo(
+    () => getSelectedTracksInVisibleOrder(visibleRows, selection.selectedIds),
+    [visibleRows, selection.selectedIds],
   );
-
-  const captureSelectionLayout = useCallback(
-    (rowIndex: number) => {
-      const row = parentRef.current?.querySelector<HTMLElement>(
-        `[data-song-index="${rowIndex}"]`,
-      );
-      const viewport = scrollRef?.current ?? parentRef.current;
-      if (row && viewport) {
-        pendingSelectionLayoutRef.current = {
-          rowIndex,
-          rowTop: row.getBoundingClientRect().top,
-          viewport,
-        };
-      }
-    },
-    [scrollRef],
-  );
-
-  useLayoutEffect(() => {
-    const pending = pendingSelectionLayoutRef.current;
-    if (!pending) return;
-    pendingSelectionLayoutRef.current = null;
-    const row = parentRef.current?.querySelector<HTMLElement>(
-      `[data-song-index="${pending.rowIndex}"]`,
-    );
-    if (!row || !pending.viewport.isConnected) return;
-    const shift = row.getBoundingClientRect().top - pending.rowTop;
-    if (shift !== 0) pending.viewport.scrollTop += shift;
-  }, [selectedRowIds]);
 
   // Row callbacks stay referentially stable so memo(SongRow) can skip
   // unchanged rows; they read the latest render's state through this ref.
-  const rowStateRef = useRef({
+  const rowState = {
     visibleRows,
-    selectedRowIds,
-    selectionAnchorId,
+    selection,
     rowVirtualizer,
-  });
-  rowStateRef.current = {
-    visibleRows,
-    selectedRowIds,
-    selectionAnchorId,
-    rowVirtualizer,
+    onRemoveRows,
+    onReorderRows,
   };
+  const rowStateRef = useRef(rowState);
+  rowStateRef.current = rowState;
 
-  const handlePlay = useCallback(
-    (track: Track) =>
-      runActionWithFeedback(() => playTrack(track.id), {
-        failureMessage: `Couldn't play "${track.title}".`,
-      }),
+  // Queue the whole list as shown, starting at this row. Rows are addressed by
+  // index because a playlist can hold the same track twice.
+  const handlePlay = useCallback((index: number) => {
+    const { visibleRows: rows } = rowStateRef.current;
+    return runActionWithFeedback(
+      () =>
+        playTracks(
+          rows.map(({ track }) => track.id),
+          index,
+          usePlayerStore.getState().shuffle,
+        ),
+      { failureMessage: `Couldn't play "${rows[index].track.title}".` },
+    );
+  }, []);
+
+  const handleSelect = useCallback((index: number, mode: SelectionMode) => {
+    const {
+      visibleRows: rows,
+      selection: { selectedIds, anchorId },
+    } = rowStateRef.current;
+    const rowId = rows[index].id;
+    setSelection(updateSongSelection(selectedIds, rows, rowId, anchorId, mode));
+    setMoveStatus("");
+    setFocusedRowIndex(index);
+    focusedRowIdRef.current = rowId;
+  }, []);
+
+  const handleMove = useCallback(
+    (fromIndex: number, toIndex: number, extend: boolean) => {
+      const {
+        visibleRows: rows,
+        selection: { selectedIds, anchorId },
+        rowVirtualizer: virtualizer,
+      } = rowStateRef.current;
+      if (toIndex < 0 || toIndex >= rows.length) return;
+      const rowId = rows[toIndex].id;
+      setSelection(
+        updateSongSelection(
+          selectedIds,
+          rows,
+          rowId,
+          anchorId ?? rows[fromIndex].id,
+          extend ? "range" : "replace",
+        ),
+      );
+      setMoveStatus("");
+      pendingFocusIndexRef.current = toIndex;
+      setFocusedRowIndex(toIndex);
+      focusedRowIdRef.current = rowId;
+      virtualizer.scrollToIndex(toIndex, { align: "auto" });
+    },
     [],
   );
 
-  const handleSelect = useCallback(
-    (index: number, checked: boolean, modifiers: SelectionModifiers) => {
-      const {
-        visibleRows: rows,
-        selectedRowIds: selected,
-        selectionAnchorId: anchorId,
-      } = rowStateRef.current;
-      const rowId = rows[index].id;
-      const selection = updateSongSelection(
-        selected,
-        rows,
-        rowId,
-        checked,
-        anchorId,
-        modifiers,
+  const handleRemoveSelected = useCallback(() => {
+    const { visibleRows: rows, selection: current } = rowStateRef.current;
+    const ids = getSelectedTracksInVisibleOrder(rows, current.selectedIds).map(
+      (row) => row.id,
+    );
+    if (ids.length > 0) rowStateRef.current.onRemoveRows?.(ids);
+  }, []);
+
+  /** Moves one row, or the whole selection when the row belongs to it. */
+  const reorderRows = useCallback(
+    (
+      row: SongTableRow,
+      move: (ids: string[], moving: ReadonlySet<string>) => string[] | null,
+    ) => {
+      const { visibleRows: rows, selection: current } = rowStateRef.current;
+      const moving = current.selectedIds.has(row.id)
+        ? current.selectedIds
+        : new Set([row.id]);
+      const ids = move(
+        rows.map(({ id }) => id),
+        moving,
       );
-      if ((selected.size === 0) !== (selection.selectedIds.size === 0)) {
-        captureSelectionLayout(index);
-      }
-      setSelectedRowIds(selection.selectedIds);
-      setSelectionAnchorId(selection.anchorTrackId);
-      setFocusedRowIndex(index);
-      focusedRowIdRef.current = rowId;
+      if (!ids) return;
+      rowStateRef.current.onReorderRows?.(ids);
+      const what = moving.size > 1 ? `${moving.size} songs` : row.track.title;
+      const position = ids.findIndex((id) => moving.has(id)) + 1;
+      setMoveStatus(`Moved ${what} to position ${position} of ${ids.length}`);
     },
-    [captureSelectionLayout],
+    [],
   );
 
-  const handleMoveFocus = useCallback((index: number) => {
-    const { visibleRows: rows, rowVirtualizer: virtualizer } =
-      rowStateRef.current;
-    if (index < 0 || index >= rows.length) return;
-    pendingFocusIndexRef.current = index;
-    setFocusedRowIndex(index);
-    focusedRowIdRef.current = rows[index].id;
-    virtualizer.scrollToIndex(index, { align: "auto" });
-  }, []);
+  const handleReorder = useCallback(
+    (index: number, delta: -1 | 1) =>
+      reorderRows(rowStateRef.current.visibleRows[index], (ids, moving) =>
+        moveRowsBy(ids, moving, delta),
+      ),
+    [reorderRows],
+  );
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 5 },
+    }),
+  );
+  const rowIds = useMemo(() => visibleRows.map((row) => row.id), [visibleRows]);
+
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    setDraggedId(null);
+    const row = visibleRows.find(({ id }) => id === active.id);
+    if (!row || !over) return;
+    reorderRows(row, (ids, moving) =>
+      moveRowsTo(ids, moving, row.id, String(over.id)),
+    );
+  };
 
   const handleFocusRow = useCallback((index: number) => {
     const { visibleRows: rows } = rowStateRef.current;
@@ -621,16 +824,41 @@ export default function SongTable({
     );
   }, []);
 
-  const handleBulkAddToQueue = () => {
-    if (selectedTracks.length === 0) return;
-    return runActionWithFeedback(
-      () => addTracksToQueue(selectedTracks.map((track) => track.id)),
+  // Handlers live on the grid and the toolbar, not on their shared parent:
+  // React bubbles key events from portaled menus and dialogs to that parent.
+  const handleClearKey = (event: React.KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return false;
+    // While dragging, Escape cancels the drag.
+    if (selection.selectedIds.size === 0 || draggedId) return false;
+    event.preventDefault();
+    setSelection(EMPTY_SELECTION);
+    return true;
+  };
+
+  const focusCurrentRow = () =>
+    parentRef.current
+      ?.querySelector<HTMLElement>(`[data-song-index="${focusedRowIndex}"]`)
+      ?.focus({ preventScroll: true });
+
+  const handleGridKeyDown = (event: React.KeyboardEvent) => {
+    if (handleClearKey(event)) return;
+    if (isSelectAllShortcut(event.key, event, platform)) {
+      event.preventDefault();
+      setSelection((current) => ({
+        selectedIds: new Set(visibleRows.map((row) => row.id)),
+        anchorId: current.anchorId ?? focusedRowIdRef.current,
+      }));
+    }
+  };
+
+  const handleAddManyToQueue = (rows: readonly SongTableRow[]) =>
+    runActionWithFeedback(
+      () => addTracksToQueue(rows.map(({ track }) => track.id)),
       {
         failureMessage: "Couldn't add the selected songs to the queue.",
-        successMessage: `Added ${selectedTracks.length} songs to queue`,
+        successMessage: `Added ${rows.length} songs to queue`,
       },
     );
-  };
 
   const handleAddToQueue = useCallback(
     (track: Track) =>
@@ -648,10 +876,23 @@ export default function SongTable({
   }, []);
 
   const handleContextMenu = useCallback(
-    (track: Track, anchor: ContextMenuAnchor) => {
-      setContextMenu({ ...anchor, track });
+    (index: number, anchor: ContextMenuAnchor) => {
+      const {
+        visibleRows: rows,
+        selection: { selectedIds },
+      } = rowStateRef.current;
+      const row = rows[index];
+      if (selectedIds.has(row.id)) {
+        setContextMenu({
+          ...anchor,
+          rows: getSelectedTracksInVisibleOrder(rows, selectedIds),
+        });
+        return;
+      }
+      handleSelect(index, "replace");
+      setContextMenu({ ...anchor, rows: [row] });
     },
-    [],
+    [handleSelect],
   );
 
   const handleArtistClick = useCallback(
@@ -681,11 +922,74 @@ export default function SongTable({
     [albums, setActiveLibraryView, setActiveSection, setSelectedAlbum],
   );
 
-  const getContextMenuItems = (track: Track): ContextMenuItem[] => [
+  const getRemoveMenuItem = (
+    rows: readonly SongTableRow[],
+    label: string,
+  ): ContextMenuItem[] =>
+    onRemoveRows
+      ? [
+          {
+            label,
+            icon: <ListX size={14} />,
+            isDanger: true,
+            onClick: () => onRemoveRows(rows.map((row) => row.id)),
+          },
+        ]
+      : [];
+
+  const getMultiContextMenuItems = (
+    rows: readonly SongTableRow[],
+  ): ContextMenuItem[] => [
+    {
+      label: `Play ${rows.length} Songs`,
+      icon: <Play size={14} />,
+      onClick: () =>
+        runActionWithFeedback(
+          () =>
+            playTracks(
+              rows.map(({ track }) => track.id),
+              0,
+              usePlayerStore.getState().shuffle,
+            ),
+          { failureMessage: "Couldn't play the selected songs." },
+        ),
+    },
+    {
+      label: `Add ${rows.length} Songs to Queue`,
+      icon: <ListPlus size={14} />,
+      onClick: () => handleAddManyToQueue(rows),
+    },
+    {
+      label: `Play ${rows.length} Songs Next`,
+      icon: <ArrowUpToLine size={14} />,
+      onClick: () =>
+        runActionWithFeedback(
+          () => addTracksToQueueNext(rows.map(({ track }) => track.id)),
+          {
+            failureMessage: "Couldn't play the selected songs next.",
+            successMessage: `Queued ${rows.length} songs to play next`,
+          },
+        ),
+    },
+    {
+      label: `Add ${rows.length} Songs to Playlist...`,
+      icon: <ListMusic size={14} />,
+      onClick: () => setTracksForPlaylist(rows.map(({ track }) => track)),
+    },
+    ...getRemoveMenuItem(rows, `Remove ${rows.length} Songs from Playlist`),
+  ];
+
+  const getContextMenuItems = ({
+    id,
+    track,
+  }: SongTableRow): ContextMenuItem[] => [
     {
       label: "Play",
       icon: <Play size={14} />,
-      onClick: () => handlePlay(track),
+      onClick: () => {
+        const index = visibleRows.findIndex((row) => row.id === id);
+        if (index >= 0) void handlePlay(index);
+      },
     },
     {
       label: "Add to Queue",
@@ -726,32 +1030,44 @@ export default function SongTable({
       icon: <Info size={14} />,
       onClick: () => setMetadataTrack(track),
     },
+    ...getRemoveMenuItem([{ id, track }], "Remove from Playlist"),
   ];
 
   const toggleSort = (field: TrackSortField) => {
-    setSortConfig((current) => cycleSort(current, field));
+    (onSortChange ?? setLocalSort)(cycleSort(sortConfig, field));
   };
 
-  const sortButton = (field: TrackSortField, label: string) => {
+  const sortHeader = (
+    field: TrackSortField,
+    label: string,
+    className: string,
+  ) => {
     const active = sortConfig?.field === field;
     const direction = active && sortConfig ? sortConfig.direction : "asc";
+    const ariaSort = direction === "asc" ? "ascending" : "descending";
     return (
-      <button
-        type="button"
-        className="song-sort-button"
-        aria-label={`Sort by ${label}, ${direction === "asc" ? "ascending" : "descending"}`}
-        aria-pressed={active}
-        onClick={() => toggleSort(field)}
+      <div
+        role="columnheader"
+        className={className}
+        aria-sort={active ? ariaSort : undefined}
       >
-        {label}
-        {active && (
-          <span aria-hidden="true">{direction === "asc" ? "↑" : "↓"}</span>
-        )}
-      </button>
+        <button
+          type="button"
+          className="song-sort-button"
+          aria-label={`Sort by ${label}, ${ariaSort}`}
+          aria-pressed={active}
+          onClick={() => toggleSort(field)}
+        >
+          {label}
+          {active && (
+            <span aria-hidden="true">{direction === "asc" ? "↑" : "↓"}</span>
+          )}
+        </button>
+      </div>
     );
   };
 
-  if (visibleRows.length === 0) {
+  if (isEmpty) {
     return (
       <div
         className={`empty-state${isLibraryEmpty ? " empty-library-state" : ""}`}
@@ -775,105 +1091,178 @@ export default function SongTable({
     );
   }
 
-  return (
+  const draggedRow = draggedId
+    ? visibleRows.find(({ id }) => id === draggedId)
+    : undefined;
+  const draggedCount =
+    draggedId && selection.selectedIds.has(draggedId) ? selectedRows.length : 1;
+
+  const grid = (
     <div
-      className={`song-table-container${compact ? " song-table-container--compact" : ""}`}
-      ref={parentRef}
+      role="grid"
+      className="song-table-grid"
+      aria-label="Songs"
+      aria-multiselectable="true"
+      aria-rowcount={visibleRows.length + 1}
+      onKeyDown={handleGridKeyDown}
     >
-      <div className="song-table-header">
-        <div className="col-play">#</div>
-        <div className="col-title">{sortButton("title", "Title")}</div>
-        <div className="col-artist">{sortButton("artist", "Artist")}</div>
-        {!hideAlbumColumn && (
-          <div className="col-album">{sortButton("album", "Album")}</div>
-        )}
-        <div className="col-time">{sortButton("duration", "Duration")}</div>
-        <div className="col-added">
-          {sortButton("date_added", "Date Added")}
+      <div role="rowgroup" className="song-table-header-group">
+        <div role="row" aria-rowindex={1} className="song-table-header">
+          <div role="columnheader" className="col-play">
+            #
+          </div>
+          {sortHeader("title", "Title", "col-title")}
+          {sortHeader("artist", "Artist", "col-artist")}
+          {!hideAlbumColumn && sortHeader("album", "Album", "col-album")}
+          {sortHeader("duration", "Duration", "col-time")}
+          {sortHeader("date_added", "Date Added", "col-added")}
         </div>
       </div>
-      {selectedTracks.length > 0 && (
-        <div
-          className="song-selection-toolbar"
-          role="toolbar"
-          aria-label="Bulk actions for selected songs"
-        >
-          <span className="song-selection-count" aria-live="polite">
-            {selectedTracks.length} selected
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={handleBulkAddToQueue}
-          >
-            <ListPlus size={14} /> Add to Queue
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => setTracksForPlaylist(selectedTracks)}
-          >
-            <ListMusic size={14} /> Add to Playlist
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost song-selection-clear"
-            onClick={() => {
-              pendingFocusIndexRef.current = focusedRowIndex;
-              captureSelectionLayout(focusedRowIndex);
-              setSelectedRowIds(new Set());
-              setSelectionAnchorId(null);
-            }}
-            aria-label="Clear selected songs"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
-
-      <ul
+      <div
+        role="rowgroup"
         className="song-table-body"
-        // biome-ignore lint/a11y/noRedundantRoles: CSS-reset lists may lose VoiceOver semantics
-        role="list"
-        aria-label="Songs"
-        style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+        ref={bodyRef}
+        style={{ height: `${visibleRows.length * rowHeight}px` }}
       >
         {rowVirtualizer.getVirtualItems().map((virtualRow) => {
           const { id, track } = visibleRows[virtualRow.index];
           const isCurrent = currentTrack?.id === track.id;
 
-          return (
-            <SongRow
-              key={id}
-              track={track}
-              isCurrent={isCurrent}
-              isPlaying={isPlaying}
-              virtualRow={virtualRow}
-              totalTracks={visibleRows.length}
-              scrollMargin={scrollMargin}
-              hideAlbumColumn={hideAlbumColumn}
-              hideArtwork={hideArtwork}
-              loadArtworkPaused={loadArtworkPaused}
-              onPlay={handlePlay}
-              onContextMenu={handleContextMenu}
-              onSelect={handleSelect}
-              onMoveFocus={handleMoveFocus}
-              onFocusRow={handleFocusRow}
-              onBlurRow={handleBlurRow}
-              selected={selectedRowIds.has(id)}
-              focused={focusedRowIndex === virtualRow.index}
-              onAlbumClick={handleAlbumClick}
-              onArtistClick={handleArtistClick}
-            />
+          const rowProps: SongRowProps = {
+            track,
+            isCurrent,
+            isPlaying,
+            virtualRow,
+            scrollMargin,
+            hideAlbumColumn,
+            hideArtwork,
+            showTrackNumbers,
+            loadArtworkPaused,
+            onPlay: handlePlay,
+            onContextMenu: handleContextMenu,
+            onSelect: handleSelect,
+            onMove: handleMove,
+            onFocusRow: handleFocusRow,
+            onBlurRow: handleBlurRow,
+            selected: selection.selectedIds.has(id),
+            focused: focusedRowIndex === virtualRow.index,
+            onAlbumClick: handleAlbumClick,
+            onArtistClick: handleArtistClick,
+            onRemove: onRemoveRows && handleRemoveSelected,
+            onReorder: onReorderRows && !sortConfig ? handleReorder : undefined,
+          };
+          return onReorderRows ? (
+            <SortableSongRow key={id} rowId={id} {...rowProps} />
+          ) : (
+            <SongRow key={id} {...rowProps} />
           );
         })}
-      </ul>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      className={`song-table-container${compact ? " song-table-container--compact" : ""}${hideAlbumColumn ? " song-table-container--no-album" : ""}`}
+      ref={parentRef}
+    >
+      {onReorderRows ? (
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          accessibility={SILENT_DRAG_ACCESSIBILITY}
+          onDragStart={({ active }) => setDraggedId(String(active.id))}
+          onDragEnd={handleDragEnd}
+          onDragCancel={() => setDraggedId(null)}
+        >
+          <SortableContext
+            items={rowIds}
+            strategy={verticalListSortingStrategy}
+          >
+            {grid}
+          </SortableContext>
+          {/* An overlay tracks the pointer while the virtual list scrolls;
+              dnd-kit mispositions the row itself once new rows mount. */}
+          {createPortal(
+            <DragOverlay dropAnimation={null}>
+              {draggedRow && (
+                <div className="song-drag-ghost">
+                  <span className="truncate">
+                    {draggedCount > 1
+                      ? `${draggedCount} songs`
+                      : draggedRow.track.title}
+                  </span>
+                </div>
+              )}
+            </DragOverlay>,
+            document.body,
+          )}
+        </DndContext>
+      ) : (
+        grid
+      )}
+
+      {/* Always takes the same space, so the bar never moves or hides rows. */}
+      <div className="song-selection-dock">
+        {selectedRows.length > 1 && (
+          <div
+            className="song-selection-toolbar"
+            role="toolbar"
+            aria-label="Bulk actions for selected songs"
+            onKeyDown={(event) => {
+              if (handleClearKey(event)) focusCurrentRow();
+            }}
+          >
+            <span className="song-selection-count">
+              {selectedRows.length} selected
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => handleAddManyToQueue(selectedRows)}
+            >
+              <ListPlus size={14} /> Add to Queue
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() =>
+                setTracksForPlaylist(selectedRows.map(({ track }) => track))
+              }
+            >
+              <ListMusic size={14} /> Add to Playlist
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost song-selection-clear"
+              onClick={() => {
+                setSelection(EMPTY_SELECTION);
+                focusCurrentRow();
+              }}
+              aria-label="Clear selected songs"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+      </div>
+      {/* Mounted before it has text so screen readers announce changes. */}
+      <div role="status" className="song-table-status">
+        {selectedRows.length > 1 && (
+          <span>{selectedRows.length} songs selected</span>
+        )}
+        {moveStatus && <span> {moveStatus}</span>}
+      </div>
 
       {contextMenu && (
         <ContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          items={getContextMenuItems(contextMenu.track)}
+          items={
+            contextMenu.rows.length > 1
+              ? getMultiContextMenuItems(contextMenu.rows)
+              : getContextMenuItems(contextMenu.rows[0])
+          }
           onClose={() => setContextMenu(null)}
           returnFocusTo={contextMenu.returnFocusTo}
         />

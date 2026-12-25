@@ -138,7 +138,7 @@ export default function T14KeyboardRoute() {
         <button
           type="button"
           onClick={() =>
-            failNextBrowserInvoke("play_track", "controlled play failure")
+            failNextBrowserInvoke("play_tracks", "controlled play failure")
           }
         >
           Fail next track play

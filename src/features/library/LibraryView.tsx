@@ -13,6 +13,7 @@ import {
   Suspense,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,6 +28,8 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { randomIndex } from "../../shared/utils/randomize";
 import { filterTracks } from "./filterTracks";
 import { useLibraryStore } from "./libraryStore";
+import { orderTracks } from "./sortTracks";
+import { useTrackSort } from "./useTrackSort";
 import "./LibraryView.css";
 
 const SongTable = lazy(() => import("./SongTable"));
@@ -61,6 +64,7 @@ export default function LibraryView() {
   const [songQuery, setSongQuery] = useState("");
   const [albumQuery, setAlbumQuery] = useState("");
   const [artistQuery, setArtistQuery] = useState("");
+  const [songSort, setSongSort] = useTrackSort();
   const deferredSongQuery = useDeferredValue(songQuery);
   const deferredAlbumQuery = useDeferredValue(albumQuery);
   const deferredArtistQuery = useDeferredValue(artistQuery);
@@ -140,12 +144,18 @@ export default function LibraryView() {
     [scrollElement],
   );
 
+  // The library views share one scroll container; open the songs at the top.
+  const showsSongs = activeLibraryView === "songs";
+  useLayoutEffect(() => {
+    if (showsSongs && scrollElement) scrollElement.scrollTop = 0;
+  }, [showsSongs, scrollElement]);
+
   const handlePlayAllSongs = () => {
     if (filteredTracks.length === 0) return;
     return runActionWithFeedback(
       () =>
         playTracks(
-          filteredTracks.map(({ id }) => id),
+          orderTracks(filteredTracks, songSort).map(({ id }) => id),
           0,
           false,
         ),
@@ -159,7 +169,7 @@ export default function LibraryView() {
     return runActionWithFeedback(
       () =>
         playTracks(
-          filteredTracks.map(({ id }) => id),
+          orderTracks(filteredTracks, songSort).map(({ id }) => id),
           startIndex,
           true,
         ),
@@ -444,8 +454,9 @@ export default function LibraryView() {
             ) : (
               <Suspense fallback={null}>
                 <SongTable
-                  key={songViewMode}
                   tracks={filteredTracks}
+                  sort={songSort}
+                  onSortChange={setSongSort}
                   isLibraryEmpty={tracks.length === 0}
                   hideArtwork={songViewMode === "compact"}
                   compact={songViewMode === "compact"}
