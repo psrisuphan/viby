@@ -28,14 +28,16 @@ use std::time::Duration;
 
 use rodio::Source;
 
-use crate::audio::dsp::quantize_db_f64;
 pub use crate::audio::dsp::{BandConfig, BandType, DspEngine, Topology};
+use crate::audio::dsp::{MAX_BANDS, quantize_db_f64};
 
 /// Number of GEQ bands (fixed 10-band layout).
 pub const BAND_COUNT: usize = 10;
 
 /// Number of PEQ bands.
 pub const PEQ_BAND_COUNT: usize = 10;
+
+const _: () = assert!(BAND_COUNT <= MAX_BANDS && PEQ_BAND_COUNT <= MAX_BANDS);
 
 /// Center frequency for each GEQ band (octave-spaced, standard 10-band layout).
 const FREQS: [f32; BAND_COUNT] = [
