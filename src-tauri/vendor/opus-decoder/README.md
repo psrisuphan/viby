@@ -1,5 +1,6 @@
-> This copy is vendored in viby from opus-decoder 0.1.1. The only source change is
-> removing leftover debug logging that opened files while decoding.
+> This copy is vendored in viby from upstream commit `ecb22cf`, which has the faster
+> FFT that is not in the published 0.1.1. The debug logging that opened files while
+> decoding is removed.
 
 # opus-decoder
 
