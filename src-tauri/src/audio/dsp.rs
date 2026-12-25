@@ -449,16 +449,18 @@ impl DspEngine {
         self.flush_buffers();
     }
 
-    /// Set oversampling ratio (1, 2, or 4). Rebuilds resamplers.
-    pub fn set_oversampling(&mut self, ratio: u8) {
+    /// Set oversampling ratio (1, 2, or 4). Rebuilds resamplers and returns
+    /// true when the ratio changed.
+    pub fn set_oversampling(&mut self, ratio: u8) -> bool {
         let ratio = ratio.clamp(1, 4);
         if self.oversampling == ratio {
-            return;
+            return false;
         }
         self.oversampling = ratio;
         self.rebuild_resamplers_or_fallback();
         // Clear any buffered data when changing oversampling.
         self.flush_buffers();
+        true
     }
 
     /// Set topology (TDF2 or SVF). The next `recompute()` call will rebuild

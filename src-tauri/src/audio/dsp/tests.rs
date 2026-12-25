@@ -527,7 +527,9 @@ fn resets_put_pending_bands_in_force() {
     let resets: [(&str, Reset); 4] = [
         ("flush", DspEngine::flush_buffers),
         ("sample rate", |e| e.set_sample_rate(96_000.0)),
-        ("oversampling", |e| e.set_oversampling(2)),
+        ("oversampling", |e| {
+            e.set_oversampling(2);
+        }),
         ("channels", |e| e.set_channels(2)),
     ];
     for (name, reset) in resets {
