@@ -104,6 +104,9 @@ block = { path = "vendor/block" }
 # The published 0.5.30 lacks the architecture guard for the ARM NEON FIR kernel.
 # Remove this override when crates.io has a release containing 1e6691d.
 math-iir-fir = { git = "https://github.com/pierreaubert/math-audio.git", rev = "1e6691d48405bdeba980dfed11c614f052c08855" }
+# The published 0.1.1 tries to open its author's debug log while decoding.
+# Remove this override when crates.io has a release without that logging.
+opus-decoder = { path = "vendor/opus-decoder" }
 souvlaki = { path = "vendor/souvlaki" }
 
 
