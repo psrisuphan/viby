@@ -78,6 +78,28 @@
   cursor: not-allowed;
 }
 
+.eq-target-btn-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.eq-target-btn-delete {
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.eq-target-btn-delete:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--color-error-subtle);
+}
+
 /* Glow selection classes (matching screenshot's gradients and borders) */
 .eq-target-btn.is-selected {
   color: var(--text-primary);

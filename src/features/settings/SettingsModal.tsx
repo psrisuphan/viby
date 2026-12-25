@@ -678,26 +678,34 @@ function AdvancedTab() {
         <div className="settings-panel-controls">
           <div className="settings-select-row">
             <div>
-              <div className="settings-select-label">
-                Share diagnostics with support
-              </div>
+              <div className="settings-select-label">Record diagnostics</div>
               <div className="settings-control-desc" id="diagnostics-privacy">
-                Opt-in only. Records event kinds, timings, and counts — never
-                track titles, file paths, or search queries. The snapshot stays
-                on this device until you copy or download it.
+                Off by default. Records event kinds, timings, and counts — never
+                track titles, file paths, or search queries. Nothing is sent:
+                the recording stays on this device.
               </div>
             </div>
             <SettingsSwitch
               checked={diagnosticsEnabled}
               onChange={setDiagnosticsEnabled}
-              label="Share diagnostics with support"
+              label="Record diagnostics"
               describedBy="diagnostics-privacy"
             />
           </div>
           <div className="settings-diagnostics-actions">
+            <p
+              className="settings-control-desc settings-diagnostics-hint"
+              id="diagnostics-export-hint"
+            >
+              {diagnosticsEnabled
+                ? "Copy or download the recording to share it yourself, for example in a bug report. Turning recording off clears it."
+                : "Turn on Record diagnostics to copy or download a recording."}
+            </p>
             <button
               type="button"
               className="btn-diagnostics-export"
+              disabled={!diagnosticsEnabled}
+              aria-describedby="diagnostics-export-hint"
               onClick={() => void handleCopyDiagnostics()}
             >
               <Copy size={14} /> Copy diagnostics JSON
@@ -705,6 +713,8 @@ function AdvancedTab() {
             <button
               type="button"
               className="btn-diagnostics-export"
+              disabled={!diagnosticsEnabled}
+              aria-describedby="diagnostics-export-hint"
               onClick={() => void handleDownloadDiagnostics()}
             >
               <Download size={14} /> Download diagnostics JSON

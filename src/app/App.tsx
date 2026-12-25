@@ -40,6 +40,7 @@ import {
   logPlaybackDebug,
 } from "../shared/utils/debug";
 import { getPlatform } from "../shared/utils/platform";
+import ContentErrorBoundary from "./ContentErrorBoundary";
 import { restoreBackendState } from "./initialization/initializeBackend";
 import { applyThemeRuntimeIcon } from "./lifecycle/runtimeIcon";
 import { useFrontendVisibility } from "./lifecycle/useFrontendVisibility";
@@ -545,13 +546,15 @@ function App() {
                   </button>
                 </div>
               )}
-              {activeSection === "playlist" ? (
-                <Suspense fallback={null}>
-                  <PlaylistView />
-                </Suspense>
-              ) : (
-                <LibraryView />
-              )}
+              <ContentErrorBoundary>
+                {activeSection === "playlist" ? (
+                  <Suspense fallback={null}>
+                    <PlaylistView />
+                  </Suspense>
+                ) : (
+                  <LibraryView />
+                )}
+              </ContentErrorBoundary>
             </main>
             {isQueueOpen ? (
               <Suspense fallback={null}>

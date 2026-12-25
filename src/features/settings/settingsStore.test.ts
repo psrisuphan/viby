@@ -142,13 +142,13 @@ const rollbackCases = [
     failureMessage: "Could not change background renderer suspension.",
   },
   {
-    name: "diagnostics sharing",
+    name: "diagnostics recording",
     mock: mocks.setDiagnosticsEnabled,
     trigger: () => useSettingsStore.getState().setDiagnosticsEnabled(true),
     read: () => useSettingsStore.getState().diagnosticsEnabled,
     previous: false,
     next: true,
-    failureMessage: "Could not change diagnostics sharing.",
+    failureMessage: "Could not change diagnostics recording.",
   },
 ];
 

@@ -331,7 +331,7 @@ export default function OnlineDbModal({
             {searchQuery.trim() === "" ? (
               <div
                 className="empty-state"
-                style={{ padding: "var(--space-2xl) 0" }}
+                style={{ padding: "var(--space-xxl) 0" }}
               >
                 <p>
                   Type above to search over {manifest.length} headphone and IEM
@@ -341,7 +341,7 @@ export default function OnlineDbModal({
             ) : displayDevices.length === 0 ? (
               <div
                 className="empty-state"
-                style={{ padding: "var(--space-2xl) 0" }}
+                style={{ padding: "var(--space-xxl) 0" }}
               >
                 <p>No matching measurements found</p>
               </div>

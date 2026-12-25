@@ -11,6 +11,13 @@
   pointer-events: auto;
 }
 
+/* Own stacking context so the shared dialog sits above the popover. */
+.track-eq-confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-player-eq-modal) + 1);
+}
+
 .track-eq-popover {
   position: absolute;
   width: min(500px, calc(100vw - 24px));
@@ -174,7 +181,7 @@
   width: 36px;
   height: 20px;
   padding: 3px;
-  border: 1px solid var(--border-glass);
+  border: 1px solid var(--text-tertiary);
   border-radius: 6px;
   background: transparent;
   transition:
@@ -193,7 +200,7 @@
 }
 
 .track-eq-toggle-switch:hover .track-eq-toggle-track {
-  border-color: var(--border-hover);
+  border-color: var(--text-secondary);
   background: var(--bg-hover);
 }
 
@@ -474,7 +481,7 @@
 .track-eq-retry {
   align-self: flex-start;
   padding: 2px 8px;
-  border: 1px solid var(--border-secondary);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   color: var(--text-secondary);
   background: transparent;

@@ -14,12 +14,13 @@ import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import Dropdown from "../../shared/components/Dropdown";
 import EqGainSlider from "./EqGainSlider";
-import EqGraph, { getTargetColor } from "./EqGraph";
+import EqGraph from "./EqGraph";
 import EqHorizontalGainSlider from "./EqHorizontalGainSlider";
 import { DragNumField, NumField } from "./EqNumericField";
 import { GAIN_MAX, GAIN_MIN } from "./eqConstants";
 import OnlineDbModal from "./OnlineDbModal";
 import PeqBandRow from "./PeqBandRow";
+import TargetCurveGroups from "./TargetCurveGroups";
 import { useEqualizerEngine } from "./useEqualizerEngine";
 
 // Re-exported for the browser-test fixture that checks modifier-key ownership.
@@ -126,7 +127,6 @@ export default function EqualizerTab({
   const peqBandListRef = useRef<HTMLDivElement>(null);
   const measurementsListRef = useRef<HTMLDivElement>(null);
   const targetSelectorRef = useRef<HTMLDivElement>(null);
-  const autoEqBarRef = useRef<HTMLDivElement>(null);
 
   const confirmCurveDelete = () => {
     const pending = pendingCurveDelete;
@@ -290,7 +290,12 @@ export default function EqualizerTab({
               <span className="eq-peq-list-hdr-freq">Freq (Hz)</span>
               <span className="eq-peq-list-hdr-gain">Gain (dB)</span>
               <span className="eq-peq-list-hdr-q">Q</span>
-              <span className="eq-peq-list-hdr-bypass">Bypass</span>
+              <span
+                className="eq-peq-list-hdr-enabled"
+                title="Ticked bands are applied; cleared bands are bypassed"
+              >
+                On
+              </span>
               <span className="eq-peq-list-hdr-remove" />
             </div>
 
@@ -463,150 +468,15 @@ export default function EqualizerTab({
                   </span>
                 )}
 
-                {/* IE Target curves group */}
-                {targets.some((t) => t.name.toLowerCase().includes("ie")) && (
-                  <div className="eq-target-group">
-                    <span className="eq-target-group-label">
-                      Reference (IE):
-                    </span>
-                    <div className="eq-target-group-buttons">
-                      {targets
-                        .filter((t) => t.name.toLowerCase().includes("ie"))
-                        .map((t) => {
-                          const isSel = selectedTargets.includes(t.name);
-                          const { glowClass } = getTargetColor(t.name);
-                          return (
-                            <button
-                              type="button"
-                              key={t.name}
-                              className={`eq-target-btn${isSel ? ` is-selected ${glowClass}` : ""}`}
-                              onClick={() => toggleTarget(t.name)}
-                              disabled={disabled}
-                            >
-                              {t.name}
-                            </button>
-                          );
-                        })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Vertical Divider */}
-                {targets.some((t) => t.name.toLowerCase().includes("ie")) &&
-                  targets.some((t) => t.name.toLowerCase().includes("oe")) && (
-                    <div className="eq-target-vdivider" />
-                  )}
-
-                {/* OE Target curves group */}
-                {targets.some((t) => t.name.toLowerCase().includes("oe")) && (
-                  <div className="eq-target-group">
-                    <span className="eq-target-group-label">
-                      Preference (OE):
-                    </span>
-                    <div className="eq-target-group-buttons">
-                      {targets
-                        .filter((t) => t.name.toLowerCase().includes("oe"))
-                        .map((t) => {
-                          const isSel = selectedTargets.includes(t.name);
-                          const { glowClass } = getTargetColor(t.name);
-                          return (
-                            <button
-                              type="button"
-                              key={t.name}
-                              className={`eq-target-btn${isSel ? ` is-selected ${glowClass}` : ""}`}
-                              onClick={() => toggleTarget(t.name)}
-                              disabled={disabled}
-                            >
-                              {t.name}
-                            </button>
-                          );
-                        })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Other/Custom Target curves group */}
-                {targets.some(
-                  (t) =>
-                    !t.name.toLowerCase().includes("ie") &&
-                    !t.name.toLowerCase().includes("oe"),
-                ) && (
-                  <>
-                    {(targets.some((t) =>
-                      t.name.toLowerCase().includes("ie"),
-                    ) ||
-                      targets.some((t) =>
-                        t.name.toLowerCase().includes("oe"),
-                      )) && <div className="eq-target-vdivider" />}
-                    <div className="eq-target-group">
-                      <span className="eq-target-group-label">Other:</span>
-                      <div className="eq-target-group-buttons">
-                        {targets
-                          .filter(
-                            (t) =>
-                              !t.name.toLowerCase().includes("ie") &&
-                              !t.name.toLowerCase().includes("oe"),
-                          )
-                          .map((t) => {
-                            const isSel = selectedTargets.includes(t.name);
-                            const { glowClass } = getTargetColor(t.name);
-                            return (
-                              <div
-                                key={t.name}
-                                className="eq-target-btn-wrap"
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: "2px",
-                                }}
-                              >
-                                <button
-                                  type="button"
-                                  className={`eq-target-btn${isSel ? ` is-selected ${glowClass}` : ""}`}
-                                  onClick={() => toggleTarget(t.name)}
-                                  disabled={disabled}
-                                >
-                                  {t.name}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="eq-target-btn-delete"
-                                  onClick={() =>
-                                    setPendingCurveDelete({
-                                      kind: "target",
-                                      name: t.name,
-                                    })
-                                  }
-                                  disabled={disabled}
-                                  title="Delete custom target curve"
-                                  style={{
-                                    background: "transparent",
-                                    border: "none",
-                                    color: "var(--text-tertiary)",
-                                    cursor: "pointer",
-                                    padding: "4px",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    borderRadius: "4px",
-                                  }}
-                                  onMouseEnter={(e) =>
-                                    (e.currentTarget.style.color =
-                                      "var(--error)")
-                                  }
-                                  onMouseLeave={(e) =>
-                                    (e.currentTarget.style.color =
-                                      "var(--text-tertiary)")
-                                  }
-                                >
-                                  <X size={10} />
-                                </button>
-                              </div>
-                            );
-                          })}
-                      </div>
-                    </div>
-                  </>
-                )}
+                <TargetCurveGroups
+                  targets={targets}
+                  selectedTargets={selectedTargets}
+                  disabled={disabled}
+                  onToggle={toggleTarget}
+                  onDelete={(name) =>
+                    setPendingCurveDelete({ kind: "target", name })
+                  }
+                />
 
                 {/* Vertical Divider for Import */}
                 {targets.length > 0 && <div className="eq-target-vdivider" />}
@@ -630,14 +500,8 @@ export default function EqualizerTab({
             </div>
 
             {/* AutoEQ Options and Actions Bar */}
-            <div className="eq-right-autoeq-wrapper scrollbar-host">
-              <div
-                className="eq-right-autoeq-bar"
-                ref={autoEqBarRef}
-                onWheel={(e) => {
-                  e.currentTarget.scrollLeft += e.deltaY;
-                }}
-              >
+            <div className="eq-right-autoeq-wrapper">
+              <div className="eq-right-autoeq-bar">
                 <button
                   type="button"
                   className="eq-pill eq-pill--autoeq"
@@ -725,10 +589,6 @@ export default function EqualizerTab({
                   </div>
                 </div>
               </div>
-              <CustomScrollbar
-                scrollRef={autoEqBarRef}
-                orientation="horizontal"
-              />
             </div>
           </div>
         </div>

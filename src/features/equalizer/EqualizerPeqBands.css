@@ -112,7 +112,7 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
-.eq-peq-list-hdr-bypass {
+.eq-peq-list-hdr-enabled {
   width: 36px;
   text-align: center;
   font-size: var(--font-size-xs);
@@ -144,8 +144,8 @@
   flex-shrink: 0;
 }
 
-/* Bypass checkbox wrapper */
-.eq-band-row-bypass-wrap {
+/* Band on/off checkbox wrapper */
+.eq-band-row-enabled-wrap {
   width: 36px;
   display: flex;
   align-items: center;
@@ -262,10 +262,10 @@ input.eq-band-row-val {
   background-color: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 .eq-band-row-add:disabled {
-  opacity: 0.25;
+  opacity: 1;
   cursor: not-allowed;
   border-style: dashed;
   border-color: var(--border-glass);
   background: transparent;
-  color: var(--text-tertiary);
+  color: var(--text-disabled);
 }

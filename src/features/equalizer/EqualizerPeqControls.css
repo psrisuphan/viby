@@ -154,7 +154,7 @@
   opacity: 0.35;
 }
 
-/* Bypass checkbox styling */
+/* Band on/off checkbox styling */
 .eq-peq-check {
   appearance: none;
   -webkit-appearance: none;
