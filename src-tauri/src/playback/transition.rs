@@ -310,8 +310,11 @@ pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
         let prepared = match prepare() {
             Ok(prepared) => prepared,
             Err(error) => {
+                // A superseded play has nothing left to report. Check before
+                // abandoning: abandoning can itself end the ticket's currency.
+                let superseded = !tickets.is_current(ticket);
                 tickets.abandon_play(ticket);
-                return Err(error);
+                return if superseded { Ok(None) } else { Err(error) };
             }
         };
 

@@ -579,3 +579,32 @@ fn queue_reorder_during_preparation_replays_the_same_entry_at_its_new_position()
     harness.history.shutdown();
     let _ = std::fs::remove_file(&wav_path);
 }
+
+#[test]
+fn superseded_queue_click_that_cannot_open_returns_no_error() {
+    let _serial = serialize_playback_transition_test();
+    let missing = queue_index_wav_path("superseded-missing");
+    let harness = queue_index_harness(missing.to_string_lossy().into_owned());
+    for stop in [false, true] {
+        harness.seed_playing_source();
+        let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+        let (handle, started_rx, release_tx, emitted, _) =
+            harness.play_index_with_blocked_open(ticket, 2);
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("preparation should reach the decoder open");
+        let newer = if stop {
+            PLAYBACK_TRANSITION_TICKETS.issue_stop()
+        } else {
+            PLAYBACK_TRANSITION_TICKETS.issue_play()
+        };
+        release_tx.send(()).expect("release preparation");
+        let result = handle.join().expect("play thread should finish");
+        assert!(result.is_ok(), "stop={stop}: {result:?}");
+        assert!(PLAYBACK_TRANSITION_TICKETS.is_current(newer));
+        assert!(emitted.lock().unwrap().is_empty());
+        harness.assert_current_is_a();
+        PLAYBACK_TRANSITION_TICKETS.source_stopped(newer);
+    }
+    harness.history.shutdown();
+}

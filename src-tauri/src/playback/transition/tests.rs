@@ -191,3 +191,50 @@ fn queue_add_ingress_tickets_are_queue_edits_that_supersede_older_work() {
     assert!(playback_ipc_ingress_ticket(&tickets, "play_tracks").is_some());
     assert!(playback_ipc_ingress_ticket(&tickets, "pause").is_none());
 }
+
+#[test]
+fn failed_preparation_reports_an_error_only_while_the_play_is_current() {
+    let _serial = test_support::serialize_playback_transition_test();
+    let prepare_then_fail = |supersede: &dyn Fn(&PlaybackTransitionTickets)| {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        let pending = tickets.issue_play();
+        let result = run_latest_prepare_and_apply_with_tickets(
+            &tickets,
+            pending,
+            || -> Result<(), AppError> {
+                supersede(&tickets);
+                Err(AppError::Other("open failed".to_string()))
+            },
+            |_| true,
+            |_| -> Result<(), AppError> { panic!("a failed preparation must not apply") },
+        );
+        (tickets, playing, result)
+    };
+
+    let (tickets, _, result) = prepare_then_fail(&|tickets| {
+        tickets.issue_play();
+    });
+    assert!(matches!(result, Ok(None)), "newer Play: {result:?}");
+    assert!(
+        tickets.state().pending_play.is_some(),
+        "the newer Play must stay pending"
+    );
+
+    let (tickets, _, result) = prepare_then_fail(&|tickets| {
+        tickets.issue_stop();
+    });
+    assert!(matches!(result, Ok(None)), "Stop: {result:?}");
+    assert!(tickets.state().pending_stop.is_some());
+
+    let (tickets, playing, result) = prepare_then_fail(&|_| {});
+    assert!(
+        matches!(&result, Err(AppError::Other(message)) if message == "open failed"),
+        "a current failure must still be reported: {result:?}"
+    );
+    assert!(
+        tickets.for_source(playing).is_some(),
+        "a current failure must abandon its ticket"
+    );
+}
