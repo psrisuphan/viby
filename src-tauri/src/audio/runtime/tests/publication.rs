@@ -213,6 +213,7 @@ fn stale_queued_load_cannot_resurrect_alias_after_transition_rekey() {
             duplicate.clone(),
             None,
             PlaybackTransitionTicket::INITIAL,
+            false,
         )
         .expect("enqueue load");
     let AudioCommand::LoadTrack(request) = commands.try_recv().expect("queued load") else {
@@ -441,4 +442,71 @@ fn periodic_publish_is_deferred_while_alias_merge_holds_transition_lock() {
     assert_eq!(first, ("merge", survivor.id.clone()));
     assert_eq!(second, ("periodic", survivor.id.clone()));
     let _ = std::fs::remove_file(prefs_path);
+}
+
+#[test]
+fn start_paused_load_installs_silent_at_the_start_and_resume_plays_it() {
+    use crate::audio::output::OutputSummary;
+    use crate::audio::player::AudioCommand;
+    use crate::audio::session::DecodedTrackSpec;
+    use crate::playback::transition::PlaybackTransitionTicket;
+
+    let (player, commands) = AudioPlayer::new_for_test();
+    player.seed_current_track_for_tests(test_track("old", 60.0), 12.0);
+    player.seed_playing_state_for_tests(true);
+    let next = test_track("next", 180.0);
+    player
+        .load_track_with_eq_override(
+            &next.file_path,
+            next.clone(),
+            None,
+            PlaybackTransitionTicket::INITIAL,
+            true,
+        )
+        .expect("enqueue load");
+    let AudioCommand::LoadTrack(mut request) = commands.try_recv().expect("queued load") else {
+        panic!("expected a queued LoadTrack request");
+    };
+    let intent =
+        super::super::drain_load_commands(&commands, &mut request, |_| unreachable!()).unwrap();
+
+    let output = OutputSummary {
+        sample_rate: 48_000,
+        channels: 2,
+        sample_format: "f32".to_string(),
+        fallback_reason: None,
+    };
+    let installed = player.with_inner_for_tests(|inner| {
+        super::super::install_loaded_track_state(
+            &mut inner.lock().expect("state lock"),
+            super::super::LoadedTrackInstall {
+                load_id: request.load_id,
+                fallback_path: &request.path,
+                fallback_track: request.track.as_ref(),
+                play_after_load: intent.play_after_load,
+                seek_after_load: intent.seek_after_load,
+                current_baseline: 0.0,
+                source_spec: DecodedTrackSpec {
+                    sample_rate: 48_000,
+                    channels: 2,
+                    bits_per_sample: Some(16),
+                },
+                output_summary: &output,
+                seek_used_fallback: false,
+            },
+        )
+    });
+    assert!(installed);
+    let state = player.get_state();
+    assert!(!state.is_playing);
+    assert_eq!(state.current_track.expect("current track").id, "next");
+    assert_eq!(state.position_secs, 0.0);
+
+    let mut eof_retry_pending = false;
+    player.with_inner_for_tests(|inner| {
+        super::super::resume_transport(&mut inner.lock().unwrap(), &mut eof_retry_pending);
+    });
+    let state = player.get_state();
+    assert!(state.is_playing);
+    assert_eq!(state.position_secs, 0.0);
 }

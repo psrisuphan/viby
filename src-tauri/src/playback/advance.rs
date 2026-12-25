@@ -141,7 +141,13 @@ fn commit_selected_track(
     let track_eq_override = track_eq_override_for_play(db, &track.id);
     let loaded = PLAYBACK_TRANSITION_TICKETS
         .commit_source_with_load(ticket, || {
-            player.load_track_with_eq_override(&path, track.clone(), track_eq_override, ticket)
+            player.load_track_with_eq_override(
+                &path,
+                track.clone(),
+                track_eq_override,
+                ticket,
+                false,
+            )
         })
         .map_err(AppError::Other)?;
     Ok(loaded.is_some())
@@ -168,6 +174,7 @@ fn commit_prepared_selected_track(
                 prepared_source,
                 track_eq_override,
                 ticket,
+                false,
             )
         })
         .map_err(AppError::Other)?;

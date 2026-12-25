@@ -217,6 +217,7 @@ pub(crate) async fn play_track_with_ticket(
                                     prepared_source,
                                     track_eq_override,
                                     ticket,
+                                    false,
                                 )
                             })
                             .map_err(AppError::Other)?;
@@ -274,6 +275,7 @@ fn commit_prepared_play_tracks(
                     prepared_source,
                     track_eq_override,
                     ticket,
+                    false,
                 )
             })
             .map_err(AppError::Other)?;
@@ -629,6 +631,7 @@ fn load_prepared_open_audio_locked(
                     prepared_source,
                     track_eq_override,
                     ticket,
+                    false,
                 )
             })
             .map_err(AppError::Other)?;

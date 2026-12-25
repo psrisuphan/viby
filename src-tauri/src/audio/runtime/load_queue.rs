@@ -16,13 +16,18 @@ pub(super) enum LoadInterrupted {
     Disconnected,
 }
 
-// Pause/resume and volume survive a replacement load; seek targets one load.
+// Pause/resume and volume survive a replacement load; seek and the start-paused
+// option target one load. The newest request wins between them: Pause/Resume
+// after a load override its option, and a start-paused load overrides whatever
+// was drained before it. A load without the option asks for nothing, so an
+// earlier Pause still applies to it.
 // Stop and shutdown are barriers: leave later commands for the next iteration.
 pub(super) fn drain_load_commands(
     rx: &Receiver<AudioCommand>,
     request: &mut LoadTrackRequest,
     mut apply_volume: impl FnMut(AudioCommand),
 ) -> Result<LoadIntent, LoadInterrupted> {
+    let mut requested_play = None;
     let mut intent = LoadIntent {
         play_after_load: true,
         seek_after_load: None,
@@ -32,11 +37,14 @@ pub(super) fn drain_load_commands(
         match rx.try_recv() {
             Ok(AudioCommand::LoadTrack(next)) => {
                 *request = next;
+                if request.start_paused {
+                    requested_play = None;
+                }
                 intent.seek_after_load = None;
                 intent.skipped_loads += 1;
             }
-            Ok(AudioCommand::Pause) => intent.play_after_load = false,
-            Ok(AudioCommand::Resume) => intent.play_after_load = true,
+            Ok(AudioCommand::Pause) => requested_play = Some(false),
+            Ok(AudioCommand::Resume) => requested_play = Some(true),
             Ok(AudioCommand::Seek {
                 load_id,
                 position_secs,
@@ -55,7 +63,10 @@ pub(super) fn drain_load_commands(
             ) => apply_volume(command),
             Ok(AudioCommand::Stop(id)) => return Err(LoadInterrupted::Stop(id)),
             Ok(AudioCommand::Shutdown(done)) => return Err(LoadInterrupted::Shutdown(done)),
-            Err(TryRecvError::Empty) => return Ok(intent),
+            Err(TryRecvError::Empty) => {
+                intent.play_after_load = requested_play.unwrap_or(!request.start_paused);
+                return Ok(intent);
+            }
             Err(TryRecvError::Disconnected) => return Err(LoadInterrupted::Disconnected),
         }
     }
