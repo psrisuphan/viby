@@ -107,6 +107,23 @@
   color: var(--text-tertiary);
 }
 
+.queue-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.queue-section-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+}
+
 .queue-list {
   display: flex;
   flex-direction: column;
@@ -194,6 +211,11 @@
   transition: opacity var(--transition-fast);
 }
 
+.queue-item-play-btn:focus-visible {
+  opacity: 1;
+  outline-offset: -2px;
+}
+
 .queue-item:hover .queue-item-play-btn,
 .queue-item.active .queue-item-play-btn {
   opacity: 1;
@@ -210,6 +232,10 @@
   gap: var(--space-xs);
   opacity: 0;
   transition: opacity var(--transition-fast);
+}
+
+.queue-item-actions:has(:focus-visible) {
+  opacity: 1;
 }
 
 .queue-item:hover .queue-item-actions {

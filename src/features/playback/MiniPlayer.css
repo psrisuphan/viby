@@ -457,3 +457,9 @@
   height: 40px;
   font-size: 0;
 }
+
+/* The mini window is shorter than the full-height playlist dialog. */
+.add-playlist-modal .playlist-selection-wrapper,
+.add-playlist-modal .playlist-selection-list {
+  max-height: calc(100vh - 260px);
+}
