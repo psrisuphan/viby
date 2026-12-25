@@ -143,20 +143,20 @@ pub enum OpusError {
 
 All 12 RFC 8251 test vectors pass the `opus_compare` quality metric:
 
-| Vector | Description | Result |
-|--------|-------------|--------|
-| tv01 | CELT stereo FB | ✅ PASS |
-| tv02 | SILK NB 8 kHz mono | ✅ PASS |
-| tv03 | SILK MB 12 kHz mono | ✅ PASS |
-| tv04 | SILK WB 16 kHz mono | ✅ PASS |
-| tv05 | Hybrid SWB transitions | ✅ PASS |
-| tv06 | Hybrid FB transitions | ✅ PASS |
-| tv07 | CELT mono FB | ✅ PASS |
-| tv08 | SILK stereo + CELT NB stereo | ✅ PASS |
-| tv09 | SILK→CELT transitions | ✅ PASS |
-| tv10 | CeltOnly + Hybrid mix | ✅ PASS |
-| tv11 | CELT stereo FB | ✅ PASS |
-| tv12 | SILK bandwidth transitions | ✅ PASS |
+| Vector | Description                  | Result  |
+| ------ | ---------------------------- | ------- |
+| tv01   | CELT stereo FB               | ✅ PASS |
+| tv02   | SILK NB 8 kHz mono           | ✅ PASS |
+| tv03   | SILK MB 12 kHz mono          | ✅ PASS |
+| tv04   | SILK WB 16 kHz mono          | ✅ PASS |
+| tv05   | Hybrid SWB transitions       | ✅ PASS |
+| tv06   | Hybrid FB transitions        | ✅ PASS |
+| tv07   | CELT mono FB                 | ✅ PASS |
+| tv08   | SILK stereo + CELT NB stereo | ✅ PASS |
+| tv09   | SILK→CELT transitions        | ✅ PASS |
+| tv10   | CeltOnly + Hybrid mix        | ✅ PASS |
+| tv11   | CELT stereo FB               | ✅ PASS |
+| tv12   | SILK bandwidth transitions   | ✅ PASS |
 
 Run conformance tests locally:
 
