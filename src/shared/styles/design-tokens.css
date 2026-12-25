@@ -104,6 +104,7 @@
   --shadow-sm: 0 1px 4px hsla(0, 0%, 0%, 0.35);
   --shadow-md: 0 4px 16px hsla(0, 0%, 0%, 0.45);
   --shadow-lg: 0 10px 40px hsla(0, 0%, 0%, 0.55);
+  --shadow-xl: 0 18px 60px hsla(0, 0%, 0%, 0.6);
   --shadow-glow: 0 0 20px var(--accent-glow);
   --shadow-glow-strong:
     0 0 30px var(--accent-glow), 0 0 60px var(--accent-glow-faint);
@@ -117,6 +118,7 @@
   --space-lg: 16px;
   --space-xl: 24px;
   --space-xxl: 32px;
+  --space-2xl: var(--space-xxl); /* alias */
   --space-3xl: 48px;
 
   /* ── Typography ── */

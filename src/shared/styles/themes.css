@@ -1120,6 +1120,7 @@
   --shadow-sm: 0 1px 4px rgba(76, 79, 105, 0.12);
   --shadow-md: 0 4px 16px rgba(76, 79, 105, 0.15);
   --shadow-lg: 0 10px 40px rgba(76, 79, 105, 0.2);
+  --shadow-xl: 0 18px 60px rgba(76, 79, 105, 0.25);
   --shadow-artwork: 0 8px 32px rgba(76, 79, 105, 0.18);
 
   --color-info: #1a5bd7;
@@ -1184,6 +1185,7 @@
   --shadow-sm: 0 1px 4px rgba(52, 59, 88, 0.12);
   --shadow-md: 0 4px 16px rgba(52, 59, 88, 0.15);
   --shadow-lg: 0 10px 40px rgba(52, 59, 88, 0.2);
+  --shadow-xl: 0 18px 60px rgba(52, 59, 88, 0.25);
   --shadow-artwork: 0 8px 32px rgba(52, 59, 88, 0.18);
 
   --color-info: #006c86;
@@ -1247,6 +1249,7 @@
   --shadow-sm: 0 1px 4px rgba(70, 66, 97, 0.12);
   --shadow-md: 0 4px 16px rgba(70, 66, 97, 0.15);
   --shadow-lg: 0 10px 40px rgba(70, 66, 97, 0.2);
+  --shadow-xl: 0 18px 60px rgba(70, 66, 97, 0.25);
   --shadow-artwork: 0 8px 32px rgba(70, 66, 97, 0.18);
 
   --color-info: #286983;
@@ -1310,6 +1313,7 @@
   --shadow-sm: 0 1px 4px rgba(60, 56, 54, 0.12);
   --shadow-md: 0 4px 16px rgba(60, 56, 54, 0.15);
   --shadow-lg: 0 10px 40px rgba(60, 56, 54, 0.2);
+  --shadow-xl: 0 18px 60px rgba(60, 56, 54, 0.25);
   --shadow-artwork: 0 8px 32px rgba(60, 56, 54, 0.18);
 
   --color-info: #347174;
@@ -1373,6 +1377,7 @@
   --shadow-sm: 0 1px 4px rgba(92, 97, 102, 0.12);
   --shadow-md: 0 4px 16px rgba(92, 97, 102, 0.15);
   --shadow-lg: 0 10px 40px rgba(92, 97, 102, 0.2);
+  --shadow-xl: 0 18px 60px rgba(92, 97, 102, 0.25);
   --shadow-artwork: 0 8px 32px rgba(92, 97, 102, 0.18);
 
   --color-info: #08779d;
@@ -1436,6 +1441,7 @@
   --shadow-sm: 0 1px 4px rgba(92, 106, 114, 0.12);
   --shadow-md: 0 4px 16px rgba(92, 106, 114, 0.15);
   --shadow-lg: 0 10px 40px rgba(92, 106, 114, 0.2);
+  --shadow-xl: 0 18px 60px rgba(92, 106, 114, 0.25);
   --shadow-artwork: 0 8px 32px rgba(92, 106, 114, 0.18);
 
   --color-info: #24749e;
@@ -1499,6 +1505,7 @@
   --shadow-sm: 0 1px 4px rgba(36, 41, 47, 0.12);
   --shadow-md: 0 4px 16px rgba(36, 41, 47, 0.15);
   --shadow-lg: 0 10px 40px rgba(36, 41, 47, 0.2);
+  --shadow-xl: 0 18px 60px rgba(36, 41, 47, 0.25);
   --shadow-artwork: 0 8px 32px rgba(36, 41, 47, 0.18);
 
   --color-info: #0969da;

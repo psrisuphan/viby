@@ -474,7 +474,7 @@
 .track-eq-retry {
   align-self: flex-start;
   padding: 2px 8px;
-  border: 1px solid var(--border-secondary);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   color: var(--text-secondary);
   background: transparent;

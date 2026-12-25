@@ -591,7 +591,7 @@ export default function EqualizerTab({
                                   }}
                                   onMouseEnter={(e) =>
                                     (e.currentTarget.style.color =
-                                      "var(--error)")
+                                      "var(--danger)")
                                   }
                                   onMouseLeave={(e) =>
                                     (e.currentTarget.style.color =
