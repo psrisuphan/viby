@@ -14,6 +14,7 @@ import ContextMenu, {
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Album } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import AddMusicFolderButton from "./AddMusicFolderButton";
 import AlbumInfoModal from "./AlbumInfoModal";
 import { useLibraryStore } from "./libraryStore";
 import "./AlbumList.css";
@@ -192,6 +193,9 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
   const setSelectedAlbum = useUiStore((s) => s.setSelectedAlbum);
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const artists = useLibraryStore((s) => s.artists);
+  const isLibraryEmpty = useLibraryStore(
+    (s) => s.isLoaded && s.tracks.length === 0,
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
 
@@ -225,6 +229,7 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
     return (
       <div className="empty-state">
         <p>No albums found in your library.</p>
+        {isLibraryEmpty && <AddMusicFolderButton />}
       </div>
     );
   }

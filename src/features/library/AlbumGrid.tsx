@@ -22,6 +22,7 @@ import ScrollArea from "../../shared/components/ScrollArea";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Album } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import AddMusicFolderButton from "./AddMusicFolderButton";
 import AlbumInfoModal from "./AlbumInfoModal";
 import { useLibraryStore } from "./libraryStore";
 import "./AlbumGrid.css";
@@ -231,6 +232,9 @@ export default function AlbumGrid({
   const setSelectedAlbum = useUiStore((s) => s.setSelectedAlbum);
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const artists = useLibraryStore((s) => s.artists);
+  const isLibraryEmpty = useLibraryStore(
+    (s) => s.isLoaded && s.tracks.length === 0,
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
@@ -288,6 +292,7 @@ export default function AlbumGrid({
     return (
       <div className="empty-state">
         <p>No albums found in your library.</p>
+        {isLibraryEmpty && <AddMusicFolderButton />}
       </div>
     );
   }

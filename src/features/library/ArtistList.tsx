@@ -10,6 +10,7 @@ import {
 import { useUiStore } from "../../app/state/uiStore";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Artist } from "../../shared/types";
+import AddMusicFolderButton from "./AddMusicFolderButton";
 import { useLibraryStore } from "./libraryStore";
 import "./ArtistList.css";
 
@@ -65,6 +66,9 @@ const ITEM_HEIGHT = 81;
 export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const albums = useLibraryStore((s) => s.albums);
+  const isLibraryEmpty = useLibraryStore(
+    (s) => s.isLoaded && s.tracks.length === 0,
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
 
@@ -109,6 +113,7 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
     return (
       <div className="empty-state">
         <p>No artists found in your library.</p>
+        {isLibraryEmpty && <AddMusicFolderButton />}
       </div>
     );
   }

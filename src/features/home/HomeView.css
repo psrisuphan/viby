@@ -343,6 +343,12 @@
   padding-right: var(--home-right-panel-clearance);
 }
 
+/* No arrow when there is nothing to scroll to in that direction */
+.home-view .scroll-area__control:disabled {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* Track cards */
 .home-track-cards-row-wrapper {
   overflow: hidden;
