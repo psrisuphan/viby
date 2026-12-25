@@ -247,7 +247,7 @@ impl QueueIndexHarness {
             .expect("read play history")
     }
 
-    /// Capture the entry at `index` (as IPC ingress now does), then run
+    /// Capture the click on `index` (as IPC ingress now does), then run
     /// `play_queue_index_inner` on a thread whose decoder preparation
     /// blocks on the first open until the test releases it.
     fn play_index_with_blocked_open(
@@ -255,7 +255,7 @@ impl QueueIndexHarness {
         ticket: PlaybackTransitionTicket,
         index: usize,
     ) -> BlockedPlay {
-        let entry_id = capture_queue_entry_id(&self.queue, index)
+        let entry_id = capture_queue_click(&self.queue, index, ticket)
             .expect("entry capture should succeed")
             .expect("queue index should be in range");
         let (started_tx, started_rx) = mpsc::channel();
@@ -607,4 +607,298 @@ fn superseded_queue_click_that_cannot_open_returns_no_error() {
         PLAYBACK_TRANSITION_TICKETS.source_stopped(newer);
     }
     harness.history.shutdown();
+}
+
+// Queue additions admitted while a clicked entry is still opening. C is the
+// clicked entry (the only openable file) and D is the added track.
+
+use crate::library::database::test_support::set_before_track_read_hook_for_test;
+use crate::playback::queue_service::{
+    add_track_next, add_tracks_next, mutate_queue_with_resolved, resolve_queue_track,
+};
+use crate::playback::transition::playback_ipc_ingress_ticket;
+
+#[derive(Clone, Copy, Debug)]
+enum Addition {
+    Append,
+    Next,
+    BatchNext,
+}
+
+const ADDITIONS: [Addition; 3] = [Addition::Append, Addition::Next, Addition::BatchNext];
+
+impl QueueIndexHarness {
+    /// Play order `order` with `current` as the cursor.
+    fn arrange(&self, order: [&str; 3], current: &str) {
+        let mut queue = self.queue.0.lock().unwrap();
+        for (to, id) in order.into_iter().enumerate() {
+            let from = queue.get_tracks().iter().position(|track| track.id == id);
+            queue.move_item(from.expect("arranged track is queued"), to);
+        }
+        queue.jump_to(order.iter().position(|id| *id == current).unwrap());
+    }
+
+    fn add_d_to_library(&self) {
+        self.db
+            .upsert_track(&queue_index_track("d", "/music/d.wav".to_string()))
+            .expect("seed added track");
+    }
+
+    fn click(&self, index: usize) -> (PlaybackTransitionTicket, BlockedPlay) {
+        let ticket = PLAYBACK_TRANSITION_TICKETS.issue_play();
+        let play = self.play_index_with_blocked_open(ticket, index);
+        play.1
+            .recv_timeout(Duration::from_secs(5))
+            .expect("preparation should reach the decoder open");
+        (ticket, play)
+    }
+
+    fn issue_addition(&self, addition: Addition) -> PlaybackTransitionTicket {
+        let command = match addition {
+            Addition::Append => "add_to_queue",
+            Addition::Next => "add_to_queue_next",
+            Addition::BatchNext => "add_tracks_to_queue_next",
+        };
+        playback_ipc_ingress_ticket(&PLAYBACK_TRANSITION_TICKETS, command).unwrap()
+    }
+
+    fn apply_addition(&self, addition: Addition, ticket: PlaybackTransitionTicket) {
+        match addition {
+            Addition::Append => mutate_queue_with_resolved(
+                &PLAYBACK_TRANSITION_TICKETS,
+                Some(ticket),
+                &self.queue,
+                &self.db,
+                || resolve_queue_track(&self.db, "d"),
+                |queue, track| queue.add(track),
+                |_| {},
+            )
+            .map(|_| ()),
+            Addition::Next => add_track_next(&self.queue, &self.db, "d", ticket, |_| {}),
+            Addition::BatchNext => {
+                add_tracks_next(&self.queue, &self.db, &["d".to_string()], ticket, |_| {})
+            }
+        }
+        .expect("queue addition");
+    }
+
+    fn order_and_current(&self) -> (String, Option<String>) {
+        let queue = self.queue.0.lock().unwrap();
+        let order = queue.get_play_order_tracks();
+        (
+            order.iter().map(|track| track.id.as_str()).collect(),
+            queue.current().map(|track| track.id.clone()),
+        )
+    }
+
+    /// IDs of the loads sent to the audio thread, with `stop` for a Stop.
+    fn sent_commands(&self) -> Vec<String> {
+        self.commands
+            .try_iter()
+            .map(|command| match command {
+                AudioCommand::LoadTrack(request) => request.track.id.clone(),
+                AudioCommand::Stop(_) => "stop".to_string(),
+                _ => "other".to_string(),
+            })
+            .collect()
+    }
+}
+
+fn openable_harness(label: &str) -> (QueueIndexHarness, PathBuf) {
+    let wav_path = queue_index_wav_path(label);
+    write_queue_index_wav(&wav_path);
+    let harness = queue_index_harness(wav_path.to_string_lossy().into_owned());
+    harness.add_d_to_library();
+    (harness, wav_path)
+}
+
+#[test]
+fn queue_addition_applied_before_the_clicked_entry_opens_keeps_both() {
+    let _serial = serialize_playback_transition_test();
+    for addition in ADDITIONS {
+        let (harness, wav_path) = openable_harness("add-first");
+        harness.arrange(["a", "c", "b"], "a");
+        let playing = harness.seed_playing_source();
+        let (click, (handle, _, release_tx, emitted, open_calls)) = harness.click(1);
+
+        let ticket = harness.issue_addition(addition);
+        harness.apply_addition(addition, ticket);
+        let expected = match addition {
+            Addition::Append => "acbd",
+            Addition::Next | Addition::BatchNext => "acdb",
+        };
+        assert_eq!(
+            harness.order_and_current(),
+            (expected.to_string(), Some("a".to_string())),
+            "{addition:?}"
+        );
+
+        release_tx.send(()).expect("release preparation");
+        handle.join().unwrap().expect("the click should still play");
+        assert_eq!(
+            open_calls.load(Ordering::SeqCst),
+            2,
+            "{addition:?}: the changed queue revision must re-prepare"
+        );
+        assert_eq!(
+            harness.order_and_current(),
+            (expected.to_string(), Some("c".to_string())),
+            "{addition:?}"
+        );
+        assert_eq!(harness.sent_commands(), ["c"], "{addition:?}");
+        assert_eq!(harness.history_ids(), ["c"]);
+        assert_eq!(emitted.lock().unwrap().len(), 1);
+        assert!(PLAYBACK_TRANSITION_TICKETS.for_source(click).is_some());
+        assert!(PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_none());
+        harness.history.shutdown();
+        let _ = std::fs::remove_file(&wav_path);
+    }
+}
+
+#[test]
+fn queue_addition_still_resolving_when_the_click_commits_keeps_both() {
+    let _serial = serialize_playback_transition_test();
+    for addition in ADDITIONS {
+        let (harness, wav_path) = openable_harness("click-first");
+        harness.arrange(["a", "c", "b"], "a");
+        harness.seed_playing_source();
+        let (_, (handle, _, release_tx, _, open_calls)) = harness.click(1);
+
+        let ticket = harness.issue_addition(addition);
+        // Let the click commit while the addition is reading its rows.
+        let queue = Arc::clone(&harness.queue);
+        set_before_track_read_hook_for_test(Box::new(move || {
+            release_tx.send(()).expect("release preparation");
+            handle.join().unwrap().expect("the click should play");
+            let current = queue.0.lock().unwrap().current().cloned();
+            assert_eq!(current.map(|track| track.id).as_deref(), Some("c"));
+        }));
+        harness.apply_addition(addition, ticket);
+
+        let expected = match addition {
+            Addition::Append => "acbd",
+            Addition::Next | Addition::BatchNext => "acdb",
+        };
+        assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            harness.order_and_current(),
+            (expected.to_string(), Some("c".to_string())),
+            "{addition:?}"
+        );
+        assert_eq!(harness.sent_commands(), ["c"], "{addition:?}");
+        harness.history.shutdown();
+        let _ = std::fs::remove_file(&wav_path);
+    }
+}
+
+#[test]
+fn play_next_follows_a_pending_click_in_shuffled_play_order() {
+    let _serial = serialize_playback_transition_test();
+    for addition in [Addition::Next, Addition::BatchNext] {
+        let (harness, wav_path) = openable_harness("shuffled");
+        {
+            let mut queue = harness.queue.0.lock().unwrap();
+            queue.set_shuffle(true);
+            // Pin the play order to A, C, B so it differs from natural order.
+            if queue.get_play_order_tracks()[1].id != "c" {
+                queue.move_item(2, 1);
+            }
+        }
+        harness.seed_playing_source();
+        let (_, (handle, _, release_tx, _, _)) = harness.click(1);
+        let ticket = harness.issue_addition(addition);
+        harness.apply_addition(addition, ticket);
+        release_tx.send(()).expect("release preparation");
+        handle.join().unwrap().expect("the click should still play");
+
+        assert_eq!(
+            harness.order_and_current(),
+            ("acdb".to_string(), Some("c".to_string())),
+            "{addition:?}"
+        );
+        harness.history.shutdown();
+        let _ = std::fs::remove_file(&wav_path);
+    }
+}
+
+#[test]
+fn play_next_after_an_earlier_pending_click_keeps_the_cursor_on_the_playing_track() {
+    let _serial = serialize_playback_transition_test();
+    for addition in [Addition::Next, Addition::BatchNext] {
+        let (harness, wav_path) = openable_harness("earlier");
+        harness.arrange(["c", "a", "b"], "a");
+        harness.seed_playing_source();
+        let (_, (handle, _, release_tx, _, _)) = harness.click(0);
+        let ticket = harness.issue_addition(addition);
+        harness.apply_addition(addition, ticket);
+        assert_eq!(
+            harness.order_and_current(),
+            ("cdab".to_string(), Some("a".to_string())),
+            "{addition:?}: A is still playing"
+        );
+        release_tx.send(()).expect("release preparation");
+        handle.join().unwrap().expect("the click should still play");
+        assert_eq!(
+            harness.order_and_current(),
+            ("cdab".to_string(), Some("c".to_string())),
+            "{addition:?}"
+        );
+        harness.history.shutdown();
+        let _ = std::fs::remove_file(&wav_path);
+    }
+}
+
+#[test]
+fn clicked_entry_that_cannot_open_after_an_addition_still_reports_the_error() {
+    let _serial = serialize_playback_transition_test();
+    let missing = queue_index_wav_path("add-missing");
+    let harness = queue_index_harness(missing.to_string_lossy().into_owned());
+    harness.add_d_to_library();
+    let playing = harness.seed_playing_source();
+    let (_, (handle, _, release_tx, _, _)) = harness.click(2);
+    let ticket = harness.issue_addition(Addition::Append);
+    harness.apply_addition(Addition::Append, ticket);
+    release_tx.send(()).expect("release preparation");
+
+    assert!(
+        handle.join().unwrap().is_err(),
+        "nothing replaced the click, so its failure must be reported"
+    );
+    harness.assert_current_is_a();
+    assert_eq!(harness.order_and_current().0, "abcd");
+    assert!(
+        PLAYBACK_TRANSITION_TICKETS.for_source(playing).is_some(),
+        "the failed click must return ownership to A"
+    );
+    harness.history.shutdown();
+}
+
+#[test]
+fn newer_play_stop_or_clear_after_an_addition_still_cancels_the_click() {
+    let _serial = serialize_playback_transition_test();
+    let cancellations: [fn() -> PlaybackTransitionTicket; 3] = [
+        || PLAYBACK_TRANSITION_TICKETS.issue_play(),
+        || PLAYBACK_TRANSITION_TICKETS.issue_stop(),
+        || PLAYBACK_TRANSITION_TICKETS.issue_queue_edit(),
+    ];
+    for cancel in cancellations {
+        let (harness, wav_path) = openable_harness("cancelled");
+        harness.seed_playing_source();
+        let (_, (handle, _, release_tx, emitted, open_calls)) = harness.click(2);
+        let ticket = harness.issue_addition(Addition::Append);
+        harness.apply_addition(Addition::Append, ticket);
+        let newer = cancel();
+        release_tx.send(()).expect("release preparation");
+        handle
+            .join()
+            .unwrap()
+            .expect("a superseded click returns Ok");
+
+        assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+        harness.assert_current_is_a();
+        assert!(emitted.lock().unwrap().is_empty());
+        PLAYBACK_TRANSITION_TICKETS.source_stopped(newer);
+        harness.history.shutdown();
+        let _ = std::fs::remove_file(&wav_path);
+    }
 }

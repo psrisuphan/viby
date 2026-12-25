@@ -10,12 +10,35 @@ pub(crate) struct PlaybackTransitionTicket {
 
 static PLAYBACK_TRANSITION_LOCK: Mutex<()> = Mutex::new(());
 
+/// A play request that has been admitted but has not committed its source.
+#[derive(Clone, Copy, Debug)]
+struct PendingPlay {
+    ticket: PlaybackTransitionTicket,
+    target: PendingTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingTarget {
+    Unqueued,
+    /// A click on this queue entry. Queue additions leave it pending.
+    QueueClick(u64),
+}
+
+impl PendingPlay {
+    fn queue_click(self) -> Option<u64> {
+        match self.target {
+            PendingTarget::QueueClick(entry_id) => Some(entry_id),
+            PendingTarget::Unqueued => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PlaybackTransitionState {
     latest_request: u64,
     latest_transport: u64,
     live_source_transport: Option<u64>,
-    pending_play: Option<PlaybackTransitionTicket>,
+    pending_play: Option<PendingPlay>,
     pending_stop: Option<PlaybackTransitionTicket>,
 }
 
@@ -27,6 +50,27 @@ impl Default for PlaybackTransitionState {
             live_source_transport: Some(0),
             pending_play: None,
             pending_stop: None,
+        }
+    }
+}
+
+impl PlaybackTransitionState {
+    fn pending_play_for(&self, ticket: PlaybackTransitionTicket) -> Option<PendingPlay> {
+        self.pending_play.filter(|pending| pending.ticket == ticket)
+    }
+
+    /// The latest request is current, and so is a queue click that only queue
+    /// additions have followed; anything else clears or replaces the click.
+    fn is_current(&self, ticket: PlaybackTransitionTicket) -> bool {
+        ticket.request == self.latest_request
+            || self
+                .pending_play_for(ticket)
+                .is_some_and(|pending| pending.queue_click().is_some())
+    }
+
+    fn clear_pending_play(&mut self, ticket: PlaybackTransitionTicket) {
+        if self.pending_play_for(ticket).is_some() {
+            self.pending_play = None;
         }
     }
 }
@@ -63,7 +107,10 @@ impl PlaybackTransitionTickets {
             request: state.latest_request,
             transport: state.latest_transport,
         };
-        state.pending_play = Some(ticket);
+        state.pending_play = Some(PendingPlay {
+            ticket,
+            target: PendingTarget::Unqueued,
+        });
         state.pending_stop = None;
         ticket
     }
@@ -95,8 +142,40 @@ impl PlaybackTransitionTickets {
         }
     }
 
+    /// Admit a queue addition: a queue edit that keeps a pending queue click,
+    /// so adding tracks while the clicked file opens cannot cancel it.
+    pub(crate) fn issue_queue_addition(&self) -> PlaybackTransitionTicket {
+        let mut state = self.state();
+        state.latest_request = state.latest_request.wrapping_add(1);
+        state.pending_play = state
+            .pending_play
+            .filter(|pending| pending.queue_click().is_some());
+        PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: state.live_source_transport.unwrap_or(0),
+        }
+    }
+
+    /// Record which queue entry a still-pending play was clicked on.
+    pub(crate) fn attach_queue_click(&self, ticket: PlaybackTransitionTicket, entry_id: u64) {
+        if let Some(pending) = &mut self.state().pending_play
+            && pending.ticket == ticket
+        {
+            pending.target = PendingTarget::QueueClick(entry_id);
+        }
+    }
+
+    /// Entry of the queue click still pending that was made before this
+    /// addition. A later click must not anchor it.
+    pub(crate) fn queue_click_before(&self, addition: PlaybackTransitionTicket) -> Option<u64> {
+        self.state()
+            .pending_play
+            .filter(|pending| pending.ticket.request < addition.request)
+            .and_then(PendingPlay::queue_click)
+    }
+
     pub(crate) fn is_current(&self, ticket: PlaybackTransitionTicket) -> bool {
-        ticket.request == self.state().latest_request
+        self.state().is_current(ticket)
     }
 
     /// Revalidate a ticket, enqueue its load, and commit source ownership as
@@ -112,13 +191,11 @@ impl PlaybackTransitionTickets {
         load: impl FnOnce() -> Result<T, E>,
     ) -> Result<Option<T>, E> {
         let mut state = self.state();
-        if state.latest_request != ticket.request {
+        if !state.is_current(ticket) {
             return Ok(None);
         }
         let loaded = load()?;
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        state.clear_pending_play(ticket);
         state.live_source_transport = Some(ticket.transport);
         Ok(Some(loaded))
     }
@@ -127,17 +204,13 @@ impl PlaybackTransitionTickets {
     /// source in ownership so gapless/EOF advancement keeps working.
     pub(crate) fn abandon_play(&self, ticket: PlaybackTransitionTicket) {
         let mut state = self.state();
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        state.clear_pending_play(ticket);
     }
 
     /// Mark the current source as stopped after its final track ends.
     pub(crate) fn source_stopped(&self, ticket: PlaybackTransitionTicket) {
         let mut state = self.state();
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        state.clear_pending_play(ticket);
         if state.pending_stop == Some(ticket) {
             state.pending_stop = None;
         }
@@ -281,7 +354,8 @@ pub(crate) fn playback_ipc_ingress_ticket(
 ) -> Option<PlaybackTransitionTicket> {
     // Plays own the next source; resolved queue additions are queue edits, so
     // they cancel pending explicit work and supersede older queued additions
-    // exactly like the clear commands, while preserving the live source.
+    // like the clear commands, while preserving the live source. Unlike the
+    // clear commands, they keep a pending queue click.
     match command {
         "play_track" | "play_tracks" | "play_album" | "play_queue_index" => {
             Some(tickets.issue_play())
@@ -289,7 +363,7 @@ pub(crate) fn playback_ipc_ingress_ticket(
         "add_to_queue"
         | "add_to_queue_next"
         | "add_tracks_to_queue"
-        | "add_tracks_to_queue_next" => Some(tickets.issue_queue_edit()),
+        | "add_tracks_to_queue_next" => Some(tickets.issue_queue_addition()),
         _ => None,
     }
 }

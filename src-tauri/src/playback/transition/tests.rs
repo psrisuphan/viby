@@ -238,3 +238,104 @@ fn failed_preparation_reports_an_error_only_while_the_play_is_current() {
         "a current failure must abandon its ticket"
     );
 }
+
+#[test]
+fn queue_addition_ingress_keeps_only_a_pending_queue_click() {
+    for command in [
+        "add_to_queue",
+        "add_to_queue_next",
+        "add_tracks_to_queue",
+        "add_tracks_to_queue_next",
+    ] {
+        let tickets = PlaybackTransitionTickets::default();
+        let playing = tickets.issue_play();
+        tickets.commit_source(playing);
+        let click = tickets.issue_play();
+        tickets.attach_queue_click(click, 7);
+
+        let older = playback_ipc_ingress_ticket(&tickets, command).unwrap();
+        let newer = playback_ipc_ingress_ticket(&tickets, command).unwrap();
+        assert!(tickets.is_current(click), "{command} must keep the click");
+        assert!(tickets.is_current(newer));
+        assert!(!tickets.is_current(older), "{command} is last-wins");
+        assert_eq!(tickets.queue_click_before(newer), Some(7));
+        // An addition already applying when a newer one is issued keeps its anchor.
+        assert_eq!(tickets.queue_click_before(older), Some(7));
+        assert_eq!(tickets.source_state(playing), SourceOwnership::PendingPlay);
+
+        let loaded = tickets
+            .commit_source_with_load(click, || Ok::<_, ()>(()))
+            .unwrap();
+        assert!(loaded.is_some(), "{command} must not block the commit");
+        assert!(tickets.for_source(click).is_some());
+        assert!(
+            tickets.is_current(newer),
+            "a committed click must not cancel the addition behind it"
+        );
+        assert_eq!(tickets.queue_click_before(newer), None);
+        assert!(
+            !tickets.is_current(click),
+            "a committed click is no longer retained"
+        );
+    }
+}
+
+#[test]
+fn queue_click_is_dropped_by_every_other_request() {
+    let superseding: [(&str, fn(&PlaybackTransitionTickets)); 4] = [
+        ("play", |tickets| {
+            tickets.issue_play();
+        }),
+        ("stop", |tickets| {
+            tickets.issue_stop();
+        }),
+        ("clear", |tickets| {
+            tickets.issue_queue_edit();
+        }),
+        ("abandon", |tickets| {
+            let click = tickets.state().pending_play.unwrap().ticket;
+            tickets.abandon_play(click);
+        }),
+    ];
+    for (name, supersede) in superseding {
+        let tickets = PlaybackTransitionTickets::default();
+        let click = tickets.issue_play();
+        tickets.attach_queue_click(click, 7);
+        tickets.issue_queue_addition();
+        supersede(&tickets);
+        let addition = tickets.issue_queue_addition();
+        assert!(!tickets.is_current(click), "{name}");
+        assert_eq!(tickets.queue_click_before(addition), None, "{name}");
+        // A capture that finishes late must not revive the click.
+        tickets.attach_queue_click(click, 7);
+        assert!(!tickets.is_current(click), "{name}");
+    }
+
+    // Nor may it mark a newer play as a queue click.
+    let tickets = PlaybackTransitionTickets::default();
+    let click = tickets.issue_play();
+    let newer = tickets.issue_play();
+    tickets.attach_queue_click(click, 7);
+    tickets.issue_queue_addition();
+    assert!(!tickets.is_current(newer));
+}
+
+#[test]
+fn queue_addition_does_not_revoke_a_pending_stop() {
+    let tickets = PlaybackTransitionTickets::default();
+    let playing = tickets.issue_play();
+    tickets.commit_source(playing);
+    let stop = tickets.issue_stop();
+    tickets.issue_queue_addition();
+    assert!(tickets.for_source(playing).is_none());
+    assert!(tickets.take_stop_if_current(stop));
+}
+
+#[test]
+fn queue_click_issued_after_an_addition_does_not_anchor_it() {
+    let tickets = PlaybackTransitionTickets::default();
+    let addition = tickets.issue_queue_addition();
+    let click = tickets.issue_play();
+    tickets.attach_queue_click(click, 7);
+    assert_eq!(tickets.queue_click_before(addition), None);
+}

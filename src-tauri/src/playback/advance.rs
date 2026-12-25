@@ -408,21 +408,35 @@ pub(crate) fn skip_tracks(
 }
 
 /// Capture the stable identity of the queue occurrence at a play-order
-/// index. This is a brief queue lock with no I/O, so callers can run it at
-/// IPC ingress (before any slow preparation is scheduled) and pass the
-/// result to [`play_queue_index`]. `Ok(None)` means the index was out of
+/// index. This is a brief queue lock with no I/O, so [`capture_queue_click`]
+/// can run it at IPC ingress (before any slow preparation is scheduled) and
+/// pass the result to [`play_queue_index`]. `Ok(None)` means the index was out of
 /// range (or no queue state was available to the caller); passing that
 /// `None` through abandons the transition ticket as a silent no-op.
-pub(crate) fn capture_queue_entry_id(
-    queue: &QueueState,
-    index: usize,
-) -> Result<Option<u64>, AppError> {
+fn capture_queue_entry_id(queue: &QueueState, index: usize) -> Result<Option<u64>, AppError> {
     let q = queue
         .0
         .lock()
         .map_err(|error| AppError::Other(error.to_string()))?;
     Ok(q.entry_snapshot_at_play_order(index)
         .map(|(entry_id, _)| entry_id))
+}
+
+/// Capture the clicked entry and record it with the pending play, so queue
+/// additions made while the file opens keep the click alive. A failed capture
+/// abandons the ticket at once, restoring EOF ownership of a playing source.
+pub(crate) fn capture_queue_click(
+    queue: &QueueState,
+    index: usize,
+    ticket: PlaybackTransitionTicket,
+) -> Result<Option<u64>, AppError> {
+    // The queue lock is released before the ticket state is touched.
+    let entry_id = capture_queue_entry_id(queue, index)
+        .inspect_err(|_| PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket))?;
+    if let Some(entry_id) = entry_id {
+        PLAYBACK_TRANSITION_TICKETS.attach_queue_click(ticket, entry_id);
+    }
+    Ok(entry_id)
 }
 
 pub(crate) fn play_queue_index(
@@ -449,7 +463,7 @@ pub(crate) fn play_queue_index(
 /// Play the queue entry identified by `entry_id`, mirroring the preparation
 /// pattern in `play_track_with_ticket`: the caller captures the exact entry
 /// identity when the command is accepted (at IPC ingress, via
-/// [`capture_queue_entry_id`]), preparation opens the decoder outside the
+/// [`capture_queue_click`]), preparation opens the decoder outside the
 /// queue and transition locks, then the ticket, track-row epoch, queue
 /// revision, and entry identity are revalidated before moving the cursor,
 /// emitting the position event, or recording history. A file that cannot be
