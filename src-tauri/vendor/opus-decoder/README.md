@@ -1,6 +1,7 @@
 > This copy is vendored in viby from upstream commit `ecb22cf`, which has the faster
 > FFT that is not in the published 0.1.1. The debug logging that opened files while
-> decoding is removed.
+> decoding is removed, and upstream pull requests 5 and 6 (packets that panic) are
+> applied.
 
 # opus-decoder
 
