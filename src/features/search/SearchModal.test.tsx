@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUiStore } from "../../app/state/uiStore";
 import {
   getAlbumTracks,
   playAlbum,
@@ -83,24 +84,36 @@ function resultsFor(title: string): SearchResults {
 
 async function renderSearchResults() {
   render(<SearchModal />);
-  const input = screen.getByRole("textbox", {
+  const input = screen.getByRole("combobox", {
     name: "Search all songs, albums, and artists",
   });
+  input.focus();
   fireEvent.change(input, { target: { value: "Quiet River" } });
-  const trackResult = await screen.findByRole("button", {
-    name: "Play River Song",
+  const trackResult = await screen.findByRole("option", {
+    name: "Play River Song, Ada Artist",
   });
-  const albumResult = screen.getByRole("button", {
-    name: "Open album Quiet River",
+  const albumResult = screen.getByRole("option", {
+    name: "Open album Quiet River, Ada Artist",
   });
   return { input, trackResult, albumResult };
 }
+
+/** The option exposed to assistive technology as active. */
+function activeName(input: HTMLElement) {
+  const id = input.getAttribute("aria-activedescendant");
+  return id ? document.getElementById(id)?.getAttribute("aria-label") : null;
+}
+
+const scrollIntoView = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
     { width: 1, height: 1 } as DOMRect,
   ] as unknown as DOMRectList);
+  // jsdom does not implement scrollIntoView.
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  useUiStore.setState({ isSearchOpen: true, selectedAlbum: null });
   useLibraryStore.setState({ albums: [album] });
   vi.mocked(searchLibrary).mockResolvedValue(searchResults);
   vi.mocked(playTrack).mockResolvedValue(undefined);
@@ -120,11 +133,9 @@ describe("SearchModal keyboard context menus", () => {
     const { input, trackResult } = await renderSearchResults();
 
     expect(input).toBe(document.activeElement);
-    expect(trackResult.tabIndex).toBe(0);
-    trackResult.focus();
-    expect(document.activeElement).toBe(trackResult);
+    expect(activeName(input)).toBe(trackResult.getAttribute("aria-label"));
 
-    fireEvent.keyDown(trackResult, { key: "F10", shiftKey: true });
+    fireEvent.keyDown(input, { key: "F10", shiftKey: true });
     const menu = await screen.findByRole("menu", { name: "Song actions" });
     const items = screen.getAllByRole("menuitem");
     expect(document.activeElement).toBe(items[0]);
@@ -135,7 +146,7 @@ describe("SearchModal keyboard context menus", () => {
     expect(document.activeElement).toBe(items[1]);
     fireEvent.keyDown(items[1], { key: "Escape" });
 
-    await waitFor(() => expect(document.activeElement).toBe(trackResult));
+    await waitFor(() => expect(document.activeElement).toBe(input));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(
       screen.getByRole("dialog", { name: "Search songs, albums, and artists" }),
@@ -143,7 +154,7 @@ describe("SearchModal keyboard context menus", () => {
     expect(menu.dataset.dialogOwner).toBeTruthy();
     expect(playTrack).not.toHaveBeenCalled();
 
-    fireEvent.doubleClick(trackResult);
+    fireEvent.click(trackResult);
     await waitFor(() => expect(playTrack).toHaveBeenCalledWith(track.id));
   });
 
@@ -151,10 +162,10 @@ describe("SearchModal keyboard context menus", () => {
     const { input, albumResult } = await renderSearchResults();
 
     expect(input).toBe(document.activeElement);
-    albumResult.focus();
-    expect(document.activeElement).toBe(albumResult);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeName(input)).toBe(albumResult.getAttribute("aria-label"));
 
-    fireEvent.keyDown(albumResult, { key: "ContextMenu" });
+    fireEvent.keyDown(input, { key: "ContextMenu" });
     const menu = await screen.findByRole("menu", { name: "Album actions" });
     const items = screen.getAllByRole("menuitem");
     expect(document.activeElement).toBe(items[0]);
@@ -166,7 +177,7 @@ describe("SearchModal keyboard context menus", () => {
     expect(document.activeElement).toBe(items[1]);
     fireEvent.keyDown(items[1], { key: "Escape" });
 
-    await waitFor(() => expect(document.activeElement).toBe(albumResult));
+    await waitFor(() => expect(document.activeElement).toBe(input));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(menu.dataset.dialogOwner).toBeTruthy();
     expect(getAlbumTracks).not.toHaveBeenCalled();
@@ -174,10 +185,10 @@ describe("SearchModal keyboard context menus", () => {
   });
 
   it("plays an album from its menu through playAlbum without resolving tracks", async () => {
-    const { albumResult } = await renderSearchResults();
+    const { input } = await renderSearchResults();
 
-    albumResult.focus();
-    fireEvent.keyDown(albumResult, { key: "ContextMenu" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ContextMenu" });
     const items = screen.getAllByRole("menuitem");
     expect(items[0].textContent).toContain("Play");
 
@@ -195,11 +206,10 @@ describe("SearchModal keyboard context menus", () => {
   });
 
   it("opens a track menu with the legacy Apps key and restores focus on Escape", async () => {
-    const { input, trackResult } = await renderSearchResults();
+    const { input } = await renderSearchResults();
 
     expect(input).toBe(document.activeElement);
-    trackResult.focus();
-    fireEvent.keyDown(trackResult, { key: "Apps" });
+    fireEvent.keyDown(input, { key: "Apps" });
 
     const menu = await screen.findByRole("menu", { name: "Song actions" });
     const items = screen.getAllByRole("menuitem");
@@ -209,11 +219,120 @@ describe("SearchModal keyboard context menus", () => {
 
     fireEvent.keyDown(items[0], { key: "Escape" });
 
-    await waitFor(() => expect(document.activeElement).toBe(trackResult));
+    await waitFor(() => expect(document.activeElement).toBe(input));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(
       screen.getByRole("dialog", { name: "Search songs, albums, and artists" }),
     ).toBeTruthy();
+  });
+});
+
+describe("SearchModal keyboard selection", () => {
+  const artist = { name: "Ada Artist", album_count: 1, track_count: 1 };
+
+  it("moves one active option across sections, wraps, and keeps focus in the input", async () => {
+    vi.mocked(searchLibrary).mockResolvedValue({
+      ...searchResults,
+      artists: [artist],
+    });
+    const { input } = await renderSearchResults();
+    expect(activeName(input)).toBe("Play River Song, Ada Artist");
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeName(input)).toBe("Open album Quiet River, Ada Artist");
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeName(input)).toBe("Open artist Ada Artist");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeName(input)).toBe("Play River Song, Ada Artist");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(activeName(input)).toBe("Open artist Ada Artist");
+    expect(document.activeElement).toBe(input);
+    expect(screen.getAllByRole("option", { selected: true })).toHaveLength(1);
+
+    // The caret keeps its own keys.
+    expect(fireEvent.keyDown(input, { key: "Home" })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "End" })).toBe(true);
+    expect(activeName(input)).toBe("Open artist Ada Artist");
+  });
+
+  it("follows the pointer only when it really moves", async () => {
+    const { input, albumResult } = await renderSearchResults();
+    const top = activeName(input);
+    const at = (screenX: number) => ({ screenX, screenY: 10 });
+    fireEvent.mouseMove(albumResult, at(10));
+    fireEvent.mouseMove(albumResult, at(10));
+    expect(activeName(input)).toBe(top);
+    fireEvent.mouseMove(albumResult, at(11));
+    expect(activeName(input)).toBe("Open album Quiet River, Ada Artist");
+  });
+
+  it("plays the top song on Enter and closes", async () => {
+    const { input } = await renderSearchResults();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(useUiStore.getState().isSearchOpen).toBe(false));
+    expect(playTrack).toHaveBeenCalledExactlyOnceWith(track.id);
+  });
+
+  it("opens the active album on Enter", async () => {
+    const { input } = await renderSearchResults();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(useUiStore.getState().selectedAlbum).toEqual(album);
+    expect(useUiStore.getState().isSearchOpen).toBe(false);
+    expect(playTrack).not.toHaveBeenCalled();
+  });
+
+  it("ignores Enter while an IME composition is being committed", async () => {
+    const { input } = await renderSearchResults();
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(playTrack).not.toHaveBeenCalled();
+  });
+
+  it("plays once for a double-click", async () => {
+    const playing = deferred<void>();
+    vi.mocked(playTrack).mockReturnValue(playing.promise);
+    const { trackResult } = await renderSearchResults();
+    fireEvent.click(trackResult);
+    fireEvent.click(trackResult);
+    fireEvent.doubleClick(trackResult);
+    await act(async () => playing.resolve());
+    expect(playTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a song's menu on right-click", async () => {
+    const { trackResult } = await renderSearchResults();
+    fireEvent.contextMenu(trackResult);
+    expect(screen.getByRole("menu", { name: "Song actions" })).toBeTruthy();
+    expect(playTrack).not.toHaveBeenCalled();
+  });
+
+  it("reveals every song from Show all and continues at the first new one", async () => {
+    vi.mocked(searchLibrary).mockResolvedValue({
+      tracks: Array.from({ length: 7 }, (_, i) => ({
+        ...track,
+        id: `t${i}`,
+        title: `Song ${i}`,
+      })),
+      albums: [album],
+      artists: [],
+    });
+    render(<SearchModal />);
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "song" } });
+    await screen.findByRole("option", { name: "Show all songs (7)" });
+    expect(screen.queryByText("Song 5")).toBeNull();
+    expect(screen.queryByText(/Show all albums/)).toBeNull();
+
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeName(input)).toBe("Show all songs (7)");
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(screen.getByText("Song 6")).toBeTruthy();
+    expect(screen.queryByText(/Show all songs/)).toBeNull();
+    expect(activeName(input)).toBe("Play Song 5, Ada Artist");
+    expect(playTrack).not.toHaveBeenCalled();
   });
 });
 
@@ -227,7 +346,7 @@ describe("SearchModal stale responses", () => {
         .mockReturnValueOnce(first.promise)
         .mockReturnValueOnce(second.promise);
       render(<SearchModal />);
-      const input = screen.getByRole("textbox", {
+      const input = screen.getByRole("combobox", {
         name: "Search all songs, albums, and artists",
       });
 
@@ -258,13 +377,49 @@ describe("SearchModal stale responses", () => {
     }
   });
 
+  it("keeps previous results visible but not runnable while a new query loads", async () => {
+    vi.useFakeTimers();
+    try {
+      const second = deferred<SearchResults>();
+      vi.mocked(searchLibrary)
+        .mockResolvedValueOnce(resultsFor("First Song"))
+        .mockReturnValueOnce(second.promise);
+      render(<SearchModal />);
+      const input = screen.getByRole("combobox");
+      fireEvent.change(input, { target: { value: "first" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+
+      fireEvent.change(input, { target: { value: "second" } });
+      // Both during the debounce and during the request.
+      fireEvent.keyDown(input, { key: "Enter" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(screen.getByText("First Song")).toBeTruthy();
+      expect(screen.queryByText("Searching...")).toBeNull();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(playTrack).not.toHaveBeenCalled();
+
+      await act(async () => second.resolve(resultsFor("Second Song")));
+      expect(screen.queryByText("First Song")).toBeNull();
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "Enter" });
+      });
+      expect(playTrack).toHaveBeenCalledExactlyOnceWith("track-Second Song");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("clears the search when the query is emptied and ignores the old response", async () => {
     vi.useFakeTimers();
     try {
       const first = deferred<SearchResults>();
       vi.mocked(searchLibrary).mockReturnValueOnce(first.promise);
       render(<SearchModal />);
-      const input = screen.getByRole("textbox", {
+      const input = screen.getByRole("combobox", {
         name: "Search all songs, albums, and artists",
       });
 
@@ -299,7 +454,7 @@ describe("SearchModal stale responses", () => {
         .mockRejectedValueOnce(new Error("backend unavailable"))
         .mockResolvedValueOnce(searchResults);
       render(<SearchModal />);
-      const input = screen.getByRole("textbox", {
+      const input = screen.getByRole("combobox", {
         name: "Search all songs, albums, and artists",
       });
 
@@ -321,7 +476,7 @@ describe("SearchModal stale responses", () => {
       expect(searchLibrary).toHaveBeenLastCalledWith("Quiet River");
       expect(screen.queryByRole("alert")).toBeNull();
       expect(
-        screen.getByRole("button", { name: "Play River Song" }),
+        screen.getByRole("option", { name: "Play River Song, Ada Artist" }),
       ).toBeTruthy();
     } finally {
       vi.useRealTimers();
@@ -337,7 +492,7 @@ describe("SearchModal stale responses", () => {
       const first = deferred<SearchResults>();
       vi.mocked(searchLibrary).mockReturnValueOnce(first.promise);
       const view = render(<SearchModal />);
-      const input = screen.getByRole("textbox", {
+      const input = screen.getByRole("combobox", {
         name: "Search all songs, albums, and artists",
       });
 

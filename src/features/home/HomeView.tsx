@@ -1,17 +1,15 @@
 import {
   ChevronRight,
   Disc3,
+  History,
   Info,
-  ListMusic,
   ListPlus,
   Mic2,
   Music,
   Play,
-  Search,
   Shuffle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
 import {
   addToQueue,
@@ -19,6 +17,7 @@ import {
   getRecentlyAddedTracks,
   getRecentlyPlayed,
   getTopArtistsPlayed,
+  playAlbum,
   playTrack,
   playTracks as playTracksAtomic,
 } from "../../infrastructure/ipc/tauri";
@@ -33,6 +32,7 @@ import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore
 import type { TopArtist, Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { randomIndex } from "../../shared/utils/randomize";
+import AddMusicFolderButton from "../library/AddMusicFolderButton";
 import AlbumGrid from "../library/AlbumGrid";
 import { findTrackAlbum } from "../library/findTrackAlbum";
 import { useLibraryStore } from "../library/libraryStore";
@@ -40,6 +40,7 @@ import TrackMetadataModal from "../library/TrackMetadataModal";
 import { usePlayerStore } from "../playback/playerStore";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import { useSettingsStore } from "../settings/settingsStore";
+import { recentlyAddedAlbums } from "./recentAlbums";
 import "./HomeView.css";
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
@@ -284,8 +285,6 @@ export default function HomeView() {
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const isQueueOpen = useUiStore((s) => s.isQueueOpen);
   const isTrackDetailsOpen = useUiStore((s) => s.isTrackDetailsOpen);
-  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
-  const globalSearchTitle = `Global search (${getModifierLabel(navigator.userAgent)}+K)`;
   const isRightPanelOpen = isQueueOpen || isTrackDetailsOpen;
 
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id);
@@ -395,10 +394,12 @@ export default function HomeView() {
     if (ra.status === "fulfilled") setRecentlyAdded(ra.value);
   }, []);
 
-  // Full load on mount
+  // Full load on mount, and again when a scan changes the library so a first
+  // folder fills Home without leaving it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tracks intentionally re-runs the load after a library refresh
   useEffect(() => {
     loadHistoryData();
-  }, [loadHistoryData]);
+  }, [loadHistoryData, tracks]);
 
   // Debounced refresh on track change — waits 400ms so rapid skipping collapses
   // into one fetch instead of hammering the DB Mutex on every next-track press.
@@ -433,8 +434,8 @@ export default function HomeView() {
   }, [albums.length]);
 
   const recentAlbums = useMemo(
-    () => [...albums].reverse().slice(0, 8),
-    [albums],
+    () => recentlyAddedAlbums(albums, tracks, 8),
+    [albums, tracks],
   );
   const totalDurationSecs = useMemo(
     () => tracks.reduce((acc, track) => acc + track.duration_secs, 0),
@@ -453,6 +454,28 @@ export default function HomeView() {
         );
       },
       { failureMessage: "Couldn't shuffle the library." },
+    );
+  };
+
+  const handlePlayRandomAlbum = () => {
+    if (albums.length === 0) return;
+    const album = albums[randomIndex(albums.length)];
+    return runActionWithFeedback(
+      () => playAlbum(album.name, album.artist, false),
+      { failureMessage: `Couldn't play album "${album.name}".` },
+    );
+  };
+
+  const handlePlayRecentlyAdded = () => {
+    if (recentlyAdded.length === 0) return;
+    return runActionWithFeedback(
+      () =>
+        playTracksAtomic(
+          recentlyAdded.map(({ id }) => id),
+          0,
+          false,
+        ),
+      { failureMessage: "Couldn't play recently added songs." },
     );
   };
 
@@ -512,23 +535,21 @@ export default function HomeView() {
       return;
     }
 
+    // Reveal each section once; it stays visible when scrolled past again.
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-visible");
-          } else if (
-            entry.rootBounds &&
-            entry.boundingClientRect.top > entry.rootBounds.bottom
-          ) {
-            entry.target.classList.remove("is-visible");
-          }
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add("is-visible");
+          observer.unobserve(entry.target);
         });
       },
       { root, threshold: 0.14, rootMargin: "0px 0px -18%" },
     );
 
-    targets.forEach((target) => observer.observe(target));
+    targets.forEach((target) => {
+      if (!target.classList.contains("is-visible")) observer.observe(target);
+    });
 
     return () => observer.disconnect();
   }, [
@@ -557,18 +578,7 @@ export default function HomeView() {
         <div className="home-view home-empty" ref={homeScrollRef}>
           <div className="home-greeting-container">
             <div>
-              <div className="home-eyebrow-row">
-                <div className="home-eyebrow">Your library</div>
-                <button
-                  type="button"
-                  className="home-search-trigger"
-                  onClick={() => setSearchOpen(true)}
-                  title={globalSearchTitle}
-                  aria-label="Search all songs, albums, and artists"
-                >
-                  <Search size={14} />
-                </button>
-              </div>
+              <div className="home-eyebrow">Your library</div>
               <AnimatedGreeting text={greeting} reducedMotion={reducedMotion} />
             </div>
           </div>
@@ -576,6 +586,7 @@ export default function HomeView() {
             <Music size={56} className="text-tertiary" />
             <h2>Your library is empty</h2>
             <p>Add some music folders to get started.</p>
+            <AddMusicFolderButton />
           </div>
         </div>
         <CustomScrollbar scrollRef={homeScrollRef} />
@@ -594,18 +605,7 @@ export default function HomeView() {
           <div className="home-header">
             <div className="home-greeting-container">
               <div>
-                <div className="home-eyebrow-row">
-                  <div className="home-eyebrow">Listen now</div>
-                  <button
-                    type="button"
-                    className="home-search-trigger"
-                    onClick={() => setSearchOpen(true)}
-                    title={globalSearchTitle}
-                    aria-label="Search all songs, albums, and artists"
-                  >
-                    <Search size={14} />
-                  </button>
-                </div>
+                <div className="home-eyebrow">Listen now</div>
                 <AnimatedGreeting
                   text={greeting}
                   reducedMotion={reducedMotion}
@@ -642,33 +642,29 @@ export default function HomeView() {
           <button
             type="button"
             className="quick-action-card"
-            onClick={() => {
-              setActiveSection("library");
-              setActiveLibraryView("songs");
-            }}
+            onClick={handlePlayRandomAlbum}
+            disabled={albums.length === 0}
           >
             <div className="quick-action-icon">
-              <ListMusic size={22} />
+              <Disc3 size={22} />
             </div>
             <div className="quick-action-details">
-              <h3>All Songs</h3>
-              <p>Browse your full library</p>
+              <h3>Random Album</h3>
+              <p>Play one of {albums.length.toLocaleString()} albums</p>
             </div>
           </button>
           <button
             type="button"
             className="quick-action-card"
-            onClick={() => {
-              setActiveSection("library");
-              setActiveLibraryView("artists");
-            }}
+            onClick={handlePlayRecentlyAdded}
+            disabled={recentlyAdded.length === 0}
           >
             <div className="quick-action-icon">
-              <Mic2 size={22} />
+              <History size={22} />
             </div>
             <div className="quick-action-details">
-              <h3>Browse Artists</h3>
-              <p>{artists.length.toLocaleString()} artists in library</p>
+              <h3>Play Recently Added</h3>
+              <p>Start with your newest songs</p>
             </div>
           </button>
         </div>

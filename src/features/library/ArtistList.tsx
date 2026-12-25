@@ -10,7 +10,9 @@ import {
 import { useUiStore } from "../../app/state/uiStore";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Artist } from "../../shared/types";
+import AddMusicFolderButton from "./AddMusicFolderButton";
 import { useLibraryStore } from "./libraryStore";
+import { useListScrollMemory } from "./useListScrollMemory";
 import "./ArtistList.css";
 
 interface ArtistListProps {
@@ -65,7 +67,12 @@ const ITEM_HEIGHT = 81;
 export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const albums = useLibraryStore((s) => s.albums);
+  const isLibraryEmpty = useLibraryStore(
+    (s) => s.isLoaded && s.tracks.length === 0,
+  );
   const listRef = useRef<HTMLDivElement>(null);
+  // The empty state has no list, so measure once there are artists.
+  const isEmpty = artists.length === 0;
   const [scrollMargin, setScrollMargin] = useState(0);
 
   const artistArtworkByName = useMemo(() => {
@@ -85,7 +92,7 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
   }, [albums]);
 
   useLayoutEffect(() => {
-    if (!scrollRef?.current || !listRef.current) return;
+    if (isEmpty || !scrollRef?.current || !listRef.current) return;
     const update = () => {
       const listTop = listRef.current!.getBoundingClientRect().top;
       const scrollTop = scrollRef!.current!.getBoundingClientRect().top;
@@ -95,7 +102,7 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
     const observer = new ResizeObserver(update);
     observer.observe(listRef.current);
     return () => observer.disconnect();
-  }, [scrollRef]);
+  }, [scrollRef, isEmpty]);
 
   const rowVirtualizer = useVirtualizer({
     count: artists.length,
@@ -105,10 +112,19 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
     scrollMargin: scrollRef ? scrollMargin : 0,
   });
 
+  useListScrollMemory({
+    list: "artists",
+    scrollRef,
+    getContents: () => artists.map(({ name }) => name).join("\n"),
+    rowHeight: ITEM_HEIGHT,
+    isReady: artists.length > 0,
+  });
+
   if (artists.length === 0) {
     return (
       <div className="empty-state">
         <p>No artists found in your library.</p>
+        {isLibraryEmpty && <AddMusicFolderButton />}
       </div>
     );
   }

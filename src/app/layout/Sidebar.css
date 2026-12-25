@@ -100,6 +100,30 @@
   background: var(--accent-subtle-mid);
 }
 
+.nav-item > svg {
+  flex-shrink: 0;
+}
+
+/* Stands in for the shared playlist icon when the names are hidden. */
+.nav-initial {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+}
+
+.nav-shortcut {
+  margin-left: auto;
+  font-size: var(--font-size-xs);
+  color: var(--text-tertiary);
+}
+
 .sidebar-footer {
   padding: var(--space-md) var(--space-sm);
   display: flex;
@@ -282,8 +306,14 @@
   padding: 0 0 var(--space-sm);
 }
 
-.sidebar.collapsed .nav-item span {
+.sidebar.collapsed .nav-label,
+.sidebar.collapsed .nav-shortcut,
+.sidebar.collapsed .nav-playlist-icon {
   display: none;
+}
+
+.sidebar.collapsed .nav-initial {
+  display: flex;
 }
 
 .sidebar.collapsed .nav-item {
@@ -339,8 +369,13 @@
     justify-content: center !important;
     padding: 0 0 var(--space-sm) !important;
   }
-  .sidebar .nav-item span {
+  .sidebar .nav-label,
+  .sidebar .nav-shortcut,
+  .sidebar .nav-playlist-icon {
     display: none !important;
+  }
+  .sidebar .nav-initial {
+    display: flex;
   }
   .sidebar .nav-item {
     justify-content: center !important;

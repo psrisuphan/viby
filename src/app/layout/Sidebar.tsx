@@ -7,6 +7,8 @@ import {
   Mic2,
   Music,
   PanelLeft,
+  Pencil,
+  Search,
   Settings,
   Trash2,
 } from "lucide-react";
@@ -18,6 +20,7 @@ import {
   createSavedPlaylist,
   deleteSavedPlaylist,
 } from "../../features/playlist/playlistMutations";
+import RenamePlaylistDialog from "../../features/playlist/RenamePlaylistDialog";
 import {
   addTracksToQueue,
   getPlaylistTracks,
@@ -27,9 +30,14 @@ import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import ContextMenu, {
   type ContextMenuItem,
 } from "../../shared/components/ContextMenu";
+import {
+  type ContextMenuAnchor,
+  getKeyboardContextMenuAnchor,
+} from "../../shared/components/menuKeyboard";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Playlist } from "../../shared/types";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
+import { getModifierLabel } from "../lifecycle/shortcuts";
 import { useUiStore } from "../state/uiStore";
 
 const SettingsModal = lazy(
@@ -40,6 +48,48 @@ import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import Logo from "../../shared/components/Logo";
 import "./Sidebar.css";
 
+const LIBRARY_VIEWS = [
+  { view: "songs", label: "Songs", icon: <Music size={20} /> },
+  { view: "albums", label: "Albums", icon: <Disc size={20} /> },
+  { view: "artists", label: "Artists", icon: <Mic2 size={20} /> },
+] as const;
+
+/** First visible character: keeps flags, joined emoji and Thai marks whole. */
+function firstCharacter(name: string): string {
+  const match = /^(?:\p{RI}{2}|\P{M}\p{M}*(?:\u200d\P{M}\p{M}*)*)/u.exec(
+    name.trim(),
+  );
+  return match?.[0].toLocaleUpperCase() ?? "";
+}
+
+/** The label is hidden when collapsed, so it is also the name and tooltip. */
+function NavItem({
+  icon,
+  label,
+  isActive = false,
+  children,
+  ...buttonProps
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon: React.ReactNode;
+  label: string;
+  isActive?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-current={isActive ? "page" : undefined}
+      {...buttonProps}
+      className={`nav-item ${isActive ? "active" : ""}`}
+    >
+      {icon}
+      <span className="nav-label truncate">{label}</span>
+      {children}
+    </button>
+  );
+}
+
 export default function Sidebar() {
   const activeSection = useUiStore((s) => s.activeSection);
   const setActiveSection = useUiStore((s) => s.setActiveSection);
@@ -49,6 +99,7 @@ export default function Sidebar() {
   const setActivePlaylist = useUiStore((s) => s.setActivePlaylist);
   const isSidebarCollapsed = useUiStore((s) => s.isSidebarCollapsed);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const isSettingsOpen = useUiStore((s) => s.isSettingsOpen);
   const settingsInitialTab = useUiStore((s) => s.settingsInitialTab);
   const openSettings = useUiStore((s) => s.openSettings);
@@ -64,10 +115,13 @@ export default function Sidebar() {
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
 
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [menuPos, setMenuPos] = useState<ContextMenuAnchor | null>(null);
   const [contextPlaylist, setContextPlaylist] = useState<Playlist | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Playlist | null>(null);
   const [isToggleHovered, setIsToggleHovered] = useState(false);
+  const addMusicLabel = isScanning ? "Scanning..." : "Add Music";
+  const searchShortcut = `${getModifierLabel(navigator.userAgent)}+K`;
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
 
   const handleCreatePlaylist = async (
@@ -86,10 +140,9 @@ export default function Sidebar() {
     }
   };
 
-  const handleContextMenu = (e: React.MouseEvent, playlist: Playlist) => {
-    e.preventDefault();
+  const openPlaylistMenu = (playlist: Playlist, anchor: ContextMenuAnchor) => {
     setContextPlaylist(playlist);
-    setMenuPos({ x: e.clientX, y: e.clientY });
+    setMenuPos(anchor);
   };
 
   const handleAddToQueue = async () => {
@@ -118,6 +171,14 @@ export default function Sidebar() {
       label: "Add to Queue",
       icon: <ListPlus size={14} />,
       onClick: handleAddToQueue,
+    },
+    {
+      label: "Rename Playlist...",
+      icon: <Pencil size={14} />,
+      onClick: () => {
+        setRenameTarget(contextPlaylist);
+        setMenuPos(null);
+      },
     },
     {
       label: "Delete Playlist",
@@ -176,53 +237,42 @@ export default function Sidebar() {
         <div className="sidebar-scroll" ref={sidebarScrollRef}>
           <nav className="sidebar-nav">
             <div className="nav-section">
-              <button
-                type="button"
-                className={`nav-item ${activeSection === "home" ? "active" : ""}`}
+              <NavItem
+                icon={<Home size={20} />}
+                label="Home"
+                isActive={activeSection === "home"}
                 onClick={() => setActiveSection("home")}
+              />
+              <NavItem
+                icon={<Search size={20} />}
+                label="Search"
+                title={`Search all songs, albums, and artists (${searchShortcut})`}
+                aria-haspopup="dialog"
+                aria-keyshortcuts="Meta+K Control+K"
+                onClick={() => setSearchOpen(true)}
               >
-                <Home size={20} />
-                <span>Home</span>
-              </button>
+                <span className="nav-shortcut">{searchShortcut}</span>
+              </NavItem>
             </div>
 
             <div className="nav-section">
               <div className="section-header">
                 <h3 className="section-title">Library</h3>
               </div>
-              <button
-                type="button"
-                className={`nav-item ${activeSection === "library" && activeLibraryView === "songs" ? "active" : ""}`}
-                onClick={() => {
-                  setActiveSection("library");
-                  setActiveLibraryView("songs");
-                }}
-              >
-                <Music size={20} />
-                <span>Songs</span>
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeSection === "library" && activeLibraryView === "albums" ? "active" : ""}`}
-                onClick={() => {
-                  setActiveSection("library");
-                  setActiveLibraryView("albums");
-                }}
-              >
-                <Disc size={20} />
-                <span>Albums</span>
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeSection === "library" && activeLibraryView === "artists" ? "active" : ""}`}
-                onClick={() => {
-                  setActiveSection("library");
-                  setActiveLibraryView("artists");
-                }}
-              >
-                <Mic2 size={20} />
-                <span>Artists</span>
-              </button>
+              {LIBRARY_VIEWS.map(({ view, label, icon }) => (
+                <NavItem
+                  key={view}
+                  icon={icon}
+                  label={label}
+                  isActive={
+                    activeSection === "library" && activeLibraryView === view
+                  }
+                  onClick={() => {
+                    setActiveSection("library");
+                    setActiveLibraryView(view);
+                  }}
+                />
+              ))}
             </div>
 
             <div className="nav-section">
@@ -240,19 +290,38 @@ export default function Sidebar() {
               </div>
 
               {playlists.map((playlist) => (
-                <button
-                  type="button"
+                <NavItem
                   key={playlist.id}
-                  className={`nav-item ${activeSection === "playlist" && activePlaylist?.id === playlist.id ? "active" : ""}`}
+                  icon={
+                    <>
+                      <ListMusic size={20} className="nav-playlist-icon" />
+                      <span className="nav-initial" aria-hidden="true">
+                        {firstCharacter(playlist.name)}
+                      </span>
+                    </>
+                  }
+                  label={playlist.name}
+                  isActive={
+                    activeSection === "playlist" &&
+                    activePlaylist?.id === playlist.id
+                  }
                   onClick={() => {
                     setActiveSection("playlist");
                     setActivePlaylist(playlist);
                   }}
-                  onContextMenu={(e) => handleContextMenu(e, playlist)}
-                >
-                  <ListMusic size={20} />
-                  <span className="truncate">{playlist.name}</span>
-                </button>
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openPlaylistMenu(playlist, {
+                      x: e.clientX,
+                      y: e.clientY,
+                      returnFocusTo: e.currentTarget,
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    const anchor = getKeyboardContextMenuAnchor(e);
+                    if (anchor) openPlaylistMenu(playlist, anchor);
+                  }}
+                />
               ))}
             </div>
           </nav>
@@ -266,9 +335,11 @@ export default function Sidebar() {
           type="button"
           onClick={openFolderManagement}
           disabled={isScanning}
+          title={addMusicLabel}
+          aria-label={addMusicLabel}
         >
           <FolderPlus size={18} />
-          <span>{isScanning ? "Scanning..." : "Add Music"}</span>
+          <span>{addMusicLabel}</span>
         </button>
         <button
           className="icon-btn sidebar-settings-btn"
@@ -349,7 +420,16 @@ export default function Sidebar() {
           items={menuItems}
           x={menuPos.x}
           y={menuPos.y}
+          returnFocusTo={menuPos.returnFocusTo}
+          ariaLabel="Playlist actions"
           onClose={() => setMenuPos(null)}
+        />
+      )}
+
+      {renameTarget && (
+        <RenamePlaylistDialog
+          playlist={renameTarget}
+          onClose={() => setRenameTarget(null)}
         />
       )}
 

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUiStore } from "../../app/state/uiStore";
 import {
   addToPlaylist,
   createPlaylist,
   getPlaylists,
   removeFromPlaylist,
+  renamePlaylist,
   reorderPlaylist,
 } from "../../infrastructure/ipc/tauri";
 import type { Playlist } from "../../shared/types";
@@ -12,6 +14,7 @@ import {
   addToSavedPlaylist,
   createSavedPlaylist,
   removeFromSavedPlaylist,
+  renameSavedPlaylist,
   reorderSavedPlaylist,
 } from "./playlistMutations";
 import { usePlaylistRevisionStore } from "./playlistRevisionStore";
@@ -22,6 +25,7 @@ vi.mock("../../infrastructure/ipc/tauri", () => ({
   deletePlaylist: vi.fn(),
   getPlaylists: vi.fn(),
   removeFromPlaylist: vi.fn(),
+  renamePlaylist: vi.fn(),
   reorderPlaylist: vi.fn(),
 }));
 
@@ -56,6 +60,36 @@ describe("playlist mutations", () => {
     expect(
       useLibraryStore.getState().playlists.map(({ name }) => name),
     ).toEqual(["apple", "Zebra", "éclair"]);
+  });
+
+  it("renames, re-sorts, and updates the open playlist", async () => {
+    useLibraryStore
+      .getState()
+      .setPlaylists([playlist("a", "Alpha"), playlist("b", "Beta")]);
+    useUiStore.setState({ activePlaylist: playlist("a", "Alpha") });
+    vi.mocked(renamePlaylist).mockResolvedValue(undefined);
+
+    await renameSavedPlaylist("a", "Zulu");
+
+    expect(renamePlaylist).toHaveBeenCalledWith("a", "Zulu");
+    expect(
+      useLibraryStore.getState().playlists.map(({ name }) => name),
+    ).toEqual(["Beta", "Zulu"]);
+    expect(useUiStore.getState().activePlaylist?.name).toBe("Zulu");
+    expect(usePlaylistRevisionStore.getState().revisions.a).toBe(1);
+  });
+
+  it("changes nothing when a rename is refused, and reports it", async () => {
+    const rows = [playlist("a", "Alpha"), playlist("b", "Beta")];
+    useLibraryStore.getState().setPlaylists(rows);
+    vi.mocked(renamePlaylist).mockRejectedValue(new Error("already exists"));
+
+    await expect(renameSavedPlaylist("a", "Beta")).rejects.toThrow(
+      "already exists",
+    );
+
+    expect(useLibraryStore.getState().playlists).toEqual(rows);
+    expect(usePlaylistRevisionStore.getState().revisions).toEqual({});
   });
 
   it("refreshes saved playlist counts after adding tracks", async () => {
