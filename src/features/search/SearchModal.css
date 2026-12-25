@@ -11,20 +11,46 @@
 .search-header {
   display: flex;
   align-items: center;
-  padding: var(--space-md) var(--space-xl);
+  padding: var(--space-md) var(--space-lg);
   border-bottom: 1px solid var(--border);
   gap: var(--space-md);
 }
 
+.search-field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+  padding: 0 var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition:
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+/* The rounded field shows focus in place of the input's square outline. */
+.search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 .search-icon {
+  flex-shrink: 0;
   color: var(--text-tertiary);
 }
 
 .search-input {
   flex: 1;
+  min-width: 0;
   font-size: var(--font-size-lg);
   padding: var(--space-sm) 0;
   color: var(--text-primary);
+}
+
+.search-field .search-input:focus-visible {
+  outline: none;
 }
 
 .search-input::placeholder {
@@ -67,11 +93,6 @@
   margin: 0;
 }
 
-.search-list {
-  display: flex;
-  flex-direction: column;
-}
-
 .search-item {
   display: flex;
   align-items: center;
@@ -87,13 +108,14 @@
   transition: background var(--transition-fast);
 }
 
-.search-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+.search-item.is-active {
+  background: var(--bg-hover);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.search-item:hover {
-  background: var(--bg-hover);
+.search-show-all {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
 }
 
 .search-item-info {
@@ -157,15 +179,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: none;
-  cursor: pointer;
   transition:
     opacity var(--transition-fast) ease,
     transform var(--transition-fast) ease;
   transform: scale(0.9);
 }
 
-.search-item:hover .search-item-artwork-container .search-item-play {
+.search-item.is-active .search-item-artwork-container .search-item-play {
   opacity: 1;
   transform: scale(1);
 }
