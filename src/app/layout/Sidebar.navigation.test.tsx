@@ -21,6 +21,7 @@ vi.mock("../../features/library/FolderManagementModal", () => ({
   default: () => null,
 }));
 
+import { useLibraryStore } from "../../features/library/libraryStore";
 import { useUiStore } from "../state/uiStore";
 import Sidebar from "./Sidebar";
 
@@ -47,4 +48,42 @@ describe("Sidebar search entry", () => {
       expect(useUiStore.getState().isSearchOpen).toBe(true);
     },
   );
+});
+
+describe("Sidebar collapsed items", () => {
+  it("names every item and tells playlists apart by their first character", () => {
+    useUiStore.setState({
+      isSidebarCollapsed: true,
+      activeSection: "library",
+      activeLibraryView: "albums",
+    });
+    const names = ["road trip", "กีตาร์", "🇹🇭 Hits"];
+    useLibraryStore.setState({
+      playlists: names.map((name) => ({
+        id: name,
+        name,
+        track_count: 0,
+        created_at: "",
+        updated_at: "",
+      })),
+    });
+    const { container } = render(<Sidebar />);
+
+    for (const name of ["Home", "Songs", "Albums", "Artists", ...names]) {
+      expect(screen.getByRole("button", { name }).title).toBe(name);
+    }
+    expect(screen.getByRole("button", { name: "Add Music" }).title).toBe(
+      "Add Music",
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Albums" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    expect(
+      [...container.querySelectorAll(".nav-initial")].map(
+        ({ textContent }) => textContent,
+      ),
+    ).toEqual(["R", "กี", "🇹🇭"]);
+  });
 });
