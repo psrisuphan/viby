@@ -188,20 +188,108 @@ fn small_gain_change_during_playback_does_not_click() {
     }
 }
 
+fn peak_after_change(output: &[f64]) -> f64 {
+    output[CHANGE_FRAME..]
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
+/// Loudest output after switching from `from` to `to` live, and after starting
+/// `to` clean at the same point of the same tone.
+fn live_and_clean_peaks(
+    topology: Topology,
+    freq: f64,
+    from: &BandConfig,
+    to: &BandConfig,
+) -> (f64, f64) {
+    let mut live = DspEngine::new(1, 48_000.0, 1, topology);
+    live.recompute(std::slice::from_ref(from));
+    let live = run_sine(&mut live, freq, |engine| {
+        engine.recompute(std::slice::from_ref(to));
+    });
+    let mut clean = DspEngine::new(1, 48_000.0, 1, topology);
+    let clean = run_sine(&mut clean, freq, |engine| {
+        engine.recompute(std::slice::from_ref(to));
+    });
+    (peak_after_change(&live), peak_after_change(&clean))
+}
+
+#[test]
+fn large_q_changes_ring_no_louder_than_a_clean_start() {
+    // Each tone sits where the kept state is loudest against a clean start.
+    let cases = [
+        ("TDF2 peak", Topology::Tdf2, 0, 12.0, 0.1, 10.0, 40.0),
+        ("TDF2 low-pass", Topology::Tdf2, 3, 0.0, 0.1, 10.0, 10.0),
+        ("SVF peak", Topology::Svf, 0, 12.0, 10.0, 0.1, 100.0),
+        ("SVF high-pass", Topology::Svf, 4, 0.0, 10.0, 0.1, 100.0),
+    ];
+    let mut failures = Vec::new();
+    for (name, topology, filter_type, gain_db, from_q, to_q, tone) in cases {
+        let from = band(filter_type, 100.0, gain_db, from_q);
+        let to = band(filter_type, 100.0, gain_db, to_q);
+        let (live, clean) = live_and_clean_peaks(topology, tone, &from, &to);
+        if live > clean * 1.05 {
+            failures.push(format!("{name}: live {live:.3}, clean start {clean:.3}"));
+        }
+    }
+    assert!(failures.is_empty(), "overshot: {failures:?}");
+}
+
+#[test]
+fn svf_high_shelf_leaving_zero_gain_does_not_click() {
+    for gain_db in [12.0, -12.0] {
+        let mut engine = DspEngine::new(1, 48_000.0, 1, Topology::Svf);
+        engine.recompute(&[band(2, 4000.0, 0.0, 0.7)]);
+        let output = run_sine(&mut engine, 100.0, |engine| {
+            engine.recompute(&[band(2, 4000.0, gain_db, 0.7)]);
+        });
+        // The shelf leaves a 100 Hz tone alone, so nothing may step.
+        let curvature = max_curvature(&output);
+        assert!(
+            curvature < SINE_PEAK * 0.03,
+            "{gain_db} dB shelf clicked: {curvature}"
+        );
+    }
+}
+
+#[test]
+fn small_q_decrease_during_playback_does_not_click() {
+    for topology in TOPOLOGIES {
+        for filter_type in [0, 2, 4] {
+            let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
+            engine.recompute(&[band(filter_type, 1000.0, 6.0, 1.41)]);
+            let output = run_sine(&mut engine, 1000.0, |engine| {
+                engine.recompute(&[band(filter_type, 1000.0, 6.0, 1.35)]);
+            });
+            // Restarting the filter instead measures about 0.1.
+            let curvature = max_curvature(&output);
+            assert!(
+                curvature < 0.02,
+                "{topology:?} type {filter_type} clicked: {curvature}"
+            );
+        }
+    }
+}
+
 #[test]
 fn retuned_filters_match_new_filters() {
     let types = 0u8..=4;
     for topology in TOPOLOGIES {
+        // Only TDF2 may lower Q in place, so SVF starts at the q clamp.
+        let high_q = match topology {
+            Topology::Tdf2 => 1.0,
+            Topology::Svf => 0.0,
+        };
         for filter_type in types.clone() {
             // (from, to) pairs that qualify for an in-place update, including
             // the q clamp and a frequency above Nyquist.
             for (from, to) in [
                 (
                     band(filter_type, 1000.0, 6.0, 1.0),
-                    band(filter_type, 1300.0, 3.5, 2.5),
+                    band(filter_type, 1300.0, 3.5, 2.0),
                 ),
                 (
-                    band(filter_type, 20_000.0, -6.0, 1.0),
+                    band(filter_type, 20_000.0, -6.0, high_q),
                     band(filter_type, 30_000.0, -7.0, 0.0),
                 ),
             ] {

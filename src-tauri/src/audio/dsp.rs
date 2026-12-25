@@ -167,8 +167,8 @@ impl FilterState {
     /// Retune a running filter to `band`, keeping its delay state so the output
     /// stays continuous. Returns false, leaving the filter untouched, when it
     /// must be replaced by a clean one instead: the topology, filter type or
-    /// sample rate differs, or the jump is so large that the old state would
-    /// ring louder than a clean start.
+    /// sample rate differs, or the change would make the old state louder than a
+    /// clean start.
     fn retune(&mut self, topology: Topology, band: &BandConfig, sample_rate: f64) -> bool {
         let kind = BandType::from_u8(band.filter_type);
         let (freq, gain_db, q) = (band.freq, band.gain_db, band.q.max(0.01));
@@ -178,7 +178,13 @@ impl FilterState {
         match (self, topology) {
             (FilterState::Biquad(b), Topology::Tdf2) => {
                 let filter_type = kind.to_biquad_filter_type();
-                if b.filter_type != filter_type || b.srate != sample_rate || !within_octave(b.freq)
+                // A narrower band rings longer on the same state, so a large Q
+                // increase turns it into a thump.
+                let q_jump = q > b.q * 2.0;
+                if b.filter_type != filter_type
+                    || b.srate != sample_rate
+                    || !within_octave(b.freq)
+                    || q_jump
                 {
                     return false;
                 }
@@ -187,16 +193,25 @@ impl FilterState {
             }
             (FilterState::Svf(s), Topology::Svf) => {
                 let filter_type = kind.to_svf_filter_type();
-                // SVF gain scales the output mix directly, so it steps by the
-                // gain delta. A clean start steps by the old gain: use it when
-                // that is smaller (it is silent when leaving 0 dB).
-                let uses_gain = !matches!(kind, BandType::LowPass | BandType::HighPass);
+                // Peak and low-shelf gain scales the output mix directly, so it
+                // steps by the gain delta. A clean start passes the input
+                // through and steps by the old gain: use it when that is
+                // smaller (it is silent when leaving 0 dB). A clean high shelf
+                // instead starts with the new gain on the whole signal, so it
+                // clicks even when leaving 0 dB and must keep its state.
+                let clean_start_passes_input =
+                    matches!(kind, BandType::Peaking | BandType::LowShelf);
                 let clean_start_steps_less =
-                    uses_gain && (gain_db - s.gain_db).abs() > s.gain_db.abs();
+                    clean_start_passes_input && (gain_db - s.gain_db).abs() > s.gain_db.abs();
+                // The mix scales the stored band-pass state by 1/Q, so lowering
+                // Q amplifies it by old Q / new Q. Up to 2x that still steps
+                // less than a clean start.
+                let q_drop = q < s.q * 0.5;
                 if s.filter_type != filter_type
                     || s.sample_rate != sample_rate
                     || !within_octave(s.freq)
                     || clean_start_steps_less
+                    || q_drop
                 {
                     return false;
                 }
