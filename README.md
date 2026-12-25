@@ -180,7 +180,7 @@ To get a local copy up and running, follow these steps.
 
 Ensure you have the following installed on your system:
 * **Node.js** (v22.12 or newer on the 22.x line for the frontend and CI tooling)
-* **Rust compiler** (the pinned `1.100.1` toolchain in `rust-toolchain.toml`, with `clippy` and `rustfmt`; rustup selects it automatically)
+* **Rust compiler** (the pinned `1.101.0` toolchain in `rust-toolchain.toml`, with `clippy` and `rustfmt`; rustup selects it automatically)
 * Platform-specific dependencies (such as C compilers and system toolchains). See the [Tauri Prerequisites Guide](https://tauri.app/start/prerequisites/) for your operating system.
 
 ### Platform-Specific Backend Dependencies
