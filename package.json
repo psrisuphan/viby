@@ -26,7 +26,7 @@
     "check:ipc-bindings": "node scripts/check-ipc-bindings.mjs",
     "check:browser-test-isolation": "node scripts/check-browser-test-isolation.mjs",
     "typecheck:tooling": "tsc -p tsconfig.node.json --noEmit",
-    "verify:quick": "npm run check:workflow-triggers && node scripts/release-version.mjs && npm run typecheck:tooling && npm run check:style && npm run check:ipc-bindings && vitest run src tests/browser/shims",
+    "verify:quick": "npm run check:workflow-triggers && node scripts/release-version.mjs && npm run typecheck:tooling && npm run check:style && npm run check:rust-format && npm run check:rust-lints && npm run check:ipc-bindings && vitest run src tests/browser/shims",
     "verify:desktop": "npm run check:rust-format && npm run check:rust-lints && cargo test --manifest-path src-tauri/Cargo.toml --lib --locked && npm run check:ipc-bindings"
   },
   "dependencies": {

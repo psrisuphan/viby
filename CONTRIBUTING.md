@@ -18,10 +18,15 @@ for your platform. Run `npm ci` and `npm run tauri dev` from the repository root
 - Use the PR template. Wait for applicable checks and automation. Reviews are
   optional; this repository does not assign required reviewers. If a review or
   comment is submitted, address actionable findings and unresolved threads.
-  Maintainers can request all three packaging jobs with the `release-bundle`
-  label.
+  Maintainers can request all three packaging jobs, built with the full release
+  optimization, with the `release-bundle` label.
 
 ## Local checks
+
+While editing Rust, `cargo check --manifest-path src-tauri/Cargo.toml` is the
+fastest feedback; build only when you need to run the app. Before pushing, run
+`npm run verify:quick`. It covers workflow, style, Rust format, Clippy, binding
+and frontend checks, which are the most common avoidable CI failures.
 
 Run the relevant checks before submitting. The workflow planner and its
 tooling tests run without installed npm dependencies; keep them dependency-free.
