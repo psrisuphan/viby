@@ -331,3 +331,31 @@ fn incompatible_changes_start_from_clean_filters() {
         }
     }
 }
+
+#[test]
+fn preamp_change_during_playback_does_not_click() {
+    let target = 10f64.powf(-6.0 / 20.0);
+    for ratio in [1u8, 2, 4] {
+        let mut engine = DspEngine::new(1, 48_000.0, ratio, Topology::Tdf2);
+        let output = run_sine(&mut engine, 100.0, |engine| engine.set_preamp_db(-6.0));
+        // A hard 6 dB step at the sine's peak would measure about 0.05.
+        let curvature = max_curvature(&output);
+        assert!(curvature < 1.0e-3, "{ratio}x preamp clicked: {curvature}");
+        assert_eq!(engine.preamp.current, target, "ramp must land exactly");
+    }
+}
+
+#[test]
+fn preamp_ramp_advances_per_frame_and_finishes_on_flush() {
+    let mut engine = DspEngine::new(2, 48_000.0, 1, Topology::Tdf2);
+    engine.set_preamp_db(-6.0);
+    // Both channels of a frame share one gain, so the stereo image holds.
+    let left = engine.process_sample(0, 0.5);
+    let right = engine.process_sample(1, 0.5);
+    assert_eq!(left, right);
+    assert!(left > 0.49);
+
+    engine.flush_buffers();
+    let target = 10f64.powf(-6.0 / 20.0);
+    assert_eq!(engine.process_sample(0, 0.5), 0.5 * target);
+}

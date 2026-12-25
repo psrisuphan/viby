@@ -523,6 +523,8 @@ where
             input_finished: false,
         };
         src.recompute();
+        // Start at the configured preamp instead of gliding to it.
+        src.dsp.flush_buffers();
         src
     }
 

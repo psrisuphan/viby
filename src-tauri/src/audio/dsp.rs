@@ -238,6 +238,57 @@ pub struct BandConfig {
     pub q: f64,
 }
 
+// ── Preamp ramp ──────────────────────────────────────────────────────────────
+
+/// Seconds taken to glide to a new preamp gain; a hard step is a click.
+const PREAMP_RAMP_SECS: f64 = 0.005;
+
+/// Linear gain that glides to its target. Settles exactly on the target.
+struct GainRamp {
+    current: f64,
+    target: f64,
+    step: f64,
+    frames_left: u32,
+}
+
+impl GainRamp {
+    fn new(gain: f64) -> Self {
+        Self {
+            current: gain,
+            target: gain,
+            step: 0.0,
+            frames_left: 0,
+        }
+    }
+
+    fn set_target(&mut self, target: f64, frames: u32) {
+        // EQ updates resend an unchanged preamp; do not restart the glide.
+        if target != self.target {
+            self.target = target;
+            self.frames_left = frames.max(1);
+            self.step = (target - self.current) / self.frames_left as f64;
+        }
+    }
+
+    /// Advance by one frame. Call once per frame, not once per channel.
+    #[inline]
+    fn advance(&mut self) {
+        if self.frames_left > 0 {
+            self.frames_left -= 1;
+            self.current = if self.frames_left == 0 {
+                self.target
+            } else {
+                self.current + self.step
+            };
+        }
+    }
+
+    fn finish(&mut self) {
+        self.current = self.target;
+        self.frames_left = 0;
+    }
+}
+
 // ── DspEngine ────────────────────────────────────────────────────────────────
 
 /// The core DSP engine for equalization.
@@ -257,7 +308,7 @@ pub struct DspEngine {
     /// `None` (true bypass) so toggling one never shifts its neighbours.
     filters: Vec<Vec<Option<FilterState>>>,
     /// Linear pre-amp gain applied before the filter bank.
-    preamp_linear: f64,
+    preamp: GainRamp,
 
     // ── Oversampling pipeline (only used when oversampling > 1) ──
     /// Upsamplers, one per channel.
@@ -298,7 +349,7 @@ impl DspEngine {
             oversampling: oversampling.clamp(1, 4),
             topology,
             filters: Vec::new(),
-            preamp_linear: 1.0,
+            preamp: GainRamp::new(1.0),
             upsamplers: Vec::new(),
             downsamplers: Vec::new(),
             block_input: Vec::new(),
@@ -362,9 +413,11 @@ impl DspEngine {
         self.topology = topology;
     }
 
-    /// Set preamp gain in dB.
+    /// Set preamp gain in dB. Playback glides to it over a few milliseconds.
     pub fn set_preamp_db(&mut self, db: f64) {
-        self.preamp_linear = 10f64.powf(quantize_db_f64(db) / 20.0);
+        let frames = (self.filter_sample_rate() * PREAMP_RAMP_SECS) as u32;
+        self.preamp
+            .set_target(10f64.powf(quantize_db_f64(db) / 20.0), frames);
     }
 
     /// Recompute filter coefficients from band configurations.
@@ -380,7 +433,10 @@ impl DspEngine {
     /// Used when oversampling is 1 (direct mode).
     #[inline]
     pub fn process_sample(&mut self, channel: usize, sample: f64) -> f64 {
-        let mut y = sample * self.preamp_linear;
+        if channel == 0 {
+            self.preamp.advance();
+        }
+        let mut y = sample * self.preamp.current;
         if channel < self.filters.len() {
             for filter in self.filters[channel].iter_mut().flatten() {
                 y = filter.process(y);
@@ -531,11 +587,12 @@ impl DspEngine {
             let Self {
                 filters,
                 up_scratch,
-                preamp_linear,
+                preamp,
                 channels,
                 ..
             } = self;
             for sample_idx in 0..up_n {
+                preamp.advance();
                 for ch in 0..*channels {
                     let Some(samples) = up_scratch.get_mut(ch) else {
                         continue;
@@ -543,7 +600,7 @@ impl DspEngine {
                     let Some(sample) = samples.get_mut(sample_idx) else {
                         continue;
                     };
-                    let mut y = *sample * *preamp_linear;
+                    let mut y = *sample * preamp.current;
                     if let Some(bank) = filters.get_mut(ch) {
                         for filter in bank.iter_mut().flatten() {
                             y = filter.process(y);
@@ -693,6 +750,7 @@ impl DspEngine {
 
     /// Flush internal buffers and filter state (e.g., after seeking).
     pub fn flush_buffers(&mut self) {
+        self.preamp.finish();
         self.reset_pipeline_state();
         for resampler in self.upsamplers.iter_mut() {
             resampler.reset();
