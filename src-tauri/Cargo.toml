@@ -131,5 +131,5 @@ codegen-units = 1
 # panics. Aborts and native faults are outside these guards.
 panic = "unwind"
 strip = true
-# strip keeps panic-location strings, so remap build-machine paths in the binary.
-trim-paths = "object"
+# Set `trim-paths = "object"` here once Arch's stable repository ships Cargo 1.101:
+# older versions reject the whole manifest, and PKGBUILD builds with Arch's Cargo.
