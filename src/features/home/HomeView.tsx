@@ -7,11 +7,9 @@ import {
   Mic2,
   Music,
   Play,
-  Search,
   Shuffle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
 import {
   addToQueue,
@@ -284,8 +282,6 @@ export default function HomeView() {
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const isQueueOpen = useUiStore((s) => s.isQueueOpen);
   const isTrackDetailsOpen = useUiStore((s) => s.isTrackDetailsOpen);
-  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
-  const globalSearchTitle = `Global search (${getModifierLabel(navigator.userAgent)}+K)`;
   const isRightPanelOpen = isQueueOpen || isTrackDetailsOpen;
 
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id);
@@ -557,18 +553,7 @@ export default function HomeView() {
         <div className="home-view home-empty" ref={homeScrollRef}>
           <div className="home-greeting-container">
             <div>
-              <div className="home-eyebrow-row">
-                <div className="home-eyebrow">Your library</div>
-                <button
-                  type="button"
-                  className="home-search-trigger"
-                  onClick={() => setSearchOpen(true)}
-                  title={globalSearchTitle}
-                  aria-label="Search all songs, albums, and artists"
-                >
-                  <Search size={14} />
-                </button>
-              </div>
+              <div className="home-eyebrow">Your library</div>
               <AnimatedGreeting text={greeting} reducedMotion={reducedMotion} />
             </div>
           </div>
@@ -594,18 +579,7 @@ export default function HomeView() {
           <div className="home-header">
             <div className="home-greeting-container">
               <div>
-                <div className="home-eyebrow-row">
-                  <div className="home-eyebrow">Listen now</div>
-                  <button
-                    type="button"
-                    className="home-search-trigger"
-                    onClick={() => setSearchOpen(true)}
-                    title={globalSearchTitle}
-                    aria-label="Search all songs, albums, and artists"
-                  >
-                    <Search size={14} />
-                  </button>
-                </div>
+                <div className="home-eyebrow">Listen now</div>
                 <AnimatedGreeting
                   text={greeting}
                   reducedMotion={reducedMotion}

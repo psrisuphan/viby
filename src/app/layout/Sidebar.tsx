@@ -7,6 +7,7 @@ import {
   Mic2,
   Music,
   PanelLeft,
+  Search,
   Settings,
   Trash2,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import ContextMenu, {
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Playlist } from "../../shared/types";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
+import { getModifierLabel } from "../lifecycle/shortcuts";
 import { useUiStore } from "../state/uiStore";
 
 const SettingsModal = lazy(
@@ -49,6 +51,7 @@ export default function Sidebar() {
   const setActivePlaylist = useUiStore((s) => s.setActivePlaylist);
   const isSidebarCollapsed = useUiStore((s) => s.isSidebarCollapsed);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const isSettingsOpen = useUiStore((s) => s.isSettingsOpen);
   const settingsInitialTab = useUiStore((s) => s.settingsInitialTab);
   const openSettings = useUiStore((s) => s.openSettings);
@@ -68,6 +71,7 @@ export default function Sidebar() {
   const [contextPlaylist, setContextPlaylist] = useState<Playlist | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
   const [isToggleHovered, setIsToggleHovered] = useState(false);
+  const searchShortcut = `${getModifierLabel(navigator.userAgent)}+K`;
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
 
   const handleCreatePlaylist = async (
@@ -183,6 +187,19 @@ export default function Sidebar() {
               >
                 <Home size={20} />
                 <span>Home</span>
+              </button>
+              <button
+                type="button"
+                className="nav-item"
+                aria-label="Search"
+                aria-haspopup="dialog"
+                aria-keyshortcuts="Meta+K Control+K"
+                title={`Search all songs, albums, and artists (${searchShortcut})`}
+                onClick={() => setSearchOpen(true)}
+              >
+                <Search size={20} />
+                <span>Search</span>
+                <span className="nav-shortcut">{searchShortcut}</span>
               </button>
             </div>
 
