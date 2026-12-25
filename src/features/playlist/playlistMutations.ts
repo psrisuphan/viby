@@ -4,6 +4,7 @@ import {
   createPlaylist,
   deletePlaylist,
   removeFromPlaylist,
+  renamePlaylist,
   reorderPlaylist,
 } from "../../infrastructure/ipc/tauri";
 import { useToastStore } from "../../shared/state/toastStore";
@@ -54,6 +55,23 @@ export function createSavedPlaylist(name: string) {
     );
     bumpPlaylistRevision(playlist.id);
     return playlist;
+  });
+}
+
+/** Rejects when the backend refuses the name, so the caller can show why. */
+export function renameSavedPlaylist(id: string, name: string) {
+  return writePlaylist(async () => {
+    await renamePlaylist(id, name);
+    updatePlaylistList((rows) =>
+      rows
+        .map((row) => (row.id === id ? { ...row, name } : row))
+        .sort((a, b) => comparePlaylistNames(a.name, b.name)),
+    );
+    bumpPlaylistRevision(id);
+    const { activePlaylist } = useUiStore.getState();
+    if (activePlaylist?.id === id) {
+      useUiStore.setState({ activePlaylist: { ...activePlaylist, name } });
+    }
   });
 }
 

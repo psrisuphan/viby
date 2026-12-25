@@ -1,0 +1,17 @@
+.rename-playlist-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  margin-top: var(--space-lg);
+}
+
+.rename-playlist-error {
+  font-size: var(--font-size-sm);
+  color: var(--danger);
+}
+
+.rename-playlist-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-md);
+}

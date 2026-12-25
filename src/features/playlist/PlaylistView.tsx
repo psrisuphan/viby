@@ -4,6 +4,7 @@ import {
   ListPlus,
   MoreHorizontal,
   Music,
+  Pencil,
   Play,
   Shuffle,
   Trash2,
@@ -21,6 +22,7 @@ import ContextMenu, {
   type ContextMenuItem,
 } from "../../shared/components/ContextMenu";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
+import type { ContextMenuAnchor } from "../../shared/components/menuKeyboard";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Track } from "../../shared/types";
@@ -36,6 +38,7 @@ import { useSettingsStore } from "../settings/settingsStore";
 import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
 import { usePlaylistRevisionStore } from "./playlistRevisionStore";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
+import RenamePlaylistDialog from "./RenamePlaylistDialog";
 import "./PlaylistView.css";
 
 type ArtworkLayerRole = "current" | "previous" | "next";
@@ -187,12 +190,11 @@ export default function PlaylistView() {
   }, [isScanning]);
   const addToast = useToastStore((s) => s.addToast);
   const [load, setLoad] = useState<PlaylistLoad | null>(null);
-  const [menuPos, setMenuPos] = useState<{
-    x: number;
-    y: number;
-    playlistId: string;
-  } | null>(null);
+  const [menuPos, setMenuPos] = useState<
+    (ContextMenuAnchor & { playlistId: string }) | null
+  >(null);
   const [deletePlaylistId, setDeletePlaylistId] = useState<string | null>(null);
+  const [renamePlaylistId, setRenamePlaylistId] = useState<string | null>(null);
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(
     null,
   );
@@ -270,10 +272,18 @@ export default function PlaylistView() {
     }
   };
 
-  const handleMenuClick = (e: React.MouseEvent) => {
+  const handleMenuClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (activePlaylist)
-      setMenuPos({ x: e.clientX, y: e.clientY, playlistId: activePlaylist.id });
+    if (!activePlaylist) return;
+    // A keyboard click has no pointer position, so anchor it to the button.
+    const { left, bottom } = e.currentTarget.getBoundingClientRect();
+    const isKeyboardClick = e.detail === 0;
+    setMenuPos({
+      x: isKeyboardClick ? left : e.clientX,
+      y: isKeyboardClick ? bottom : e.clientY,
+      returnFocusTo: e.currentTarget,
+      playlistId: activePlaylist.id,
+    });
   };
 
   const handleAddToQueue = async () => {
@@ -318,6 +328,14 @@ export default function PlaylistView() {
         ]
       : []),
     {
+      label: "Rename Playlist...",
+      icon: <Pencil size={14} />,
+      onClick: () => {
+        setRenamePlaylistId(activePlaylist?.id ?? null);
+        setMenuPos(null);
+      },
+    },
+    {
       label: "Delete Playlist",
       icon: <Trash2 size={14} />,
       isDanger: true,
@@ -357,6 +375,8 @@ export default function PlaylistView() {
               type="button"
               className="icon-btn"
               title="Playlist Options"
+              aria-label="Playlist Options"
+              aria-haspopup="menu"
               onClick={handleMenuClick}
             >
               <MoreHorizontal size={24} />
@@ -435,6 +455,15 @@ export default function PlaylistView() {
           y={menuPos.y}
           items={menuItems}
           onClose={() => setMenuPos(null)}
+          returnFocusTo={menuPos.returnFocusTo}
+          ariaLabel="Playlist actions"
+        />
+      )}
+
+      {renamePlaylistId === activePlaylist.id && (
+        <RenamePlaylistDialog
+          playlist={activePlaylist}
+          onClose={() => setRenamePlaylistId(null)}
         />
       )}
 

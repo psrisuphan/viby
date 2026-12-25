@@ -7,6 +7,7 @@ import {
   Mic2,
   Music,
   PanelLeft,
+  Pencil,
   Search,
   Settings,
   Trash2,
@@ -19,6 +20,7 @@ import {
   createSavedPlaylist,
   deleteSavedPlaylist,
 } from "../../features/playlist/playlistMutations";
+import RenamePlaylistDialog from "../../features/playlist/RenamePlaylistDialog";
 import {
   addTracksToQueue,
   getPlaylistTracks,
@@ -28,6 +30,10 @@ import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import ContextMenu, {
   type ContextMenuItem,
 } from "../../shared/components/ContextMenu";
+import {
+  type ContextMenuAnchor,
+  getKeyboardContextMenuAnchor,
+} from "../../shared/components/menuKeyboard";
 import { useToastStore } from "../../shared/state/toastStore";
 import type { Playlist } from "../../shared/types";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
@@ -109,9 +115,10 @@ export default function Sidebar() {
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
 
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [menuPos, setMenuPos] = useState<ContextMenuAnchor | null>(null);
   const [contextPlaylist, setContextPlaylist] = useState<Playlist | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Playlist | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Playlist | null>(null);
   const [isToggleHovered, setIsToggleHovered] = useState(false);
   const addMusicLabel = isScanning ? "Scanning..." : "Add Music";
   const searchShortcut = `${getModifierLabel(navigator.userAgent)}+K`;
@@ -133,10 +140,9 @@ export default function Sidebar() {
     }
   };
 
-  const handleContextMenu = (e: React.MouseEvent, playlist: Playlist) => {
-    e.preventDefault();
+  const openPlaylistMenu = (playlist: Playlist, anchor: ContextMenuAnchor) => {
     setContextPlaylist(playlist);
-    setMenuPos({ x: e.clientX, y: e.clientY });
+    setMenuPos(anchor);
   };
 
   const handleAddToQueue = async () => {
@@ -165,6 +171,14 @@ export default function Sidebar() {
       label: "Add to Queue",
       icon: <ListPlus size={14} />,
       onClick: handleAddToQueue,
+    },
+    {
+      label: "Rename Playlist...",
+      icon: <Pencil size={14} />,
+      onClick: () => {
+        setRenameTarget(contextPlaylist);
+        setMenuPos(null);
+      },
     },
     {
       label: "Delete Playlist",
@@ -295,7 +309,18 @@ export default function Sidebar() {
                     setActiveSection("playlist");
                     setActivePlaylist(playlist);
                   }}
-                  onContextMenu={(e) => handleContextMenu(e, playlist)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openPlaylistMenu(playlist, {
+                      x: e.clientX,
+                      y: e.clientY,
+                      returnFocusTo: e.currentTarget,
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    const anchor = getKeyboardContextMenuAnchor(e);
+                    if (anchor) openPlaylistMenu(playlist, anchor);
+                  }}
                 />
               ))}
             </div>
@@ -395,7 +420,16 @@ export default function Sidebar() {
           items={menuItems}
           x={menuPos.x}
           y={menuPos.y}
+          returnFocusTo={menuPos.returnFocusTo}
+          ariaLabel="Playlist actions"
           onClose={() => setMenuPos(null)}
+        />
+      )}
+
+      {renameTarget && (
+        <RenamePlaylistDialog
+          playlist={renameTarget}
+          onClose={() => setRenameTarget(null)}
         />
       )}
 
