@@ -25,8 +25,8 @@
   --bg-overlay: rgba(10, 10, 15, 0.75);
 
   --text-primary: #c0caf5;
-  --text-secondary: #787c99;
-  --text-tertiary: #565f89;
+  --text-secondary: #9498af;
+  --text-tertiary: #7d86ad;
   --text-disabled: #3b3f5c;
 
   --accent: #7aa2f7;
@@ -85,7 +85,7 @@
 
   --text-primary: #cdd6f4;
   --text-secondary: #a6adc8;
-  --text-tertiary: #7f849c;
+  --text-tertiary: #969aae;
   --text-disabled: #6c7086;
 
   --accent: #cba6f7;
@@ -143,8 +143,8 @@
   --bg-overlay: rgba(20, 22, 35, 0.75);
 
   --text-primary: #c6d0f5;
-  --text-secondary: #a5adce;
-  --text-tertiary: #838ba7;
+  --text-secondary: #aab2d1;
+  --text-tertiary: #959cb4;
   --text-disabled: #737994;
 
   --accent: #ca9ee6;
@@ -202,8 +202,8 @@
   --bg-overlay: rgba(15, 16, 28, 0.75);
 
   --text-primary: #cad3f5;
-  --text-secondary: #a5adcb;
-  --text-tertiary: #8087a2;
+  --text-secondary: #b1b8d2;
+  --text-tertiary: #9fa4b8;
   --text-disabled: #6e738d;
 
   --accent: #c6a0f6;
@@ -261,8 +261,8 @@
   --bg-overlay: rgba(17, 18, 27, 0.75);
 
   --text-primary: #f8f8f2;
-  --text-secondary: #6272a4;
-  --text-tertiary: #565f89;
+  --text-secondary: #aab3ce;
+  --text-tertiary: #989fbe;
   --text-disabled: #44475a;
 
   --accent: #bd93f9;
@@ -321,7 +321,7 @@
 
   --text-primary: #eceff4;
   --text-secondary: #d8dee9;
-  --text-tertiary: #adb3bd;
+  --text-tertiary: #b7bcc5;
   --text-disabled: #6b7080;
 
   --accent: #88c0d0;
@@ -379,8 +379,8 @@
   --bg-overlay: rgba(10, 12, 13, 0.75);
 
   --text-primary: #ebdbb2;
-  --text-secondary: #a89984;
-  --text-tertiary: #7c6f64;
+  --text-secondary: #ad9e8b;
+  --text-tertiary: #998c80;
   --text-disabled: #504945;
 
   --accent: #fabd2f;
@@ -438,8 +438,8 @@
   --bg-overlay: rgba(14, 16, 20, 0.75);
 
   --text-primary: #abb2bf;
-  --text-secondary: #636d83;
-  --text-tertiary: #4b5363;
+  --text-secondary: #9aa2b3;
+  --text-tertiary: #8a93a6;
   --text-disabled: #3e4452;
 
   --accent: #61afef;
@@ -497,8 +497,8 @@
   --bg-overlay: rgba(10, 9, 15, 0.75);
 
   --text-primary: #e0def4;
-  --text-secondary: #908caa;
-  --text-tertiary: #6e6a86;
+  --text-secondary: #9e9bb5;
+  --text-tertiary: #8d89a2;
   --text-disabled: #524f67;
 
   --accent: #c4a7e7;
@@ -556,8 +556,8 @@
   --bg-overlay: rgba(0, 10, 20, 0.78);
 
   --text-primary: #d6deeb;
-  --text-secondary: #5f7e97;
-  --text-tertiary: #3c5068;
+  --text-secondary: #869fb3;
+  --text-tertiary: #718cad;
   --text-disabled: #2a3f56;
 
   --accent: #7fdbca;
@@ -615,8 +615,8 @@
   --bg-overlay: rgba(15, 19, 21, 0.75);
 
   --text-primary: #d3c6aa;
-  --text-secondary: #859289;
-  --text-tertiary: #7a8478;
+  --text-secondary: #adb6b0;
+  --text-tertiary: #969e94;
   --text-disabled: #56635f;
 
   --accent: #a7c080;
@@ -674,8 +674,8 @@
   --bg-overlay: rgba(5, 7, 12, 0.78);
 
   --text-primary: #bfbdb6;
-  --text-secondary: #5a6378;
-  --text-tertiary: #3e4a62;
+  --text-secondary: #929aad;
+  --text-tertiary: #7889aa;
   --text-disabled: #2b3448;
 
   --accent: #e6b450;
@@ -733,8 +733,8 @@
   --bg-overlay: rgba(12, 14, 22, 0.78);
 
   --text-primary: #cccac2;
-  --text-secondary: #707a8c;
-  --text-tertiary: #4e5668;
+  --text-secondary: #a9afba;
+  --text-tertiary: #939cae;
   --text-disabled: #353d50;
 
   --accent: #ffcc66;
@@ -792,8 +792,8 @@
   --bg-overlay: rgba(8, 9, 15, 0.78);
 
   --text-primary: #c6c8d1;
-  --text-secondary: #6b7089;
-  --text-tertiary: #444b71;
+  --text-secondary: #969aad;
+  --text-tertiary: #7f87b2;
   --text-disabled: #32384e;
 
   --accent: #84a0c6;
@@ -851,8 +851,8 @@
   --bg-overlay: rgba(10, 10, 15, 0.78);
 
   --text-primary: #dcd7ba;
-  --text-secondary: #727169;
-  --text-tertiary: #54546d;
+  --text-secondary: #a5a59e;
+  --text-tertiary: #9090a9;
   --text-disabled: #43436c;
 
   --accent: #7e9cd8;
@@ -911,8 +911,8 @@
   --bg-overlay: rgba(0, 0, 0, 0.78);
 
   --text-primary: #e6edf3;
-  --text-secondary: #7d8590;
-  --text-tertiary: #484f58;
+  --text-secondary: #8e959f;
+  --text-tertiary: #798491;
   --text-disabled: #30363d;
 
   --accent: #2f81f7;
@@ -972,7 +972,7 @@
 
   --text-primary: #eeffff;
   --text-secondary: #8f93a2;
-  --text-tertiary: #4b526d;
+  --text-tertiary: #7881a2;
   --text-disabled: #464b5d;
 
   --accent: #84ffff;
@@ -1030,8 +1030,8 @@
   --bg-overlay: rgba(12, 11, 13, 0.78);
 
   --text-primary: #fcfcfa;
-  --text-secondary: #939293;
-  --text-tertiary: #6b696c;
+  --text-secondary: #b6b5b6;
+  --text-tertiary: #a3a1a3;
   --text-disabled: #504d55;
 
   --accent: #a9dc76;
@@ -1473,7 +1473,7 @@
 
   --text-primary: #24292f;
   --text-secondary: #57606a;
-  --text-tertiary: #6e7781;
+  --text-tertiary: #6b737d;
   --text-disabled: #8c959f;
 
   --accent: #0969da;

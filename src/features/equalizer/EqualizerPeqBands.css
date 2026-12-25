@@ -262,10 +262,10 @@ input.eq-band-row-val {
   background-color: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 .eq-band-row-add:disabled {
-  opacity: 0.25;
+  opacity: 1;
   cursor: not-allowed;
   border-style: dashed;
   border-color: var(--border-glass);
   background: transparent;
-  color: var(--text-tertiary);
+  color: var(--text-disabled);
 }
