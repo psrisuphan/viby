@@ -1,0 +1,19 @@
+name: Install Tauri Linux dependencies
+description: Install the system packages Tauri needs, reusing downloads from the same runner image.
+runs:
+  using: composite
+  steps:
+    - name: Identify runner image
+      id: image
+      shell: bash
+      run: echo "key=${ImageOS:-unknown}-${ImageVersion:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+    # Release tags skip the cache: the AppImage ships some of these libraries,
+    # so it must be built from the newest packages.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.ref_type != 'tag'
+      with:
+        path: ~/tauri-linux-debs
+        key: tauri-linux-debs-${{ steps.image.outputs.key }}-${{ hashFiles('scripts/install-linux-deps.sh') }}
+    - name: Install packages
+      shell: bash
+      run: bash scripts/install-linux-deps.sh "$HOME/tauri-linux-debs"
