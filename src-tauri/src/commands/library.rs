@@ -25,6 +25,7 @@ use crate::ArtworkCache;
 use crate::NormalizationAnalysisLock;
 use crate::NormalizationAnalysisStart;
 use crate::ScanLock;
+use crate::audio::normalization::{NormalizationAnalysis, analyze_file};
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
 use crate::library::artwork::{fetch_sized_artwork, normalize_artwork_size};
@@ -32,7 +33,7 @@ use crate::library::database::Database;
 use crate::library::play_history::PlayHistoryWriter;
 use crate::library::scan::{
     AliasRemap, AliasRemapHook, OwnedScanGuard, ScanEvent, ScanGuard, ScanSummary,
-    idempotent_rollback, run_guarded_library_scan_with,
+    idempotent_rollback, run_bounded_scan_tasks, run_guarded_library_scan_with,
 };
 use crate::models::{
     Album, AlbumKey, Artist, ArtworkCacheInvalidated, NormalizationAnalysisStatus,
@@ -507,109 +508,117 @@ fn maybe_start_normalization_analysis_after_scan(app: &AppHandle) {
     }
 }
 
+/// Songs analyzed at once. Every song also runs its own decoder thread and
+/// playback must keep its share of the CPU, so the cap stays low.
+fn normalization_worker_count(available_parallelism: usize) -> usize {
+    (available_parallelism / 2).clamp(1, 3)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NormalizationOutcome {
+    Analyzed,
+    Skipped,
+}
+
+/// Analyze one track and store the result.
+///
+/// `snapshot` is the row as read: the write-back is conditional on it, so a
+/// rescan that lands a newer tag gain or a new fingerprint while analysis
+/// runs cannot be overwritten.
+fn analyze_and_store_normalization(
+    db: &Database,
+    snapshot: &Track,
+    analyze: impl FnOnce(&str) -> Result<Option<NormalizationAnalysis>, String>,
+) -> Result<NormalizationOutcome, String> {
+    let Some(analysis) = analyze(&snapshot.file_path)? else {
+        return Ok(NormalizationOutcome::Skipped);
+    };
+    let updated = db
+        .update_track_normalization(snapshot, analysis.gain_db, analysis.peak, "analysis")
+        .map_err(|error| error.to_string())?;
+    Ok(if updated {
+        NormalizationOutcome::Analyzed
+    } else {
+        // Stale snapshot or deleted row: nothing was written.
+        NormalizationOutcome::Skipped
+    })
+}
+
+/// Run `worker` over `tracks`, at most `worker_count` at a time, reporting
+/// progress up front, after every 10 tracks and at the end. A track whose
+/// worker fails or panics counts as failed without stopping the others.
+async fn analyze_tracks<W, P>(
+    tracks: Vec<Track>,
+    worker_count: usize,
+    worker: W,
+    mut on_progress: P,
+) where
+    W: Fn(Track) -> Result<NormalizationOutcome, String> + Send + Sync + 'static,
+    P: FnMut(&NormalizationProgress),
+{
+    let mut progress = NormalizationProgress {
+        analyzed: 0,
+        total: tracks.len(),
+        skipped: 0,
+        failed: 0,
+    };
+    on_progress(&progress);
+
+    let jobs = tracks
+        .into_iter()
+        .map(|track| (track.file_path.clone(), track));
+    run_bounded_scan_tasks(jobs, worker_count, "Analysis task", worker, |_, result| {
+        match result {
+            Ok(NormalizationOutcome::Analyzed) => progress.analyzed += 1,
+            Ok(NormalizationOutcome::Skipped) => progress.skipped += 1,
+            Err(error) => {
+                progress.failed += 1;
+                eprintln!("[Normalization] {error}");
+            }
+        }
+        let processed = progress.analyzed + progress.skipped + progress.failed;
+        if processed == progress.total || processed.is_multiple_of(10) {
+            on_progress(&progress);
+        }
+    })
+    .await;
+}
+
 /// One pass over the tracks missing normalization, read once up front.
 /// Returns `true` when another request arrived during the pass and the
 /// caller should run a follow-up pass (which re-reads the missing list).
 async fn run_normalization_analysis_round(app: &AppHandle) -> bool {
-    let task_app = app.clone();
-    let finish_round = || {
-        app.try_state::<NormalizationAnalysisLock>()
-            .map(|lock| lock.finish_round())
-            .unwrap_or(false)
-    };
-
-    let tracks = {
-        let load_app = task_app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            load_app
-                .try_state::<Database>()
-                .map(|db| db.get_tracks_missing_normalization().unwrap_or_default())
+    let load_app = app.clone();
+    let loaded = tauri::async_runtime::spawn_blocking(move || {
+        load_app.try_state::<Database>().map(|db| {
+            let tracks = db.get_tracks_missing_normalization().unwrap_or_default();
+            (db.inner().clone(), tracks)
         })
-        .await
-        .ok()
-        .flatten()
-    };
-    let Some(tracks) = tracks else {
-        return finish_round();
-    };
+    })
+    .await
+    .ok()
+    .flatten();
 
-    let total = tracks.len();
-    let mut analyzed = 0usize;
-    let mut skipped = 0usize;
-    let mut failed = 0usize;
-    let _ = NormalizationProgress {
-        analyzed,
-        total,
-        skipped,
-        failed,
-    }
-    .emit(&task_app);
-
-    for track in tracks {
-        let path = track.file_path.clone();
-        // Keep the row as read: the write-back below is conditional on
-        // this snapshot, so a rescan that lands a newer tag gain or a
-        // new fingerprint while analysis runs cannot be overwritten.
-        let snapshot = track.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            crate::audio::normalization::analyze_file(&path)
-        })
+    if let Some((db, tracks)) = loaded {
+        let worker_count = normalization_worker_count(
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(2),
+        );
+        analyze_tracks(
+            tracks,
+            worker_count,
+            move |track| analyze_and_store_normalization(&db, &track, analyze_file),
+            |progress| {
+                let _ = progress.emit(app);
+            },
+        )
         .await;
-
-        match result {
-            Ok(Ok(Some(analysis))) => {
-                let update_app = task_app.clone();
-                let updated = tauri::async_runtime::spawn_blocking(move || {
-                    let Some(db) = update_app.try_state::<Database>() else {
-                        return Err::<bool, String>("library database is unavailable".to_string());
-                    };
-                    db.update_track_normalization(
-                        &snapshot,
-                        analysis.gain_db,
-                        analysis.peak,
-                        "analysis",
-                    )
-                    .map_err(|error| error.to_string())
-                })
-                .await;
-                match updated {
-                    Ok(Ok(true)) => analyzed += 1,
-                    // Stale snapshot or deleted row: nothing was written.
-                    Ok(Ok(false)) => skipped += 1,
-                    Ok(Err(error)) => {
-                        failed += 1;
-                        eprintln!("[Normalization] {error}");
-                    }
-                    Err(error) => {
-                        failed += 1;
-                        eprintln!("[Normalization] Analysis write failed: {error}");
-                    }
-                }
-            }
-            Ok(Ok(None)) => skipped += 1,
-            Ok(Err(err)) => {
-                failed += 1;
-                eprintln!("[Normalization] {err}");
-            }
-            Err(err) => {
-                failed += 1;
-                eprintln!("[Normalization] Analysis task failed: {err}");
-            }
-        }
-
-        let processed = analyzed + skipped + failed;
-        if processed == total || processed.is_multiple_of(10) {
-            let _ = NormalizationProgress {
-                analyzed,
-                total,
-                skipped,
-                failed,
-            }
-            .emit(&task_app);
-        }
     }
 
-    finish_round()
+    app.try_state::<NormalizationAnalysisLock>()
+        .map(|lock| lock.finish_round())
+        .unwrap_or(false)
 }
 
 // =============================================================================
