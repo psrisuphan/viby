@@ -283,29 +283,44 @@ impl PlaybackQueue {
         }
     }
 
-    /// Add a track so it becomes the next item after the current track.
-    /// If playback is stopped, this falls back to appending the track.
-    pub fn add_next(&mut self, track: Track) {
-        let insert_at = self
-            .current_index
-            .map(|idx| idx + 1)
-            .unwrap_or(self.tracks.len());
-        self.insert_at_play_order(insert_at, track);
+    /// Play-order position following `after_entry` if it is still queued,
+    /// otherwise following the current track (or the end when stopped).
+    fn next_insert_position(&self, after_entry: Option<u64>) -> usize {
+        after_entry
+            .and_then(|entry_id| self.play_order_index_of_entry_id(entry_id))
+            .or(self.current_index)
+            .map_or(self.tracks.len(), |index| index + 1)
     }
 
-    /// Add multiple tracks so they become the next items after the current track.
+    /// Keep the cursor on the current track after `count` insertions at or
+    /// before it, which happens when `after_entry` precedes that track.
+    fn shift_cursor_after_insert(&mut self, insert_at: usize, count: usize) {
+        if let Some(current) = self.data.current_index
+            && insert_at <= current
+        {
+            self.data.current_index = Some(current + count);
+        }
+    }
+
+    /// Add a track so it becomes the next item after `after_entry`, or after
+    /// the current track when that entry is absent.
+    /// If playback is stopped, this falls back to appending the track.
+    pub fn add_next(&mut self, track: Track, after_entry: Option<u64>) {
+        let insert_at = self.next_insert_position(after_entry);
+        self.insert_at_play_order(insert_at, track);
+        self.shift_cursor_after_insert(insert_at, 1);
+    }
+
+    /// Add multiple tracks so they become the next items after `after_entry`,
+    /// or after the current track when that entry is absent.
     /// If playback is stopped, this falls back to appending the tracks.
-    pub fn add_many_next(&mut self, tracks: Vec<Track>) {
+    pub fn add_many_next(&mut self, tracks: Vec<Track>, after_entry: Option<u64>) {
         if tracks.is_empty() {
             return;
         }
 
         let count = tracks.len();
-        let insert_at = self
-            .data
-            .current_index
-            .map(|idx| idx + 1)
-            .unwrap_or(self.data.tracks.len());
+        let insert_at = self.next_insert_position(after_entry);
         let entry_ids = self.fresh_entry_ids(count);
         self.order_revision.invalidate();
         self.state_revision = self.state_revision.wrapping_add(1);
@@ -333,6 +348,7 @@ impl PlaybackQueue {
                 .for_each(drop);
             self.data.shuffle_indices = (0..self.data.tracks.len()).collect();
         }
+        self.shift_cursor_after_insert(insert_at, count);
     }
 
     /// Remove a track at the given index in play order (natural order when
