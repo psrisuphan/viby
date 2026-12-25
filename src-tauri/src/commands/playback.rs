@@ -38,7 +38,7 @@ use crate::playback::start::{
 };
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
-    playback_ipc_ingress_ticket, request_playback_transition,
+    playback_ipc_ingress_ticket, request_playback_navigation, request_playback_transition,
 };
 use crate::playback::{controls, metadata_refresh, queue_service};
 
@@ -802,7 +802,7 @@ pub fn next_track(
     queue: State<'_, QueueState>,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = request_playback_navigation();
     advance_to_next(
         &app,
         user_initiated.unwrap_or(true),
@@ -824,7 +824,7 @@ pub fn previous_track(
     queue: State<'_, QueueState>,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = request_playback_navigation();
     advance::previous_track(&app, user_initiated, &player, &queue, &db, ticket)
 }
 

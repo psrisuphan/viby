@@ -22,12 +22,23 @@ enum PendingTarget {
     Unqueued,
     /// A click on this queue entry. Queue additions leave it pending.
     QueueClick(u64),
+    /// Next/Previous stepping from the queue entry of the click it replaced.
+    NavigationFrom(u64),
 }
 
 impl PendingPlay {
     fn queue_click(self) -> Option<u64> {
         match self.target {
             PendingTarget::QueueClick(entry_id) => Some(entry_id),
+            PendingTarget::Unqueued | PendingTarget::NavigationFrom(_) => None,
+        }
+    }
+
+    fn navigation_base(self) -> Option<u64> {
+        match self.target {
+            PendingTarget::QueueClick(entry_id) | PendingTarget::NavigationFrom(entry_id) => {
+                Some(entry_id)
+            }
             PendingTarget::Unqueued => None,
         }
     }
@@ -68,6 +79,18 @@ impl PlaybackTransitionState {
                 .is_some_and(|pending| pending.queue_click().is_some())
     }
 
+    fn admit_play(&mut self, target: PendingTarget) -> PlaybackTransitionTicket {
+        self.latest_request = self.latest_request.wrapping_add(1);
+        self.latest_transport = self.latest_transport.wrapping_add(1);
+        let ticket = PlaybackTransitionTicket {
+            request: self.latest_request,
+            transport: self.latest_transport,
+        };
+        self.pending_play = Some(PendingPlay { ticket, target });
+        self.pending_stop = None;
+        ticket
+    }
+
     fn clear_pending_play(&mut self, ticket: PlaybackTransitionTicket) {
         if self.pending_play_for(ticket).is_some() {
             self.pending_play = None;
@@ -100,19 +123,27 @@ impl PlaybackTransitionTickets {
     /// Admit an explicit play request. It cancels older work immediately but
     /// only takes source ownership if the request successfully commits a load.
     pub(crate) fn issue_play(&self) -> PlaybackTransitionTicket {
+        self.state().admit_play(PendingTarget::Unqueued)
+    }
+
+    /// Admit Next/Previous. It replaces a pending queue click like any play,
+    /// but remembers the clicked entry so navigation steps from there. The
+    /// base also passes to a newer navigation that replaces this one.
+    pub(crate) fn issue_navigation(&self) -> PlaybackTransitionTicket {
         let mut state = self.state();
-        state.latest_request = state.latest_request.wrapping_add(1);
-        state.latest_transport = state.latest_transport.wrapping_add(1);
-        let ticket = PlaybackTransitionTicket {
-            request: state.latest_request,
-            transport: state.latest_transport,
-        };
-        state.pending_play = Some(PendingPlay {
-            ticket,
-            target: PendingTarget::Unqueued,
-        });
-        state.pending_stop = None;
-        ticket
+        let target = state
+            .pending_play
+            .and_then(PendingPlay::navigation_base)
+            .map_or(PendingTarget::Unqueued, PendingTarget::NavigationFrom);
+        state.admit_play(target)
+    }
+
+    /// Queue entry a still-pending navigation must step from, if it replaced
+    /// a queue click.
+    pub(crate) fn navigation_base(&self, ticket: PlaybackTransitionTicket) -> Option<u64> {
+        self.state()
+            .pending_play_for(ticket)
+            .and_then(PendingPlay::navigation_base)
     }
 
     /// Admit a Stop request. Unlike a play request, Stop revokes ownership of
@@ -277,6 +308,11 @@ pub(crate) static PLAYBACK_TRANSITION_TICKETS: PlaybackTransitionTickets =
 /// handed to another thread or worker.
 pub(crate) fn request_playback_transition() -> PlaybackTransitionTicket {
     PLAYBACK_TRANSITION_TICKETS.issue_play()
+}
+
+/// Navigation form of [`request_playback_transition`].
+pub(crate) fn request_playback_navigation() -> PlaybackTransitionTicket {
+    PLAYBACK_TRANSITION_TICKETS.issue_navigation()
 }
 
 // This serializes authoritative track and queue mutations with sibling

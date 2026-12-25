@@ -339,3 +339,48 @@ fn queue_click_issued_after_an_addition_does_not_anchor_it() {
     tickets.attach_queue_click(click, 7);
     assert_eq!(tickets.queue_click_before(addition), None);
 }
+
+#[test]
+fn navigation_inherits_the_clicked_entry_but_not_its_survival() {
+    let tickets = PlaybackTransitionTickets::default();
+    let click = tickets.issue_play();
+    tickets.attach_queue_click(click, 7);
+    tickets.issue_queue_addition();
+
+    let first = tickets.issue_navigation();
+    assert!(!tickets.is_current(click), "navigation replaces the click");
+    assert_eq!(tickets.navigation_base(first), Some(7));
+    let second = tickets.issue_navigation();
+    assert_eq!(tickets.navigation_base(first), None);
+    assert_eq!(tickets.navigation_base(second), Some(7));
+
+    tickets.issue_queue_addition();
+    assert!(!tickets.is_current(second));
+    let after_addition = tickets.issue_navigation();
+    assert_eq!(tickets.navigation_base(after_addition), None);
+
+    // Only a click still pending when navigation is issued provides a base.
+    let superseding: [fn(&PlaybackTransitionTickets); 3] = [
+        |tickets| {
+            tickets.issue_play();
+        },
+        |tickets| {
+            tickets.issue_stop();
+        },
+        |tickets| {
+            tickets.issue_queue_edit();
+        },
+    ];
+    for supersede in superseding {
+        let click = tickets.issue_play();
+        tickets.attach_queue_click(click, 7);
+        supersede(&tickets);
+        let navigation = tickets.issue_navigation();
+        assert_eq!(tickets.navigation_base(navigation), None);
+    }
+    let click = tickets.issue_play();
+    tickets.attach_queue_click(click, 7);
+    tickets.commit_source(click);
+    let navigation = tickets.issue_navigation();
+    assert_eq!(tickets.navigation_base(navigation), None);
+}

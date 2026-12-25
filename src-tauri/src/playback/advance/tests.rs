@@ -629,10 +629,11 @@ const ADDITIONS: [Addition; 3] = [Addition::Append, Addition::Next, Addition::Ba
 
 impl QueueIndexHarness {
     /// Play order `order` with `current` as the cursor.
-    fn arrange(&self, order: [&str; 3], current: &str) {
+    fn arrange<const N: usize>(&self, order: [&str; N], current: &str) {
         let mut queue = self.queue.0.lock().unwrap();
         for (to, id) in order.into_iter().enumerate() {
-            let from = queue.get_tracks().iter().position(|track| track.id == id);
+            let tracks = queue.get_play_order_tracks();
+            let from = tracks.iter().position(|track| track.id == id);
             queue.move_item(from.expect("arranged track is queued"), to);
         }
         queue.jump_to(order.iter().position(|id| *id == current).unwrap());
@@ -796,14 +797,9 @@ fn play_next_follows_a_pending_click_in_shuffled_play_order() {
     let _serial = serialize_playback_transition_test();
     for addition in [Addition::Next, Addition::BatchNext] {
         let (harness, wav_path) = openable_harness("shuffled");
-        {
-            let mut queue = harness.queue.0.lock().unwrap();
-            queue.set_shuffle(true);
-            // Pin the play order to A, C, B so it differs from natural order.
-            if queue.get_play_order_tracks()[1].id != "c" {
-                queue.move_item(2, 1);
-            }
-        }
+        harness.queue.0.lock().unwrap().set_shuffle(true);
+        // Pin a play order that differs from the natural order.
+        harness.arrange(["a", "c", "b"], "a");
         harness.seed_playing_source();
         let (_, (handle, _, release_tx, _, _)) = harness.click(1);
         let ticket = harness.issue_addition(addition);
@@ -901,4 +897,252 @@ fn newer_play_stop_or_clear_after_an_addition_still_cancels_the_click() {
         harness.history.shutdown();
         let _ = std::fs::remove_file(&wav_path);
     }
+}
+
+// Next and Previous pressed while a clicked entry is still opening.
+
+use crate::models::RepeatMode;
+
+#[derive(Clone, Copy, Debug)]
+enum Navigation {
+    Next,
+    Previous,
+    Skip(i32),
+}
+
+impl QueueIndexHarness {
+    /// Drive the production navigation behind the transport commands.
+    fn navigate(&self, navigation: Navigation) {
+        let emit = |_: &QueuePositionPayload| {};
+        match navigation {
+            Navigation::Next => advance_to_next_inner(
+                true,
+                &self.player,
+                &self.queue,
+                &self.db,
+                &self.history,
+                NextTransition::Explicit(request_playback_navigation()),
+                &emit,
+            )
+            .map(|_| ()),
+            Navigation::Previous => previous_track_inner(
+                true,
+                &self.player,
+                &self.queue,
+                &self.db,
+                &self.history,
+                request_playback_navigation(),
+                &emit,
+            ),
+            Navigation::Skip(delta) => skip_tracks_inner(
+                delta,
+                true,
+                &self.player,
+                &self.queue,
+                &self.db,
+                &self.history,
+                &emit,
+            ),
+        }
+        .expect("navigation");
+    }
+}
+
+/// Harness with D queued as well, playing `current` in play order `order`.
+fn navigation_harness(order: [&str; 4], current: &str, shuffle: bool) -> QueueIndexHarness {
+    let harness = queue_index_harness("/music/c.wav".to_string());
+    harness.add_d_to_library();
+    {
+        let mut queue = harness.queue.0.lock().unwrap();
+        queue.add(queue_index_track("d", "/music/d.wav".to_string()));
+        queue.set_shuffle(shuffle);
+    }
+    harness.arrange(order, current);
+    harness.seed_playing_source();
+    harness
+}
+
+/// Click `clicked`, navigate while it opens, then let it finish. Returns the
+/// commands sent to the audio thread and the resulting current track.
+fn click_then_navigate(
+    harness: &QueueIndexHarness,
+    clicked: &str,
+    navigation: Navigation,
+) -> (Vec<String>, Option<String>) {
+    let index = harness.order_and_current().0.find(clicked).unwrap();
+    let (_, (handle, _, release_tx, emitted, _)) = harness.click(index);
+    harness.navigate(navigation);
+    release_tx.send(()).expect("release preparation");
+    handle
+        .join()
+        .unwrap()
+        .expect("a superseded click returns Ok");
+    assert!(emitted.lock().unwrap().is_empty());
+    harness.history.shutdown();
+    (harness.sent_commands(), harness.order_and_current().1)
+}
+
+#[test]
+fn navigation_steps_from_the_pending_queue_click() {
+    let _serial = serialize_playback_transition_test();
+    let natural = ["a", "b", "c", "d"];
+    let shuffled = ["a", "c", "d", "b"];
+    for (order, shuffle, clicked, navigation, expected) in [
+        (natural, false, "c", Navigation::Next, "d"),
+        (natural, false, "c", Navigation::Previous, "b"),
+        (natural, false, "c", Navigation::Skip(1), "d"),
+        (natural, false, "b", Navigation::Skip(2), "d"),
+        (natural, false, "d", Navigation::Skip(-2), "b"),
+        (shuffled, true, "c", Navigation::Next, "d"),
+        (shuffled, true, "b", Navigation::Previous, "d"),
+        (shuffled, true, "c", Navigation::Skip(2), "b"),
+    ] {
+        let harness = navigation_harness(order, "a", shuffle);
+        assert_eq!(
+            click_then_navigate(&harness, clicked, navigation),
+            (vec![expected.to_string()], Some(expected.to_string())),
+            "click {clicked}, {navigation:?}, shuffle={shuffle}"
+        );
+    }
+}
+
+#[test]
+fn backward_navigation_from_a_clicked_first_entry_loads_that_entry() {
+    let _serial = serialize_playback_transition_test();
+    for navigation in [
+        Navigation::Previous,
+        Navigation::Skip(-1),
+        Navigation::Skip(-3),
+    ] {
+        // Without the click, going back from B would play A.
+        let harness = navigation_harness(["c", "a", "b", "d"], "b", false);
+        assert_eq!(
+            click_then_navigate(&harness, "c", navigation),
+            (vec!["c".to_string()], Some("c".to_string())),
+            "{navigation:?}"
+        );
+    }
+
+    let harness = navigation_harness(["c", "a", "b", "d"], "b", false);
+    let repeat = RepeatMode::All;
+    harness.queue.0.lock().unwrap().set_repeat_mode(repeat);
+    assert_eq!(
+        click_then_navigate(&harness, "c", Navigation::Previous),
+        (vec!["d".to_string()], Some("d".to_string())),
+        "repeat-all still wraps"
+    );
+}
+
+#[test]
+fn forward_navigation_past_a_clicked_last_entry_stops() {
+    let _serial = serialize_playback_transition_test();
+    for navigation in [Navigation::Next, Navigation::Skip(1)] {
+        let harness = navigation_harness(["a", "b", "c", "d"], "a", false);
+        assert_eq!(
+            click_then_navigate(&harness, "d", navigation),
+            (vec!["stop".to_string()], None),
+            "{navigation:?}"
+        );
+    }
+}
+
+#[test]
+fn navigation_falls_back_to_the_cursor_when_the_clicked_entry_was_removed() {
+    let _serial = serialize_playback_transition_test();
+    for (navigation, expected) in [
+        (Navigation::Next, "d"),
+        (Navigation::Previous, "a"),
+        (Navigation::Skip(1), "d"),
+        (Navigation::Skip(-1), "a"),
+    ] {
+        let harness = navigation_harness(["c", "a", "b", "d"], "b", false);
+        let (_, (handle, _, release_tx, _, _)) = harness.click(0);
+        harness.queue.0.lock().unwrap().remove(0);
+        harness.navigate(navigation);
+        release_tx.send(()).expect("release preparation");
+        handle
+            .join()
+            .unwrap()
+            .expect("a superseded click returns Ok");
+        assert_eq!(harness.sent_commands(), [expected], "{navigation:?}");
+        assert_eq!(harness.order_and_current().1.as_deref(), Some(expected));
+        harness.history.shutdown();
+    }
+}
+
+#[test]
+fn navigation_replacing_an_unstarted_navigation_keeps_the_clicked_base() {
+    let _serial = serialize_playback_transition_test();
+    let harness = navigation_harness(["a", "b", "c", "d"], "a", false);
+    let (_, (handle, _, release_tx, _, _)) = harness.click(2);
+    let first = request_playback_navigation();
+    harness.navigate(Navigation::Next);
+    assert!(!PLAYBACK_TRANSITION_TICKETS.is_current(first));
+    assert_eq!(harness.sent_commands(), ["d"]);
+
+    // Once a navigation has committed, the next one steps from its track.
+    harness.navigate(Navigation::Previous);
+    assert_eq!(harness.sent_commands(), ["c"]);
+    harness.navigate(Navigation::Previous);
+    assert_eq!(harness.sent_commands(), ["b"]);
+
+    release_tx.send(()).expect("release preparation");
+    handle
+        .join()
+        .unwrap()
+        .expect("a superseded click returns Ok");
+    assert!(harness.sent_commands().is_empty());
+    harness.history.shutdown();
+}
+
+#[test]
+fn next_after_play_next_plays_the_track_added_behind_the_click() {
+    let _serial = serialize_playback_transition_test();
+    let (harness, wav_path) = openable_harness("add-then-next");
+    harness.arrange(["a", "c", "b"], "a");
+    harness.seed_playing_source();
+    let (_, (handle, _, release_tx, _, _)) = harness.click(1);
+    let ticket = harness.issue_addition(Addition::Next);
+    harness.apply_addition(Addition::Next, ticket);
+    harness.navigate(Navigation::Next);
+    release_tx.send(()).expect("release preparation");
+    handle
+        .join()
+        .unwrap()
+        .expect("a superseded click returns Ok");
+    assert_eq!(harness.sent_commands(), ["d"]);
+    assert_eq!(
+        harness.order_and_current(),
+        ("acdb".to_string(), Some("d".to_string()))
+    );
+    harness.history.shutdown();
+    let _ = std::fs::remove_file(&wav_path);
+}
+
+#[test]
+fn eof_advancement_ignores_the_pending_queue_click() {
+    let _serial = serialize_playback_transition_test();
+    let harness = navigation_harness(["a", "b", "c", "d"], "a", false);
+    let playing = harness.seed_playing_source();
+    let click = PLAYBACK_TRANSITION_TICKETS.issue_play();
+    capture_queue_click(&harness.queue, 2, click).expect("capture click");
+    let advance = || {
+        advance_to_next_inner(
+            false,
+            &harness.player,
+            &harness.queue,
+            &harness.db,
+            &harness.history,
+            NextTransition::Source(playing),
+            &|_| {},
+        )
+        .expect("EOF advancement")
+    };
+
+    assert_eq!(advance(), AdvanceOutcome::Deferred);
+    assert!(harness.sent_commands().is_empty());
+    PLAYBACK_TRANSITION_TICKETS.abandon_play(click);
+    assert_eq!(advance(), AdvanceOutcome::Advanced);
+    assert_eq!(harness.sent_commands(), ["b"]);
+    harness.history.shutdown();
 }
