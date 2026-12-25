@@ -1,6 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Disc3,
   ListMusic,
   Maximize2,
   Music,
@@ -32,6 +31,7 @@ import { formatTime } from "../../shared/utils/formatTime";
 import { getPlatform } from "../../shared/utils/platform";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
+import PlayPauseIcon from "./PlayPauseIcon";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import QueuePanel from "./QueuePanel";
@@ -428,13 +428,9 @@ export default function MiniPlayer({ onExpand }: Props) {
             onClick={handlePlayPause}
             disabled={!currentTrack}
             aria-label={isPlaying ? "Pause" : "Play"}
-            title="Play / Pause (Space)"
+            title={isPlaying ? "Pause (Space)" : "Play (Space)"}
           >
-            <Disc3
-              size={26}
-              strokeWidth={1.5}
-              className={`vinyl-icon ${isPlaying ? "is-playing" : ""}`}
-            />
+            <PlayPauseIcon isPlaying={isPlaying} size={20} />
           </button>
           <button
             type="button"

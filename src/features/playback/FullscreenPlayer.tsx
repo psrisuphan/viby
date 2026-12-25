@@ -18,7 +18,6 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
-  Disc3,
   GripVertical,
   Music,
   Play,
@@ -53,6 +52,7 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
+import PlayPauseIcon from "./PlayPauseIcon";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
@@ -511,13 +511,9 @@ export default function FullscreenPlayer({
               onClick={handlePlayPause}
               disabled={!currentTrack}
               aria-label={isPlaying ? "Pause" : "Play"}
-              title="Play / Pause (Space)"
+              title={isPlaying ? "Pause (Space)" : "Play (Space)"}
             >
-              <Disc3
-                size={36}
-                strokeWidth={1.5}
-                className={`vinyl-icon${isPlaying ? " is-playing" : ""}`}
-              />
+              <PlayPauseIcon isPlaying={isPlaying} size={28} />
             </button>
             <button
               type="button"

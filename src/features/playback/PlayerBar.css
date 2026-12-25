@@ -259,23 +259,6 @@
   cursor: not-allowed;
 }
 
-.vinyl-icon {
-  transition: transform var(--transition-fast);
-}
-
-.vinyl-icon.is-playing {
-  animation: spin 3s linear infinite;
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .repeat-one-badge {
   position: absolute;
   top: 50%;

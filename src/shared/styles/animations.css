@@ -238,17 +238,12 @@
 }
 
 /* Keep playback status visible without motion when visual effects are reduced. */
-.reduce-visual-effects .vinyl-icon.is-playing,
 .reduce-visual-effects .playing-indicator .eq-bar,
 .reduce-visual-effects .eq-visualizer.eq-playing .eq-bar,
 .reduce-visual-effects .fs-eq.playing span,
 .reduce-visual-effects .titlebar-eq.playing .titlebar-eq-bar,
 .reduce-visual-effects .eq-bars:not(.paused) .bar {
   animation: none !important;
-}
-
-.reduce-visual-effects .vinyl-icon.is-playing {
-  transform: rotate(18deg);
 }
 
 .reduce-visual-effects .playing-indicator .eq-bar:nth-child(1),

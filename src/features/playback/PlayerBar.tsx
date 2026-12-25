@@ -1,5 +1,4 @@
 import {
-  Disc3,
   ListMusic,
   Maximize2,
   Minimize2,
@@ -32,6 +31,7 @@ import {
 import TrackGraphicEqModal from "../equalizer/TrackGraphicEqModal";
 import { useLibraryStore } from "../library/libraryStore";
 import { useSettingsStore } from "../settings/settingsStore";
+import PlayPauseIcon from "./PlayPauseIcon";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useTrackEqModal } from "./useTrackEqModal";
@@ -350,13 +350,9 @@ export default function PlayerBar({
               onClick={handlePlayPause}
               disabled={!currentTrack}
               aria-label={isPlaying ? "Pause" : "Play"}
-              title="Play / Pause (Space)"
+              title={isPlaying ? "Pause (Space)" : "Play (Space)"}
             >
-              <Disc3
-                size={28}
-                strokeWidth={1.5}
-                className={`vinyl-icon ${isPlaying ? "is-playing" : ""}`}
-              />
+              <PlayPauseIcon isPlaying={isPlaying} size={22} />
             </button>
             <button
               type="button"
