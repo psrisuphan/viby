@@ -2,18 +2,21 @@ use rodio::Source;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, Signal, SignalSpec};
-use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder, DecoderOptions};
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::codecs::{
+    CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CodecParameters, Decoder, DecoderOptions,
+};
+use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
-use symphonia::core::units::{self, Time};
+use symphonia::core::units::{self, Time, TimeBase};
 
 const MAX_DECODE_RETRIES: usize = 3;
 
@@ -22,8 +25,120 @@ const MAX_DECODE_RETRIES: usize = 3;
 /// active decoder and applies backpressure to the worker.
 const MAX_BUFFERED_SAMPLES: usize = 262_144;
 
+/// Opus timestamps, pre-skip and granule positions always count at this rate.
+const OPUS_RATE: u32 = 48_000;
+
+/// Fields of the Opus identification header that affect playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpusHeader {
+    /// Samples at 48 kHz to discard from the start of the decoded stream.
+    pre_skip: u16,
+}
+
+impl OpusHeader {
+    const MAGIC: &'static [u8] = b"OpusHead";
+    const MIN_LEN: usize = 19;
+
+    /// Read the header Symphonia leaves in `extra_data`, if it is a valid one.
+    ///
+    /// For MP4 that is the `dOps` payload behind an added magic: the offsets are
+    /// the same as in Ogg, but the numbers are big-endian and the version is 0.
+    /// The Ogg reader always sets `delay` and the MP4 reader never does.
+    fn from_params(params: &CodecParameters) -> Option<Self> {
+        let data = params.extra_data.as_deref()?;
+        if data.len() < Self::MIN_LEN || !data.starts_with(Self::MAGIC) {
+            return None;
+        }
+        let version = data[8];
+        if version & 0xf0 != 0 {
+            return None;
+        }
+        let is_mp4 = version == 0 && params.delay.is_none();
+        let read_u16 = |offset: usize| {
+            let bytes = [data[offset], data[offset + 1]];
+            if is_mp4 {
+                u16::from_be_bytes(bytes)
+            } else {
+                u16::from_le_bytes(bytes)
+            }
+        };
+        Some(Self {
+            pre_skip: read_u16(10),
+        })
+    }
+}
+
+/// Which part of an Opus stream is audio rather than encoder padding.
+///
+/// Positions count decoded samples from the start of the stream, pre-skip
+/// included. `Packet::trim_start` and `trim_end` are not used, because
+/// Symphonia's Ogg reader doesn't know about the pre-skip and because the
+/// packets it buffers while opening a file carry no trim values at all.
+#[derive(Clone, Copy, Debug)]
+struct OpusTimeline {
+    start_ts: u64,
+    pre_skip: u64,
+    /// End of the audio, when the container states it.
+    end: Option<u64>,
+    /// End padding that the Ogg reader took for a start delay. When the only
+    /// audio page is also the last one, its granule position is lower than its
+    /// decoded length. The reader then moves every timestamp back by the
+    /// difference and stores that in `delay`, in place of the pre-skip.
+    ts_shift: u64,
+}
+
+impl OpusTimeline {
+    fn from_params(params: &CodecParameters) -> Option<Self> {
+        if params.codec != CODEC_TYPE_OPUS
+            || params.sample_rate != Some(OPUS_RATE)
+            || params.time_base != Some(TimeBase::new(1, OPUS_RATE))
+        {
+            return None;
+        }
+        let header_pre_skip = OpusHeader::from_params(params).map(|h| u32::from(h.pre_skip));
+        let pre_skip = header_pre_skip.or(params.delay).unwrap_or(0);
+        let ts_shift = params.delay.filter(|&delay| delay != pre_skip);
+        // Only Ogg states the exact end. An MP4 duration can be missing or cover
+        // just the first fragment.
+        let end = params.delay.and(params.n_frames);
+        Some(Self {
+            start_ts: params.start_ts,
+            pre_skip: u64::from(pre_skip),
+            end,
+            ts_shift: u64::from(ts_shift.unwrap_or(0)),
+        })
+    }
+
+    fn position(&self, packet: &Packet) -> u64 {
+        match packet.ts().saturating_sub(self.start_ts) {
+            // The reader can't go below 0, so the first packet isn't shifted.
+            0 => 0,
+            ts => ts.saturating_add(self.ts_shift),
+        }
+    }
+
+    /// The samples to keep out of the `frames` decoded from `packet`.
+    fn audible_range(&self, packet: &Packet, frames: usize) -> Range<usize> {
+        let position = self.position(packet);
+        let clip = |limit: u64| {
+            usize::try_from(limit.saturating_sub(position)).map_or(frames, |n| n.min(frames))
+        };
+        let start = clip(self.pre_skip);
+        let end = self.end.map_or(frames, clip);
+        start..end.max(start)
+    }
+
+    /// Reader timestamp at or before the audio sample `target`, early enough for
+    /// the decoder to work through the pre-skip length before reaching it.
+    fn seek_ts(&self, target: u64) -> u64 {
+        self.start_ts
+            .saturating_add(target.saturating_sub(self.ts_shift))
+    }
+}
+
 pub struct SymphoniaOpusDecoder {
-    params: symphonia::core::codecs::CodecParameters,
+    params: CodecParameters,
+    timeline: Option<OpusTimeline>,
     decoder: opus_decoder::OpusDecoder,
     spec: SignalSpec,
     last_buf: symphonia::core::audio::AudioBuffer<f32>,
@@ -31,9 +146,7 @@ pub struct SymphoniaOpusDecoder {
 }
 
 impl SymphoniaOpusDecoder {
-    pub fn try_new(
-        params: &symphonia::core::codecs::CodecParameters,
-    ) -> Result<Self, symphonia::core::errors::Error> {
+    pub fn try_new(params: &CodecParameters) -> Result<Self, symphonia::core::errors::Error> {
         let sample_rate = params.sample_rate.unwrap_or(48000);
         let channels_count = params.channels.map(|c| c.count()).unwrap_or(2);
         let channels = if channels_count == 1 {
@@ -52,6 +165,7 @@ impl SymphoniaOpusDecoder {
 
         Ok(Self {
             params: params.clone(),
+            timeline: OpusTimeline::from_params(params),
             decoder,
             spec,
             last_buf,
@@ -62,7 +176,7 @@ impl SymphoniaOpusDecoder {
 
 impl Decoder for SymphoniaOpusDecoder {
     fn try_new(
-        params: &symphonia::core::codecs::CodecParameters,
+        params: &CodecParameters,
         _options: &symphonia::core::codecs::DecoderOptions,
     ) -> Result<Self, symphonia::core::errors::Error>
     where
@@ -79,13 +193,13 @@ impl Decoder for SymphoniaOpusDecoder {
         self.decoder.reset();
     }
 
-    fn codec_params(&self) -> &symphonia::core::codecs::CodecParameters {
+    fn codec_params(&self) -> &CodecParameters {
         &self.params
     }
 
     fn decode(
         &mut self,
-        packet: &symphonia::core::formats::Packet,
+        packet: &Packet,
     ) -> Result<AudioBufferRef<'_>, symphonia::core::errors::Error> {
         // The decoder and PCM buffer are exclusively borrowed here; contain an
         // unwind at this mutable-state boundary and convert it to a silent packet.
@@ -94,21 +208,23 @@ impl Decoder for SymphoniaOpusDecoder {
         }));
         let samples_per_channel = crate::utils::recover_opus_decode_result(decode_result);
 
+        // A packet of nothing but padding gives an empty buffer, which callers
+        // skip like the silent-packet fallback above.
+        let audible = match &self.timeline {
+            Some(timeline) => timeline.audible_range(packet, samples_per_channel),
+            None => 0..samples_per_channel,
+        };
+
         let num_channels = self.spec.channels.count();
-        let total_samples = samples_per_channel * num_channels;
+        let mut buf = symphonia::core::audio::AudioBuffer::new(audible.len() as u64, self.spec);
+        if !audible.is_empty() {
+            buf.render_reserved(Some(audible.len()));
 
-        let mut buf =
-            symphonia::core::audio::AudioBuffer::new(samples_per_channel as u64, self.spec);
-        if samples_per_channel > 0 {
-            buf.render_reserved(Some(samples_per_channel));
-
+            let audible_pcm = &self.out_pcm[audible.start * num_channels..];
             for ch in 0..num_channels {
-                let channel_data = buf.chan_mut(ch);
-                for (i, sample) in channel_data.iter_mut().enumerate() {
-                    let idx = i * num_channels + ch;
-                    if idx < total_samples {
-                        *sample = self.out_pcm[idx] as f32 / 32768.0;
-                    }
+                let source = audible_pcm.iter().skip(ch).step_by(num_channels);
+                for (sample, &pcm) in buf.chan_mut(ch).iter_mut().zip(source) {
+                    *sample = f32::from(pcm) / 32768.0;
                 }
             }
         }
@@ -128,6 +244,8 @@ impl Decoder for SymphoniaOpusDecoder {
     }
 }
 
+#[cfg(test)]
+mod opus_tests;
 #[cfg(test)]
 mod tests;
 
@@ -268,6 +386,9 @@ struct DecoderContext {
     decoder: Box<dyn Decoder>,
     format: Box<dyn FormatReader>,
     spec: SignalSpec,
+    track_id: u32,
+    /// Set for Opus, where timestamps include the pre-skip.
+    opus_timeline: Option<OpusTimeline>,
 }
 
 /// Symphonia-backed rodio `Source`.
@@ -476,17 +597,19 @@ fn open_decoder(
         .make(&track.codec_params, &DecoderOptions::default())
     {
         Ok(dec) => dec,
-        Err(_) if track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_OPUS => {
+        Err(_) if track.codec_params.codec == CODEC_TYPE_OPUS => {
             Box::new(SymphoniaOpusDecoder::try_new(&track.codec_params)?)
         }
         Err(e) => return Err(Box::new(e)),
     };
 
+    let opus_timeline = OpusTimeline::from_params(&track.codec_params);
+    let pre_skip = opus_timeline.map_or(0, |timeline| timeline.pre_skip);
     let total_duration = track
         .codec_params
         .time_base
         .zip(track.codec_params.n_frames)
-        .map(|(base, frames)| base.calc_time(frames));
+        .map(|(base, frames)| base.calc_time(frames.saturating_sub(pre_skip)));
 
     let mut probed_format = format;
     let mut decode_errors = 0;
@@ -514,6 +637,8 @@ fn open_decoder(
         decoder,
         format: probed_format,
         spec,
+        track_id,
+        opus_timeline,
     };
     let ready = ReadyInfo {
         spec,
@@ -568,7 +693,9 @@ fn decode_next_packet(context: &mut DecoderContext) -> DecodeStep {
 }
 
 fn seek_and_refine(context: &mut DecoderContext, time: Time) -> Result<Vec<f32>, String> {
-    use symphonia::core::formats::{SeekMode, SeekTo};
+    if let Some(timeline) = context.opus_timeline {
+        return seek_opus(context, timeline, time);
+    }
 
     let seek_res = context
         .format
@@ -617,6 +744,55 @@ fn seek_and_refine(context: &mut DecoderContext, time: Time) -> Result<Vec<f32>,
         samples.drain(..offset);
     }
     Ok(samples)
+}
+
+/// Seek an Opus stream so that `time` counts from the first audible sample.
+fn seek_opus(
+    context: &mut DecoderContext,
+    timeline: OpusTimeline,
+    time: Time,
+) -> Result<Vec<f32>, String> {
+    let target = TimeBase::new(1, OPUS_RATE).calc_timestamp(time);
+    context
+        .format
+        .seek(
+            SeekMode::Accurate,
+            SeekTo::TimeStamp {
+                ts: timeline.seek_ts(target),
+                track_id: context.track_id,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+    let target_position = target.saturating_add(timeline.pre_skip);
+    loop {
+        let packet = context
+            .format
+            .next_packet()
+            .map_err(|error| error.to_string())?;
+        if packet.track_id() != context.track_id {
+            continue;
+        }
+
+        // Packets before the target are decoded too, so that the decoder has
+        // settled when the audio starts.
+        let decoded = context
+            .decoder
+            .decode(&packet)
+            .map_err(|error| error.to_string())?;
+        let position = timeline.position(&packet);
+        if position.saturating_add(packet.block_dur()) <= target_position {
+            continue;
+        }
+
+        decoded.spec().clone_into(&mut context.spec);
+        let mut samples = interleaved_f32(decoded, context.spec);
+        let first_kept = position.max(timeline.pre_skip);
+        let skip = target_position.saturating_sub(first_kept) as usize;
+        let skip = skip.saturating_mul(context.spec.channels.count());
+        samples.drain(..skip.min(samples.len()));
+        return Ok(samples);
+    }
 }
 
 fn run_decode_loop(context: &mut DecoderContext, shared: &SharedDecodeState) {
