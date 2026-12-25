@@ -17,6 +17,7 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import AddMusicFolderButton from "./AddMusicFolderButton";
 import AlbumInfoModal from "./AlbumInfoModal";
 import { useLibraryStore } from "./libraryStore";
+import { useListScrollMemory } from "./useListScrollMemory";
 import "./AlbumList.css";
 
 interface AlbumListProps {
@@ -197,6 +198,8 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
     (s) => s.isLoaded && s.tracks.length === 0,
   );
   const listRef = useRef<HTMLDivElement>(null);
+  // The empty state has no list, so measure once there are albums.
+  const isEmpty = albums.length === 0;
   const [scrollMargin, setScrollMargin] = useState(0);
 
   const handleArtistClick = (artistName: string) => {
@@ -205,7 +208,7 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
   };
 
   useLayoutEffect(() => {
-    if (!scrollRef?.current || !listRef.current) return;
+    if (isEmpty || !scrollRef?.current || !listRef.current) return;
     const update = () => {
       const listTop = listRef.current!.getBoundingClientRect().top;
       const scrollTop = scrollRef!.current!.getBoundingClientRect().top;
@@ -215,7 +218,7 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
     const observer = new ResizeObserver(update);
     observer.observe(listRef.current);
     return () => observer.disconnect();
-  }, [scrollRef]);
+  }, [scrollRef, isEmpty]);
 
   const rowVirtualizer = useVirtualizer({
     count: albums.length,
@@ -223,6 +226,15 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
     estimateSize: () => ROW_HEIGHT,
     overscan: 4,
     scrollMargin: scrollRef ? scrollMargin : 0,
+  });
+
+  useListScrollMemory({
+    list: "albums-list",
+    scrollRef,
+    getContents: () =>
+      albums.map(({ name, artist }) => `${artist}\u0000${name}`).join("\n"),
+    rowHeight: ROW_HEIGHT,
+    isReady: albums.length > 0,
   });
 
   if (albums.length === 0) {

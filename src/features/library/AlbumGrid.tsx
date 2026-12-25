@@ -2,7 +2,6 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUpToLine, Disc, Info, ListPlus } from "lucide-react";
 import {
   type RefObject,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -25,6 +24,7 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import AddMusicFolderButton from "./AddMusicFolderButton";
 import AlbumInfoModal from "./AlbumInfoModal";
 import { useLibraryStore } from "./libraryStore";
+import { useListScrollMemory } from "./useListScrollMemory";
 import "./AlbumGrid.css";
 
 interface AlbumGridProps {
@@ -236,12 +236,15 @@ export default function AlbumGrid({
     (s) => s.isLoaded && s.tracks.length === 0,
   );
   const containerRef = useRef<HTMLDivElement>(null);
+  // The empty state has no container, so measure once there are albums.
+  const isEmpty = albums.length === 0;
   const [containerWidth, setContainerWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
 
-  // Measure container width for column count calculation
-  useEffect(() => {
-    if (!containerRef.current) return;
+  // Measure container width for column count calculation, before the first
+  // paint so a restored scroll position does not flash the top of the list.
+  useLayoutEffect(() => {
+    if (isEmpty || !containerRef.current) return;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? 0;
       setContainerWidth(width);
@@ -249,7 +252,7 @@ export default function AlbumGrid({
     observer.observe(containerRef.current);
     setContainerWidth(containerRef.current.getBoundingClientRect().width);
     return () => observer.disconnect();
-  }, []);
+  }, [isEmpty]);
 
   const columnCount =
     containerWidth > 0 ? computeColumnCount(containerWidth) : 4;
@@ -267,7 +270,8 @@ export default function AlbumGrid({
   };
 
   useLayoutEffect(() => {
-    if (!scrollRef?.current || !containerRef.current || horizontal) return;
+    if (isEmpty || !scrollRef?.current || !containerRef.current || horizontal)
+      return;
     const update = () => {
       const listTop = containerRef.current!.getBoundingClientRect().top;
       const scrollTop = scrollRef!.current!.getBoundingClientRect().top;
@@ -277,7 +281,7 @@ export default function AlbumGrid({
     const observer = new ResizeObserver(update);
     observer.observe(containerRef.current);
     return () => observer.disconnect();
-  }, [scrollRef, horizontal]);
+  }, [scrollRef, horizontal, isEmpty]);
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -286,6 +290,16 @@ export default function AlbumGrid({
     estimateSize: () => estimatedRowHeight,
     overscan: 3,
     scrollMargin: scrollRef && !horizontal ? scrollMargin : 0,
+  });
+
+  useListScrollMemory({
+    list: "albums-grid",
+    scrollRef: horizontal ? undefined : scrollRef,
+    getContents: () =>
+      albums.map(({ name, artist }) => `${artist}\u0000${name}`).join("\n"),
+    rowHeight: rowVirtualizer.getTotalSize() / Math.max(1, rows.length),
+    columnCount,
+    isReady: containerWidth > 0 && rows.length > 0,
   });
 
   if (albums.length === 0) {
