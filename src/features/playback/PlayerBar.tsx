@@ -18,7 +18,6 @@ import { seekTo, showTheaterMode } from "../../infrastructure/ipc/tauri";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import { usePrefersReducedMotion } from "../../shared/hooks/usePrefersReducedMotion";
-import { useToastStore } from "../../shared/state/toastStore";
 import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
@@ -205,13 +204,14 @@ export default function PlayerBar({
     handleMuteToggle,
   } = useTransportControls();
   const currentTrackRef = useRef<string | undefined>(currentTrackId);
+  const [announcement, setAnnouncement] = useState("");
   const { artworkUrl } = useArtwork(currentTrackId || null, { size: 128 });
 
   useEffect(() => {
     if (currentTrack && currentTrack.id !== currentTrackRef.current) {
-      useToastStore
-        .getState()
-        .addToast(`Now playing: ${currentTrack.title}`, "info");
+      setAnnouncement(
+        `Now playing: ${currentTrack.title} by ${currentTrack.artist}`,
+      );
       currentTrackRef.current = currentTrack.id;
     }
   }, [currentTrack]);
@@ -250,6 +250,9 @@ export default function PlayerBar({
 
   return (
     <div className="player-bar glass-panel-heavy">
+      <div className="player-announcer" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
       {/* ── Progress Bar ── */}
       <PlayerProgressBar
         currentTrack={currentTrack}
@@ -287,21 +290,25 @@ export default function PlayerBar({
                   {currentTrack.title}
                 </div>
                 {currentTrack.album && (
-                  <div
-                    className="track-artist now-playing-link truncate"
+                  <button
+                    type="button"
+                    className="track-artist now-playing-link"
                     title={currentTrack.album}
+                    aria-label={`Go to album ${currentTrack.album}`}
                     onClick={handleAlbumClick}
                   >
-                    {currentTrack.album}
-                  </div>
+                    <span className="truncate">{currentTrack.album}</span>
+                  </button>
                 )}
-                <div
-                  className="track-artist now-playing-link truncate"
+                <button
+                  type="button"
+                  className="track-artist now-playing-link"
                   title={currentTrack.artist}
+                  aria-label={`Go to artist ${currentTrack.artist}`}
                   onClick={handleArtistClick}
                 >
-                  {currentTrack.artist}
-                </div>
+                  <span className="truncate">{currentTrack.artist}</span>
+                </button>
                 {qualityInfo && (
                   <div
                     className="playback-quality-info quality-info--left"
