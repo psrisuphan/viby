@@ -1,7 +1,9 @@
 use crate::Error;
 
 pub(crate) const MAX_FRAMES: usize = 48;
-pub(crate) const MAX_PACKET_SIZE: usize = 1500;
+/// RFC 6716 section 3.4 (R2): no frame may be longer than this. The packet as a
+/// whole has no fixed limit, because it holds up to 48 frames plus padding.
+pub(crate) const MAX_FRAME_SIZE: usize = 1275;
 pub(crate) const MAX_DURATION_SAMPLES_48K: usize = 5760; // 120 ms @ 48 kHz
 
 #[derive(Debug, Clone, Copy)]
@@ -36,12 +38,6 @@ impl<'a> ParsedPacket<'a> {
 pub(crate) fn parse_packet(packet: &[u8]) -> Result<ParsedPacket<'_>, Error> {
     if packet.is_empty() {
         return Err(Error::BadPacket);
-    }
-    if packet.len() > MAX_PACKET_SIZE {
-        return Err(Error::PacketTooLarge {
-            max: MAX_PACKET_SIZE,
-            got: packet.len(),
-        });
     }
 
     let toc = packet[0];
@@ -155,6 +151,16 @@ pub(crate) fn parse_packet(packet: &[u8]) -> Result<ParsedPacket<'_>, Error> {
         }
         _ => return Err(Error::BadPacket),
     };
+
+    if let Some(frame) = frames[..frame_count]
+        .iter()
+        .find(|frame| frame.len() > MAX_FRAME_SIZE)
+    {
+        return Err(Error::PacketTooLarge {
+            max: MAX_FRAME_SIZE,
+            got: frame.len(),
+        });
+    }
 
     let total_samples_48k = samples_per_frame_48k.saturating_mul(frame_count);
     if total_samples_48k > MAX_DURATION_SAMPLES_48K {
@@ -335,6 +341,67 @@ mod tests {
         let pp = parse_packet(&packet).unwrap();
         assert_eq!(pp.frame_count, 1);
         assert_eq!(pp.frames()[0], &[0x42, 0x43, 0x44]);
+    }
+
+    /// TOC for 20 ms fullband CELT mono; the low two bits are the packet code.
+    const CELT_20MS: u8 = 31 << 3;
+
+    #[test]
+    fn packet_over_1500_bytes_is_accepted_when_its_frames_fit() {
+        // Code 3, six CBR frames of the largest legal size.
+        let mut packet = vec![CELT_20MS | 3, 6];
+        packet.resize(2 + 6 * MAX_FRAME_SIZE, 0x5a);
+        let pp = parse_packet(&packet).unwrap();
+        assert_eq!(pp.frame_count, 6);
+        assert!(pp.frames().iter().all(|f| f.len() == MAX_FRAME_SIZE));
+
+        // Padding is not part of any frame, so it doesn't count either.
+        let mut padded = vec![CELT_20MS | 3, 0x40 | 1];
+        padded.extend([255; 7]); // 7 * 254 padding bytes, continued
+        padded.push(0);
+        padded.extend([0x42; 10]);
+        padded.resize(padded.len() + 7 * 254, 0);
+        let pp = parse_packet(&padded).unwrap();
+        assert_eq!(pp.frames(), &[&[0x42; 10][..]]);
+    }
+
+    #[test]
+    fn frame_over_1275_bytes_is_rejected_in_every_packet_code() {
+        const TOO_LONG: usize = MAX_FRAME_SIZE + 1;
+        let with_payload = |header: &[u8], payload: usize| {
+            let mut packet = header.to_vec();
+            packet.resize(header.len() + payload, 0x5a);
+            packet
+        };
+        let packets = [
+            with_payload(&[CELT_20MS], TOO_LONG),
+            with_payload(&[CELT_20MS | 1], 2 * TOO_LONG),
+            // The first frame has one byte and the second takes the rest.
+            with_payload(&[CELT_20MS | 2, 1], 1 + TOO_LONG),
+            with_payload(&[CELT_20MS | 3, 1], TOO_LONG),
+            // VBR with a one-byte first frame.
+            with_payload(&[CELT_20MS | 3, 0x80 | 2, 1], 1 + TOO_LONG),
+        ];
+        for packet in packets {
+            assert!(
+                matches!(
+                    parse_packet(&packet),
+                    Err(Error::PacketTooLarge {
+                        max: MAX_FRAME_SIZE,
+                        got: TOO_LONG
+                    })
+                ),
+                "code {} must reject the frame",
+                packet[0] & 3
+            );
+        }
+    }
+
+    #[test]
+    fn packet_over_120_ms_is_still_rejected() {
+        let mut packet = vec![CELT_20MS | 3, 7];
+        packet.resize(2 + 7 * 300, 0x5a);
+        assert!(matches!(parse_packet(&packet), Err(Error::BadPacket)));
     }
 
     #[test]
