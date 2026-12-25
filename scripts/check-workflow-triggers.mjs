@@ -154,6 +154,38 @@ assert.equal(
   "github.ref_type != 'tag'",
   "CodeQL must not run for release tags",
 );
+const securityConcurrency = block(security, "concurrency", 0);
+assert.equal(
+  field(securityConcurrency, "group", 2),
+  `\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}`,
+  "only runs of the same PR may share a Security concurrency group",
+);
+assert.equal(
+  field(securityConcurrency, "cancel-in-progress", 2),
+  `\${{ github.event_name == 'pull_request' }}`,
+  "Security runs on main, tags and schedules must not be cancelled",
+);
+const scanSteps = stepsOf(security, "codeql");
+const scanDecision = scanSteps.find((step) =>
+  step.startsWith("name: Decide whether to scan"),
+);
+assert.ok(scanDecision, "CodeQL must decide whether to scan once");
+assert.equal(field(scanDecision, "id", 8), "scan");
+assert.equal(
+  field(scanDecision, "if", 8),
+  undefined,
+  "CodeQL decision step must run on every event",
+);
+for (const action of ["init", "analyze"]) {
+  const step = scanSteps.find((candidate) =>
+    candidate.startsWith(`uses: github/codeql-action/${action}@`),
+  );
+  assert.equal(
+    step ? field(step, "if", 8) : undefined,
+    "steps.scan.outputs.required == 'true'",
+    "CodeQL init and analyze must share the decision output",
+  );
+}
 const auditSteps = stepsOf(security, "rustsec");
 const auditDecision = auditSteps.find((step) =>
   step.startsWith("name: Decide whether to audit Cargo dependencies"),
