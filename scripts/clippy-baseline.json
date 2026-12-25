@@ -1,6 +1,6 @@
 {
   "baselineCommit": "d91e1fd3d265135f200a9f73fd5a8853573b2277",
-  "clippyVersion": "0.1.100 (20ddd01716 2026-11-25)",
+  "clippyVersion": "0.1.101 (4fe83d837d 2026-12-22)",
   "diagnosticsByFile": {
     "src/audio/autoeq/filters.rs": {
       "clippy::needless_range_loop": 1
@@ -27,7 +27,7 @@
       "clippy::needless_question_mark": 2
     },
     "src/library/database/library.rs": {
-      "clippy::needless_question_mark": 14
+      "clippy::needless_question_mark": 11
     },
     "src/library/database/playlists.rs": {
       "clippy::needless_question_mark": 2
@@ -37,9 +37,6 @@
     },
     "src/platform/window_state.rs": {
       "clippy::map_flatten": 1
-    },
-    "src/playback/queue.rs": {
-      "clippy::explicit_counter_loop": 1
     },
     "src/playback/start.rs": {
       "clippy::too_many_arguments": 1

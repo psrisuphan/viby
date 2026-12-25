@@ -196,6 +196,7 @@ fn scan_workers_report_fast_results_without_exceeding_the_bound() {
     tauri::async_runtime::block_on(run_bounded_scan_tasks(
         jobs,
         2,
+        "Metadata worker",
         worker,
         move |path, result| {
             if path == "fast" {
@@ -232,6 +233,7 @@ fn cancelling_scan_workers_does_not_submit_the_queued_files() {
             run_bounded_scan_tasks(
                 jobs,
                 2,
+                "Metadata worker",
                 move |index| {
                     worker_started.fetch_add(1, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(100));

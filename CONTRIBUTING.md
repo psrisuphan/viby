@@ -1,7 +1,7 @@
 # Contributing to Viby
 
 Follow the [setup guide](README.md#prerequisites) and [coding standards](docs/coding-standards.md).
-Use Node 22.12+ on the 22.x line and the Rust toolchain pinned to `1.100.1` in
+Use Node 22.12+ on the 22.x line and the Rust toolchain pinned to `1.101.0` in
 `rust-toolchain.toml` (rustup selects it automatically, including `clippy` and
 `rustfmt`), plus the [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 for your platform. Run `npm ci` and `npm run tauri dev` from the repository root.

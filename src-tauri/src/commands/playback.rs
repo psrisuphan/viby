@@ -724,7 +724,7 @@ pub fn calculate_eq_response(request: EqResponseRequest) -> Result<Vec<f32>, Str
                     *slot = gain;
                 }
             }
-            graphic_band_configs(&gains)
+            graphic_band_configs(&gains).to_vec()
         }
         "parametric" => {
             let input = request.bands.unwrap_or_default();

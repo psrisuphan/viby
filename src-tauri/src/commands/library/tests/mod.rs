@@ -140,6 +140,7 @@ fn scan_registered_roots(db: &Database) -> ScanPayload {
 mod aliases;
 mod artwork;
 mod history;
+mod normalization;
 mod overlapping_pruning;
 mod reveal;
 mod scan_lifecycle;

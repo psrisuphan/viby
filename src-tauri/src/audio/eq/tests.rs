@@ -414,3 +414,18 @@ fn live_param_change_is_picked_up_with_oversampling() {
     let rms = (out.iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
     assert!(rms > 0.8, "live oversampled change not applied, rms={rms}");
 }
+
+#[test]
+fn new_source_starts_at_the_configured_preamp() {
+    let params = Arc::new(EqParams::new());
+    params.set(true, -6.0, [0.0; BAND_COUNT]);
+    let mut eq = EqSource::new(
+        TestSource {
+            data: vec![0.5; 8].into_iter(),
+            sr: 48_000,
+        },
+        params,
+    );
+    let expected = 0.5 * 10f32.powf(-6.0 / 20.0);
+    assert!((eq.next().unwrap() - expected).abs() < 1.0e-6);
+}

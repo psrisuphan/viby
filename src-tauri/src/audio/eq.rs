@@ -433,23 +433,21 @@ fn response_coeffs_for_band(band: &BandConfig, sample_rate: f64) -> Option<Respo
     }
 }
 
-pub fn graphic_band_configs(gains_db: &[f32; BAND_COUNT]) -> Vec<BandConfig> {
-    (0..BAND_COUNT)
-        .map(|i| {
-            let kind = geq_band_type(i);
-            let q = match kind {
-                BandType::Peaking => std::f64::consts::SQRT_2,
-                _ => std::f64::consts::FRAC_1_SQRT_2,
-            };
-            BandConfig {
-                enabled: true,
-                filter_type: kind.to_u8(),
-                freq: FREQS[i] as f64,
-                gain_db: gains_db[i] as f64,
-                q,
-            }
-        })
-        .collect()
+pub fn graphic_band_configs(gains_db: &[f32; BAND_COUNT]) -> [BandConfig; BAND_COUNT] {
+    std::array::from_fn(|i| {
+        let kind = geq_band_type(i);
+        let q = match kind {
+            BandType::Peaking => std::f64::consts::SQRT_2,
+            _ => std::f64::consts::FRAC_1_SQRT_2,
+        };
+        BandConfig {
+            enabled: true,
+            filter_type: kind.to_u8(),
+            freq: FREQS[i] as f64,
+            gain_db: gains_db[i] as f64,
+            q,
+        }
+    })
 }
 
 pub fn response_db_at(bands: &[BandConfig], freq_hz: f64, preamp_db: f64, sample_rate: f64) -> f64 {
@@ -525,6 +523,8 @@ where
             input_finished: false,
         };
         src.recompute();
+        // Start at the configured preamp instead of gliding to it.
+        src.dsp.flush_buffers();
         src
     }
 
@@ -539,23 +539,17 @@ where
         self.dsp.set_topology(Topology::from_u8(snap.topology));
         if snap.enabled {
             self.dsp.set_preamp_db(snap.preamp_db as f64);
-            let bands: Vec<BandConfig> = if snap.peq_mode {
-                // PEQ path
-                snap.peq_bands
-                    .iter()
-                    .map(|b| BandConfig {
-                        enabled: b.enabled,
-                        filter_type: if b.enabled { b.filter_type } else { 0 },
-                        freq: b.freq as f64,
-                        gain_db: b.gain as f64,
-                        q: b.q.max(0.01) as f64,
-                    })
-                    .collect()
+            if snap.peq_mode {
+                self.dsp.recompute(&snap.peq_bands.map(|b| BandConfig {
+                    enabled: b.enabled,
+                    filter_type: b.filter_type,
+                    freq: b.freq as f64,
+                    gain_db: b.gain as f64,
+                    q: b.q.max(0.01) as f64,
+                }));
             } else {
-                // GEQ path
-                graphic_band_configs(&snap.gains_db)
-            };
-            self.dsp.recompute(&bands);
+                self.dsp.recompute(&graphic_band_configs(&snap.gains_db));
+            }
         } else {
             // Keep the oversampled pipeline continuous with unity processing
             // when the EQ is bypassed, and avoid retaining old filter state.
