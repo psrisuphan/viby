@@ -266,15 +266,55 @@ fn frames_over_1275_bytes_are_dropped() {
 }
 
 #[test]
+fn header_gain_is_applied() {
+    let packet = &packets(TOC_20MS, 1)[0];
+    let unity = decode_first(&ogg_params(Some(opus_head(PRE_SKIP, 0))), packet);
+    assert_eq!(
+        unity,
+        raw_decode(std::slice::from_ref(packet))[usize::from(PRE_SKIP)..]
+    );
+
+    for (gain_q8, factor) in [
+        (1541, 2.0), // +6.02 dB
+        (-1541, 0.5),
+        (5120, 10.0),       // +20 dB takes 16-bit samples far past full scale
+        (i16::MAX, 15.849), // capped at +24 dB
+        (i16::MIN, 1.0 / 2_512_000.0),
+    ] {
+        let scaled = decode_first(&ogg_params(Some(opus_head(PRE_SKIP, gain_q8))), packet);
+        assert_eq!(scaled.len(), unity.len());
+        for (actual, sample) in scaled.iter().zip(&unity) {
+            let expected = sample * factor;
+            assert!(
+                (actual - expected).abs() <= expected.abs() * 0.001,
+                "gain {gain_q8}: {actual} should be {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn header_gain_reaches_the_playback_source() {
+    let packets = packets(TOC_20MS, 60);
+    let file = OpusFile::new(&opus_head(PRE_SKIP, -5120), &packets, 5, 500);
+    let decoded: Vec<f32> = file.open().collect();
+    assert_eq!(decoded.len(), file.audio().len());
+    for (actual, sample) in decoded.iter().zip(file.audio()) {
+        assert!((actual - sample * 0.1).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn malformed_headers_are_ignored() {
-    let valid = opus_head(PRE_SKIP, 0);
+    // The gain would show if any part of a bad header were used.
+    let valid = opus_head(PRE_SKIP, 1541);
     let mut bad_magic = valid.clone();
     bad_magic[0] = b'X';
     let mut bad_version = valid.clone();
     bad_version[8] = 0x10;
 
     let packet = &packets(TOC_20MS, 1)[0];
-    let expected = decode_first(&ogg_params(Some(valid.clone())), packet);
+    let expected = decode_first(&ogg_params(None), packet);
     assert_eq!(expected.len(), 960 - usize::from(PRE_SKIP));
 
     let truncated = (0..valid.len()).map(|len| valid[..len].to_vec());
@@ -293,11 +333,13 @@ fn mp4_header_numbers_are_big_endian() {
             &b"OpusHead\0\x01"[..],
             &PRE_SKIP.to_be_bytes(),
             &48_000u32.to_be_bytes(),
-            &[0, 0, 0],
+            &(-1541i16).to_be_bytes(),
+            &[0],
         ]
         .concat(),
     ));
     params.delay = None;
     let header = OpusHeader::from_params(&params).expect("valid header");
     assert_eq!(header.pre_skip, PRE_SKIP);
+    assert_eq!(header.output_gain, -1541);
 }

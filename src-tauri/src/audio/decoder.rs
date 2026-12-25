@@ -28,11 +28,17 @@ const MAX_BUFFERED_SAMPLES: usize = 262_144;
 /// Opus timestamps, pre-skip and granule positions always count at this rate.
 const OPUS_RATE: u32 = 48_000;
 
+/// Headers can ask for up to 128 dB. No real file needs this much, and a corrupt
+/// one would play at full scale even with the volume turned down.
+const MAX_HEADER_BOOST_DB: f32 = 24.0;
+
 /// Fields of the Opus identification header that affect playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OpusHeader {
     /// Samples at 48 kHz to discard from the start of the decoded stream.
     pre_skip: u16,
+    /// Gain in dB, times 256, that every player must apply.
+    output_gain: i16,
 }
 
 impl OpusHeader {
@@ -64,7 +70,13 @@ impl OpusHeader {
         };
         Some(Self {
             pre_skip: read_u16(10),
+            output_gain: read_u16(16) as i16,
         })
+    }
+
+    fn linear_gain(self) -> f32 {
+        let gain_db = f32::from(self.output_gain) / 256.0;
+        10.0_f32.powf(gain_db.min(MAX_HEADER_BOOST_DB) / 20.0)
     }
 }
 
@@ -139,6 +151,10 @@ impl OpusTimeline {
 pub struct SymphoniaOpusDecoder {
     params: CodecParameters,
     timeline: Option<OpusTimeline>,
+    /// Converts 16-bit PCM to f32, with the output gain included. The result can
+    /// exceed 1.0, as with any lossy codec: normalization runs later and has to
+    /// see the real peak, so nothing is clamped here.
+    pcm_scale: f32,
     decoder: opus_decoder::OpusDecoder,
     spec: SignalSpec,
     last_buf: symphonia::core::audio::AudioBuffer<f32>,
@@ -166,6 +182,8 @@ impl SymphoniaOpusDecoder {
         Ok(Self {
             params: params.clone(),
             timeline: OpusTimeline::from_params(params),
+            pcm_scale: OpusHeader::from_params(params).map_or(1.0, OpusHeader::linear_gain)
+                / 32768.0,
             decoder,
             spec,
             last_buf,
@@ -224,7 +242,7 @@ impl Decoder for SymphoniaOpusDecoder {
             for ch in 0..num_channels {
                 let source = audible_pcm.iter().skip(ch).step_by(num_channels);
                 for (sample, &pcm) in buf.chan_mut(ch).iter_mut().zip(source) {
-                    *sample = f32::from(pcm) / 32768.0;
+                    *sample = f32::from(pcm) * self.pcm_scale;
                 }
             }
         }
