@@ -88,6 +88,25 @@ describe("CI plan selection", () => {
     );
   });
 
+  it("lints the landing page without building the desktop app", () => {
+    assert.deepEqual(
+      plan("pull_request", { action: "opened" }, [
+        "site/index.html",
+        "site/js/main.js",
+        "site/img/room.webp",
+      ]),
+      { frontend: true, rust: false, package: false },
+    );
+    // The deploy workflow itself still fails closed.
+    assert.deepEqual(
+      plan("pull_request", { action: "opened" }, [
+        "site/index.html",
+        ".github/workflows/pages.yml",
+      ]),
+      fullPlan(),
+    );
+  });
+
   it("lets code flags win when documentation is mixed with code", () => {
     // Documentation is a no-op in the loop, never a veto or a full() trigger.
     assert.deepEqual(
