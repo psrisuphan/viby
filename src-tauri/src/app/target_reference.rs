@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tauri::Manager;
 
 pub(super) fn install_missing(app: &tauri::App, app_data_dir: &Path) {
@@ -6,15 +6,17 @@ pub(super) fn install_missing(app: &tauri::App, app_data_dir: &Path) {
     let target_ref_dir = app_data_dir.join("target-reference");
     let _ = std::fs::create_dir_all(&target_ref_dir);
     let mut source_candidates = Vec::new();
-    // Packaged builds resolve the bundled resource path. During local
-    // development, fall back to the canonical source under src-tauri.
+    // Packaged builds resolve the bundled resource path.
     if let Ok(resource_dir) = app
         .path()
         .resolve("target-reference", tauri::path::BaseDirectory::Resource)
     {
         source_candidates.push(resource_dir);
     }
-    source_candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-reference"));
+    // During local development, fall back to the canonical source under
+    // src-tauri. Release binaries must not embed this build-machine path.
+    #[cfg(debug_assertions)]
+    source_candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("target-reference"));
     // Linux package fallback (set by PKGBUILD package()). Bundled
     // resources and app data remain the primary cross-platform paths.
     #[cfg(target_os = "linux")]
