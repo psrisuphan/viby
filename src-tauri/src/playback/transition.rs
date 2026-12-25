@@ -51,6 +51,8 @@ struct PlaybackTransitionState {
     live_source_transport: Option<u64>,
     pending_play: Option<PendingPlay>,
     pending_stop: Option<PlaybackTransitionTicket>,
+    /// Latest Pause/Resume issued during `pending_play`; meaningless without one.
+    pending_play_paused: bool,
 }
 
 impl Default for PlaybackTransitionState {
@@ -61,6 +63,7 @@ impl Default for PlaybackTransitionState {
             live_source_transport: Some(0),
             pending_play: None,
             pending_stop: None,
+            pending_play_paused: false,
         }
     }
 }
@@ -87,6 +90,7 @@ impl PlaybackTransitionState {
             transport: self.latest_transport,
         };
         self.pending_play = Some(PendingPlay { ticket, target });
+        self.pending_play_paused = false;
         self.pending_stop = None;
         ticket
     }
@@ -216,19 +220,50 @@ impl PlaybackTransitionTickets {
     /// cannot be issued between the final check and the ownership commit. If
     /// the ticket is already stale the load closure never runs; if the load
     /// fails the previous source ownership is left untouched.
+    ///
+    /// The closure receives whether the load must start paused, because Pause
+    /// was the latest transport request while this play was pending.
     pub(crate) fn commit_source_with_load<T, E>(
         &self,
         ticket: PlaybackTransitionTicket,
-        load: impl FnOnce() -> Result<T, E>,
+        load: impl FnOnce(bool) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
         let mut state = self.state();
         if !state.is_current(ticket) {
             return Ok(None);
         }
-        let loaded = load()?;
+        let start_paused = state.pending_play_for(ticket).is_some() && state.pending_play_paused;
+        let loaded = load(start_paused)?;
         state.clear_pending_play(ticket);
         state.live_source_transport = Some(ticket.transport);
         Ok(Some(loaded))
+    }
+
+    /// Send Pause/Resume and record it on the pending play as one unit relative
+    /// to that play's commit: the request either decides how the load starts or
+    /// reaches the audio thread after it.
+    ///
+    /// `send` runs under the ticket state lock. It must not take the player
+    /// state lock, which gapless promotion holds while reading ticket state.
+    pub(crate) fn request_paused(&self, paused: bool, send: impl FnOnce()) {
+        let mut state = self.state();
+        if state.pending_play.is_some() {
+            state.pending_play_paused = paused;
+        }
+        send();
+    }
+
+    /// Flip how the pending play will start, passing the new paused intent to
+    /// `send` under the same rules as [`Self::request_paused`]. Returns false
+    /// without sending when no play is pending.
+    pub(crate) fn toggle_pending_play(&self, send: impl FnOnce(bool)) -> bool {
+        let mut state = self.state();
+        if state.pending_play.is_none() {
+            return false;
+        }
+        state.pending_play_paused = !state.pending_play_paused;
+        send(state.pending_play_paused);
+        true
     }
 
     /// A play request that failed or was cancelled must leave the still-playing
@@ -302,6 +337,7 @@ pub(crate) static PLAYBACK_TRANSITION_TICKETS: PlaybackTransitionTickets =
         live_source_transport: Some(0),
         pending_play: None,
         pending_stop: None,
+        pending_play_paused: false,
     }));
 
 /// Assign a request-order ticket before an intentional playback transition is

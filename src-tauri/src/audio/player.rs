@@ -175,6 +175,8 @@ pub(crate) struct LoadTrackRequest {
     pub(crate) track: Box<Track>,
     pub(crate) prepared_source: Option<Box<SymphoniaDecoder>>,
     pub(crate) track_eq_override: Option<TrackEqOverride>,
+    /// Install this load silently at its start instead of playing it.
+    pub(crate) start_paused: bool,
 }
 
 pub(crate) enum AudioCommand {
@@ -660,8 +662,9 @@ impl AudioPlayer {
         track: Track,
         track_eq_override: Option<TrackEqOverride>,
         ticket: PlaybackTransitionTicket,
+        start_paused: bool,
     ) -> Result<(), String> {
-        self.enqueue_track(path, track, None, track_eq_override, ticket)
+        self.enqueue_track(path, track, None, track_eq_override, ticket, start_paused)
     }
 
     pub(crate) fn load_prepared_track(
@@ -671,6 +674,7 @@ impl AudioPlayer {
         prepared_source: SymphoniaDecoder,
         track_eq_override: Option<TrackEqOverride>,
         ticket: PlaybackTransitionTicket,
+        start_paused: bool,
     ) -> Result<(), String> {
         self.enqueue_track(
             path,
@@ -678,6 +682,7 @@ impl AudioPlayer {
             Some(Box::new(prepared_source)),
             track_eq_override,
             ticket,
+            start_paused,
         )
     }
 
@@ -688,6 +693,7 @@ impl AudioPlayer {
         prepared_source: Option<Box<SymphoniaDecoder>>,
         track_eq_override: Option<TrackEqOverride>,
         ticket: PlaybackTransitionTicket,
+        start_paused: bool,
     ) -> Result<(), String> {
         debug_log_event(
             "player_api",
@@ -709,16 +715,20 @@ impl AudioPlayer {
             track: Box::new(track),
             prepared_source,
             track_eq_override,
+            start_paused,
         };
         enqueue_track_request(&mut state, &tx, request)?;
         debug_log_event("player_api", "load_track: AudioCommand::LoadTrack sent");
         Ok(())
     }
 
+    /// User requests go through `playback::controls`, which also covers a play
+    /// that is still opening. Must not take the player state lock.
     pub fn pause(&self) {
         self.send(AudioCommand::Pause);
     }
 
+    /// See [`Self::pause`].
     pub fn resume(&self) {
         self.send(AudioCommand::Resume);
     }

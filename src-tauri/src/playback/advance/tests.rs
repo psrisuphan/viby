@@ -1,5 +1,7 @@
 use super::*;
 
+mod pending_pause;
+
 #[test]
 fn eof_survives_a_queue_edit_between_validation_and_commit() {
     let tickets = PlaybackTransitionTickets::default();

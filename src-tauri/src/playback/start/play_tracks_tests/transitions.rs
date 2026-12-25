@@ -324,7 +324,7 @@ fn eof_retains_source_ownership_across_queue_edits_but_not_stop() {
     let (player, commands) = AudioPlayer::new_for_test();
     let track = sample_track("source");
     player
-        .load_track_with_eq_override(&track.file_path, track.clone(), None, play)
+        .load_track_with_eq_override(&track.file_path, track.clone(), None, play, false)
         .unwrap();
     let AudioCommand::LoadTrack(request) = commands.recv().unwrap() else {
         panic!("expected load");

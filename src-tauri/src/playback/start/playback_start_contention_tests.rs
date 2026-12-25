@@ -83,6 +83,7 @@ fn playback_start_and_seek_progress_while_scan_writer_is_held_then_flush_history
                         prepared.track.clone(),
                         eq_override,
                         crate::playback::transition::PlaybackTransitionTicket::INITIAL,
+                        false,
                     )
                     .map_err(crate::error::AppError::Other)?;
                 playback_player.seek(37.0);

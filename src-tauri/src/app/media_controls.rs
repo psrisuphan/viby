@@ -48,10 +48,10 @@ pub(super) fn initialize(app: &tauri::App) {
 
                     match event {
                         souvlaki::MediaControlEvent::Play => {
-                            player.resume();
+                            crate::playback::controls::resume_playback(&player);
                         }
                         souvlaki::MediaControlEvent::Pause => {
-                            player.pause();
+                            crate::playback::controls::pause_playback(&player);
                         }
                         souvlaki::MediaControlEvent::Toggle => {
                             native_transport::toggle(&player);

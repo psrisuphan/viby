@@ -18,6 +18,36 @@ pub(crate) fn stop_playback(player: &AudioPlayer) -> Result<(), AppError> {
     run_stop_transition(ticket, || player.stop())
 }
 
+/// Pause the audio thread and any play that is still opening its file.
+pub(crate) fn pause_playback(player: &AudioPlayer) {
+    PLAYBACK_TRANSITION_TICKETS.request_paused(true, || player.pause());
+}
+
+/// Resume the audio thread and let a play that is still opening start playing.
+pub(crate) fn resume_playback(player: &AudioPlayer) {
+    PLAYBACK_TRANSITION_TICKETS.request_paused(false, || player.resume());
+}
+
+/// While a play is pending the player still describes the old track, so toggle
+/// what the requested track will do instead: it starts playing unless paused.
+pub(crate) fn toggle_playback(player: &AudioPlayer) {
+    let toggled_pending = PLAYBACK_TRANSITION_TICKETS.toggle_pending_play(|paused| {
+        if paused {
+            player.pause();
+        } else {
+            player.resume();
+        }
+    });
+    if toggled_pending {
+        return;
+    }
+    if player.is_playing() {
+        pause_playback(player);
+    } else {
+        resume_playback(player);
+    }
+}
+
 pub(crate) fn set_volume(
     volume: f32,
     player: &AudioPlayer,

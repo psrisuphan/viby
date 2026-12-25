@@ -1,6 +1,8 @@
 use crate::audio::player::AudioPlayer;
 use crate::library::database::Database;
-use crate::playback::{advance, queue::QueueState, transition::request_playback_navigation};
+use crate::playback::{
+    advance, controls, queue::QueueState, transition::request_playback_navigation,
+};
 use tauri::{AppHandle, Manager};
 
 pub(super) enum Direction {
@@ -9,11 +11,7 @@ pub(super) enum Direction {
 }
 
 pub(super) fn toggle(player: &AudioPlayer) {
-    if player.is_playing() {
-        player.pause();
-    } else {
-        player.resume();
-    }
+    controls::toggle_playback(player);
 }
 
 /// Tray, media keys and second-instance CLI actions are user-initiated.
