@@ -226,6 +226,9 @@ pub fn recover_optional_initialization<T, E>(
 #[cfg(test)]
 mod panic_recovery_tests;
 
+#[cfg(all(test, target_family = "unix"))]
+mod crash_signal_tests;
+
 #[cfg(target_family = "unix")]
 static CRASH_LOG_PATH: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
 
@@ -311,17 +314,28 @@ pub fn setup_crash_signal_handler() {
         }
 
         // Re-raise with default handler so the OS produces a core dump / proper exit code.
+        // The signal is blocked while its handler runs, so it stays pending and kills
+        // the process as soon as this function returns.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
         }
     }
 
+    // SA_ONSTACK runs the handler on the thread's alternate signal stack. After a
+    // stack overflow the normal stack has no room left for it, and the process
+    // would die without a log entry. Rust's runtime provides that stack for the
+    // main thread and for std::thread threads. Threads created by C libraries
+    // (e.g. audio callbacks) may have none: the handler then runs on their normal
+    // stack, so their overflows stay unlogged while other crashes are logged.
     unsafe {
-        let handler = crash_handler as *const () as libc::sighandler_t;
-        libc::signal(libc::SIGSEGV, handler);
-        libc::signal(libc::SIGABRT, handler);
-        libc::signal(libc::SIGBUS, handler);
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = crash_handler as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_ONSTACK;
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS] {
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
     }
 }
 
