@@ -37,7 +37,7 @@ fn mutate_queue<R>(
 /// instead of applying stale tracks to the superseded queue state. Returns
 /// `None` in that case (mirroring dropped queue clears) and publishes
 /// nothing. Production callers pass the global tickets with `Some(ticket)`.
-fn mutate_queue_with_resolved<T>(
+pub(super) fn mutate_queue_with_resolved<T>(
     tickets: &PlaybackTransitionTickets,
     ticket: Option<PlaybackTransitionTicket>,
     queue: &QueueState,
@@ -135,6 +135,50 @@ fn add_to_queue_blocking(
     Ok(())
 }
 
+/// "Play next" follows a queue click that is still opening, since that entry
+/// is about to become the current track. The click is read under the queue lock
+/// (queue lock, then ticket state, as in a source commit).
+pub(super) fn add_track_next(
+    queue: &QueueState,
+    db: &Database,
+    track_id: &str,
+    ticket: PlaybackTransitionTicket,
+    publish: impl FnOnce(&QueuePayload),
+) -> Result<(), AppError> {
+    let tickets = &PLAYBACK_TRANSITION_TICKETS;
+    mutate_queue_with_resolved(
+        tickets,
+        Some(ticket),
+        queue,
+        db,
+        || resolve_queue_track(db, track_id),
+        |q, track| q.add_next(track, tickets.queue_click_before(ticket)),
+        publish,
+    )
+    .map(|_| ())
+}
+
+/// Batch form of [`add_track_next`].
+pub(super) fn add_tracks_next(
+    queue: &QueueState,
+    db: &Database,
+    track_ids: &[String],
+    ticket: PlaybackTransitionTicket,
+    publish: impl FnOnce(&QueuePayload),
+) -> Result<(), AppError> {
+    let tickets = &PLAYBACK_TRANSITION_TICKETS;
+    mutate_queue_with_resolved(
+        tickets,
+        Some(ticket),
+        queue,
+        db,
+        || resolve_queue_tracks(db, track_ids),
+        |q, tracks| q.add_many_next(tracks, tickets.queue_click_before(ticket)),
+        publish,
+    )
+    .map(|_| ())
+}
+
 fn add_to_queue_next_blocking(
     app: &AppHandle,
     track_id: String,
@@ -143,15 +187,9 @@ fn add_to_queue_next_blocking(
     ticket: PlaybackTransitionTicket,
 ) -> Result<(), AppError> {
     let started = Instant::now();
-    let _ = mutate_queue_with_resolved(
-        &PLAYBACK_TRANSITION_TICKETS,
-        Some(ticket),
-        queue,
-        db,
-        || resolve_queue_track(db, &track_id),
-        |q, track| q.add_next(track),
-        |payload| emit_queue_payload_changed(app, payload),
-    )?;
+    add_track_next(queue, db, &track_id, ticket, |payload| {
+        emit_queue_payload_changed(app, payload)
+    })?;
     record_queue_resolve(app, started, 1);
     Ok(())
 }
@@ -187,15 +225,9 @@ fn add_tracks_to_queue_next_blocking(
 ) -> Result<(), AppError> {
     let count = track_ids.len() as u64;
     let started = Instant::now();
-    let _ = mutate_queue_with_resolved(
-        &PLAYBACK_TRANSITION_TICKETS,
-        Some(ticket),
-        queue,
-        db,
-        || resolve_queue_tracks(db, &track_ids),
-        |q, tracks| q.add_many_next(tracks),
-        |payload| emit_queue_payload_changed(app, payload),
-    )?;
+    add_tracks_next(queue, db, &track_ids, ticket, |payload| {
+        emit_queue_payload_changed(app, payload)
+    })?;
     record_queue_resolve(app, started, count);
     Ok(())
 }

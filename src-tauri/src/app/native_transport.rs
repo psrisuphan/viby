@@ -1,7 +1,7 @@
 use crate::audio::player::AudioPlayer;
 use crate::library::database::Database;
 use crate::playback::{
-    advance, controls, queue::QueueState, transition::request_playback_transition,
+    advance, controls, queue::QueueState, transition::request_playback_navigation,
 };
 use tauri::{AppHandle, Manager};
 
@@ -19,7 +19,7 @@ pub(super) fn navigate(app: &AppHandle, direction: Direction) {
     let player = app.state::<AudioPlayer>();
     let queue = app.state::<QueueState>();
     let db = app.state::<Database>();
-    let ticket = request_playback_transition();
+    let ticket = request_playback_navigation();
     let result = match direction {
         Direction::Next => advance::advance_to_next(app, true, &player, &queue, &db, ticket),
         Direction::Previous => {

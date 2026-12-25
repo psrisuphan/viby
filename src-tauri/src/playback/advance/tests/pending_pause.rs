@@ -248,3 +248,23 @@ fn transport_during_a_pending_play_never_waits_for_the_player_state_lock() {
     assert_eq!(sent(&harness.commands), ["pause", "resume", "pause"]);
     harness.history.shutdown();
 }
+
+#[test]
+fn pause_survives_a_queue_addition_but_not_navigation() {
+    let _serial = serialize_playback_transition_test();
+    let harness = queue_index_harness("/music/c.wav".to_string());
+    harness.seed_playing_source();
+    for navigate in [false, true] {
+        let click = PLAYBACK_TRANSITION_TICKETS.issue_play();
+        capture_queue_click(&harness.queue, 2, click).unwrap();
+        pause_playback(&harness.player);
+        PLAYBACK_TRANSITION_TICKETS.issue_queue_addition();
+        let (ticket, expected) = if navigate {
+            (request_playback_navigation(), "load:b:playing")
+        } else {
+            (click, "load:b:paused")
+        };
+        assert_eq!(commit_next(&harness, ticket), ["pause", expected]);
+    }
+    harness.history.shutdown();
+}

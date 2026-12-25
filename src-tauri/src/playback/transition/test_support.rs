@@ -13,9 +13,7 @@ impl PlaybackTransitionTickets {
     /// Bind the source's ownership to an applied load or Stop transition.
     pub(crate) fn commit_source(&self, ticket: PlaybackTransitionTicket) {
         let mut state = self.state();
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        state.clear_pending_play(ticket);
         state.live_source_transport = Some(ticket.transport);
     }
 }
