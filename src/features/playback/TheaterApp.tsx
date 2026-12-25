@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { useGlobalShortcuts } from "../../app/lifecycle/useGlobalShortcuts";
 import { useUnhandledActionRejection } from "../../app/lifecycle/useUnhandledActionRejection";
 import { leaveTheaterMode } from "../../infrastructure/ipc/tauri";
 import ToastContainer from "../../shared/components/ToastContainer";
@@ -10,6 +11,7 @@ import { usePlayerSync } from "./usePlayerSync";
 export default function TheaterApp() {
   usePlayerSync();
   useThemeStorageSync();
+  useGlobalShortcuts({ search: false });
   useUnhandledActionRejection();
   const [isExiting, setIsExiting] = useState(false);
 

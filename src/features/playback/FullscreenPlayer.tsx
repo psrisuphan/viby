@@ -18,7 +18,6 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
-  Disc3,
   GripVertical,
   Music,
   Play,
@@ -53,9 +52,11 @@ import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlaybackQualityInfo } from "../../shared/utils/quality";
 import { useSettingsStore } from "../settings/settingsStore";
+import PlayPauseIcon from "./PlayPauseIcon";
 import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
+import { type QueueRowMenuProps, useQueueItemMenu } from "./useQueueItemMenu";
 import { queueSortableId, useQueueReorder } from "./useQueueReorder";
 import { useTransportControls } from "./useTransportControls";
 import { useVolumeInteraction } from "./useVolumeInteraction";
@@ -131,6 +132,7 @@ function FullscreenQueueItem({
   onPlay,
   onRemove,
   dragHandleProps,
+  menuProps,
 }: {
   track: Track;
   isActive?: boolean;
@@ -138,6 +140,7 @@ function FullscreenQueueItem({
   onPlay: () => void;
   onRemove?: () => void;
   dragHandleProps?: DragHandleProps;
+  menuProps: QueueRowMenuProps;
 }) {
   const { artworkUrl } = useArtwork(track.id, { size: 128 });
 
@@ -145,6 +148,7 @@ function FullscreenQueueItem({
     <div
       className={`fs-queue-item${isActive ? " active" : ""}`}
       onDoubleClick={onPlay}
+      {...menuProps}
     >
       <div className="fs-queue-art">
         {artworkUrl ? (
@@ -214,6 +218,7 @@ function VirtualSortableFsQueueItem(props: {
   scrollMargin: number;
   onPlay: () => void;
   onRemove: () => void;
+  menuProps: QueueRowMenuProps;
 }) {
   const {
     attributes,
@@ -243,6 +248,7 @@ function VirtualSortableFsQueueItem(props: {
         track={props.track}
         onPlay={props.onPlay}
         onRemove={props.onRemove}
+        menuProps={props.menuProps}
         dragHandleProps={{
           ref: setActivatorNodeRef,
           attributes,
@@ -334,6 +340,10 @@ export default function FullscreenPlayer({
 
   const [showHistory, setShowHistory] = useState(false);
   const [confirmHistoryClear, setConfirmHistoryClear] = useState(false);
+  const [confirmUpNextClear, setConfirmUpNextClear] = useState(false);
+  const { getRowMenuProps, queueItemMenu } = useQueueItemMenu({
+    hasLibrary: false,
+  });
 
   const handlePlayQueueIndex = (index: number) =>
     void runActionWithFeedback(() => playQueueIndex(index), {
@@ -361,10 +371,13 @@ export default function FullscreenPlayer({
       failureMessage: "Couldn't clear play history.",
     });
   };
-  const handleClearQueueUpNext = () =>
+  const handleClearQueueUpNext = () => setConfirmUpNextClear(true);
+  const confirmClearQueueUpNext = () => {
+    setConfirmUpNextClear(false);
     void runActionWithFeedback(() => clearUpNext(), {
       failureMessage: "Couldn't clear upcoming tracks.",
     });
+  };
 
   const { onDragStart, onDragEnd, onDragCancel } = useQueueReorder(
     "Could not reorder the queue.",
@@ -511,13 +524,9 @@ export default function FullscreenPlayer({
               onClick={handlePlayPause}
               disabled={!currentTrack}
               aria-label={isPlaying ? "Pause" : "Play"}
-              title="Play / Pause (Space)"
+              title={isPlaying ? "Pause (Space)" : "Play (Space)"}
             >
-              <Disc3
-                size={36}
-                strokeWidth={1.5}
-                className={`vinyl-icon${isPlaying ? " is-playing" : ""}`}
-              />
+              <PlayPauseIcon isPlaying={isPlaying} size={28} />
             </button>
             <button
               type="button"
@@ -586,22 +595,22 @@ export default function FullscreenPlayer({
               {/* Previously Played */}
               {previousCount > 0 && (
                 <div className="fs-queue-section">
-                  <div
-                    className="fs-queue-section-label clickable"
-                    onClick={() => setShowHistory((h) => !h)}
-                  >
-                    <span>
-                      {showHistory ? "▾" : "▸"} Previously Played (
-                      {previousCount})
-                    </span>
+                  <div className="fs-queue-section-label">
+                    <button
+                      type="button"
+                      className="fs-queue-section-toggle"
+                      aria-expanded={showHistory}
+                      onClick={() => setShowHistory((h) => !h)}
+                    >
+                      <span aria-hidden>{showHistory ? "▾" : "▸"}</span>{" "}
+                      Previously Played ({previousCount})
+                    </button>
                     <button
                       type="button"
                       className="fs-queue-action-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleClearQueueHistory();
-                      }}
+                      onClick={handleClearQueueHistory}
                       title="Clear history"
+                      aria-label="Clear history"
                     >
                       <Trash2 size={13} />
                     </button>
@@ -616,6 +625,13 @@ export default function FullscreenPlayer({
                             key={`prev-${track.id}-${i}`}
                             track={track}
                             onPlay={() => handlePlayQueueIndex(i)}
+                            menuProps={getRowMenuProps({
+                              track,
+                              index: i,
+                              entryId: entryIds[i],
+                              onRemove: () =>
+                                handleRemoveQueueEntry(entryIds[i]),
+                            })}
                           />
                         );
                       })}
@@ -633,6 +649,11 @@ export default function FullscreenPlayer({
                     isActive
                     isPlaying={isPlaying}
                     onPlay={() => handlePlayQueueIndex(currentIndex)}
+                    menuProps={getRowMenuProps({
+                      track: currentTrack,
+                      index: currentIndex,
+                      entryId: entryIds[currentIndex],
+                    })}
                   />
                 </div>
               )}
@@ -647,6 +668,7 @@ export default function FullscreenPlayer({
                       className="fs-queue-action-btn"
                       onClick={handleClearQueueUpNext}
                       title="Clear up next"
+                      aria-label="Clear up next"
                     >
                       <Trash2 size={13} />
                     </button>
@@ -695,6 +717,13 @@ export default function FullscreenPlayer({
                               onRemove={() =>
                                 handleRemoveQueueEntry(entryIds[actualIdx])
                               }
+                              menuProps={getRowMenuProps({
+                                track,
+                                index: actualIdx,
+                                entryId: entryIds[actualIdx],
+                                onRemove: () =>
+                                  handleRemoveQueueEntry(entryIds[actualIdx]),
+                              })}
                             />
                           );
                         })}
@@ -708,6 +737,16 @@ export default function FullscreenPlayer({
           </div>
         </div>
       </div>
+      {queueItemMenu}
+      {confirmUpNextClear && (
+        <ConfirmDialog
+          title="Clear up next?"
+          description="This removes all upcoming tracks from the queue. The current track and previously played tracks stay. This cannot be undone."
+          confirmLabel="Clear up next"
+          onConfirm={confirmClearQueueUpNext}
+          onCancel={() => setConfirmUpNextClear(false)}
+        />
+      )}
       {confirmHistoryClear && (
         <ConfirmDialog
           title="Clear queue history?"

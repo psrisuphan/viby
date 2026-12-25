@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../shared/types";
 
@@ -148,6 +154,22 @@ describe.each(players)(
       expect(getByRole("button", { name: "Next track" })).toBeTruthy();
       expect(getByRole("button", { name: "Repeat: all" })).toBeTruthy();
       expect(getByRole("button", { name: "Mute" })).toBeTruthy();
+    });
+
+    it("shows and names the action the main button performs", () => {
+      const { getByRole } = renderPlayer();
+      const pause = getByRole("button", { name: "Pause" });
+      expect(pause.title).toBe("Pause (Space)");
+      expect(pause.querySelector(".lucide-pause")).toBeTruthy();
+      const size = pause.querySelector("svg")?.getAttribute("width");
+
+      act(() => usePlayerStore.setState({ isPlaying: false }));
+
+      const play = getByRole("button", { name: "Play" });
+      expect(play).toBe(pause);
+      expect(play.title).toBe("Play (Space)");
+      expect(play.querySelector(".lucide-play")).toBeTruthy();
+      expect(play.querySelector("svg")?.getAttribute("width")).toBe(size);
     });
 
     it("labels the volume control Unmute while muted", () => {

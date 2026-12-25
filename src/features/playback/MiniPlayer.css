@@ -458,7 +458,8 @@
   font-size: 0;
 }
 
-.mini-controls-row .vinyl-icon {
-  width: 26px;
-  height: 26px;
+/* The mini window is shorter than the full-height playlist dialog. */
+.add-playlist-modal .playlist-selection-wrapper,
+.add-playlist-modal .playlist-selection-list {
+  max-height: calc(100vh - 260px);
 }

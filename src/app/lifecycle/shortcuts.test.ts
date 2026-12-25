@@ -10,6 +10,7 @@ import {
 function keyEvent(overrides: Partial<KeyboardEvent> = {}) {
   return {
     key: "k",
+    altKey: false,
     ctrlKey: true,
     metaKey: false,
     shiftKey: false,
@@ -54,6 +55,28 @@ describe("keyboard shortcut routing", () => {
     expect(shouldFocusLibraryFilter("/", editor)).toBe(false);
     expect(shouldFocusLibraryFilter("/", body, true)).toBe(false);
     expect(isEditableTarget(input)).toBe(true);
+  });
+
+  it("does not treat checkboxes and other non-text inputs as editors", () => {
+    const input = (type?: string) =>
+      ({ tagName: "INPUT", type }) as unknown as EventTarget;
+
+    expect(isEditableTarget(input("checkbox"))).toBe(false);
+    expect(isEditableTarget(input("range"))).toBe(false);
+    expect(isEditableTarget(input("text"))).toBe(true);
+    expect(isEditableTarget(input("search"))).toBe(true);
+  });
+
+  it("claims only unmodified Space for play and pause", () => {
+    const space = { key: " ", ctrlKey: false };
+    expect(resolveGlobalShortcut(keyEvent(space), true)).toEqual({
+      type: "playPause",
+    });
+    for (const modifier of ["shiftKey", "ctrlKey", "metaKey", "altKey"]) {
+      expect(
+        resolveGlobalShortcut(keyEvent({ ...space, [modifier]: true }), true),
+      ).toBeNull();
+    }
   });
 
   it("routes five-second seek shortcuts and clamps their destination", () => {

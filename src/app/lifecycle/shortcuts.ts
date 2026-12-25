@@ -9,15 +9,32 @@ export type GlobalShortcutCommand =
 
 function getTargetInfo(target: EventTarget | null) {
   if (!target || typeof target !== "object") return {};
-  return target as { tagName?: string; isContentEditable?: boolean };
+  return target as {
+    tagName?: string;
+    type?: string;
+    isContentEditable?: boolean;
+  };
 }
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
 
 export function isEditableTarget(target: EventTarget | null): boolean {
   const element = getTargetInfo(target);
+  const tagName = element.tagName?.toUpperCase() ?? "";
+  if (tagName === "INPUT") return !NON_TEXT_INPUT_TYPES.has(element.type ?? "");
   return (
-    ["INPUT", "TEXTAREA", "SELECT"].includes(
-      element.tagName?.toUpperCase() ?? "",
-    ) || element.isContentEditable === true
+    ["TEXTAREA", "SELECT"].includes(tagName) ||
+    element.isContentEditable === true
   );
 }
 
@@ -48,7 +65,13 @@ function isMultilineEditorTarget(target: EventTarget | null): boolean {
 export function resolveGlobalShortcut(
   event: Pick<
     KeyboardEvent,
-    "key" | "ctrlKey" | "metaKey" | "shiftKey" | "isComposing" | "target"
+    | "key"
+    | "altKey"
+    | "ctrlKey"
+    | "metaKey"
+    | "shiftKey"
+    | "isComposing"
+    | "target"
   >,
   isMac: boolean,
 ): GlobalShortcutCommand | null {
@@ -60,7 +83,12 @@ export function resolveGlobalShortcut(
   if (hasModifier && key === "k") return { type: "toggleSearch" };
   if (hasModifier && key === "q") return { type: "quit" };
   if (isEditableTarget(event.target)) return null;
-  if (event.key === " " && !hasModifier) return { type: "playPause" };
+  if (event.key === " ") {
+    // Modified Space belongs to the focused control, e.g. to extend a selection.
+    const isPlain =
+      !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    return isPlain ? { type: "playPause" } : null;
+  }
   if (!hasModifier) return null;
 
   if (event.shiftKey && event.key === "ArrowRight") {

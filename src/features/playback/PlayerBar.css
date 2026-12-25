@@ -17,6 +17,16 @@
   container-name: playerbar;
 }
 
+/* Announces track changes to screen readers only. */
+.player-announcer {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* ── Progress Bar ── */
 .progress-container {
   height: 24px;
@@ -167,9 +177,22 @@
 }
 
 .now-playing-link {
-  cursor: pointer;
+  display: block;
   width: fit-content;
+  max-width: 100%;
+  line-height: inherit;
+  text-align: left;
   transition: color var(--transition-fast);
+}
+
+/* WebKit does not apply text-overflow to a button itself. */
+.now-playing-link .truncate {
+  display: block;
+}
+
+/* The info column clips anything drawn outside it. */
+.now-playing-link:focus-visible {
+  outline-offset: -2px;
 }
 
 .now-playing-link:hover {
@@ -257,23 +280,6 @@
   color: var(--text-tertiary);
   box-shadow: none;
   cursor: not-allowed;
-}
-
-.vinyl-icon {
-  transition: transform var(--transition-fast);
-}
-
-.vinyl-icon.is-playing {
-  animation: spin 3s linear infinite;
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .repeat-one-badge {
