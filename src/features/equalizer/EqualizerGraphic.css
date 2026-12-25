@@ -57,7 +57,7 @@
   width: 36px;
   height: 22px;
   padding: 3px;
-  border: 1px solid var(--border-glass);
+  border: 1px solid var(--text-tertiary);
   border-radius: 7px;
   background: transparent;
   transition:
@@ -74,7 +74,7 @@
     background var(--transition-fast);
 }
 .eq-switch:hover .eq-switch-track {
-  border-color: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+  border-color: var(--text-secondary);
   background: var(--bg-hover);
 }
 .eq-switch input:focus-visible + .eq-switch-track {

@@ -353,7 +353,7 @@ export const useSettingsStore = create<SettingsState>()(
             "diagnosticsEnabled",
             value,
             () => setDiagnosticsEnabledBackend(value),
-            "Could not change diagnostics sharing.",
+            "Could not change diagnostics recording.",
           ),
 
         eqEnabled: false,

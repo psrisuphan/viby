@@ -156,3 +156,53 @@ describe("muted text contrast", () => {
     });
   }
 });
+
+/** Declarations of one rule in a stylesheet under src/features. */
+function featureRule(file: string, selector: string) {
+  const css = readFileSync(
+    new URL(`../../features/${file}`, import.meta.url),
+    "utf8",
+  ) as string;
+  const start = css.indexOf(`\n${selector} {`);
+  expect(start, `Missing ${selector}`).toBeGreaterThanOrEqual(0);
+  return css.slice(start, css.indexOf("}", start));
+}
+
+describe("off switches", () => {
+  it.each([
+    ["settings/SettingsModal.css", ".settings-switch"],
+    ["equalizer/EqualizerGraphic.css", ".eq-switch"],
+    ["equalizer/TrackGraphicEqModal.css", ".track-eq-toggle"],
+  ])("%s outlines the track in a readable color", (file, prefix) => {
+    expect(featureRule(file, `${prefix}-track`)).toContain(
+      "border: 1px solid var(--text-tertiary)",
+    );
+    const root = prefix === ".track-eq-toggle" ? `${prefix}-switch` : prefix;
+    expect(featureRule(file, `${root}:hover ${prefix}-track`)).toContain(
+      "border-color: var(--text-secondary)",
+    );
+  });
+
+  it("has at least 3:1 track contrast on every surface of every theme", () => {
+    for (const theme of THEMES) {
+      const block = themeBlock(theme.id);
+      for (const surface of ["bg-primary", "bg-secondary", "bg-elevated"]) {
+        expect(
+          contrast(token(block, "text-tertiary"), token(block, surface)),
+          `${theme.name} on --${surface}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+});
+
+describe("theme picker", () => {
+  it("lets columns shrink below the longest theme name", () => {
+    expect(
+      featureRule("settings/ThemePicker.css", ".theme-group-grid"),
+    ).toContain("repeat(4, minmax(0, 1fr))");
+    expect(
+      featureRule("settings/ThemePicker.css", ".theme-swatch-name"),
+    ).toMatch(/text-overflow: ellipsis/);
+  });
+});

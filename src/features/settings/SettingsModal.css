@@ -781,6 +781,16 @@
   white-space: nowrap;
 }
 
+.btn-diagnostics-export:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.settings-diagnostics-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .btn-diagnostics-export:hover:not(:disabled) {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
@@ -1029,7 +1039,7 @@
   width: 36px;
   height: 22px;
   padding: 3px;
-  border: 1px solid var(--border-glass);
+  border: 1px solid var(--text-tertiary);
   border-radius: 7px;
   background: transparent;
   transition:
@@ -1048,7 +1058,7 @@
 }
 
 .settings-switch:hover .settings-switch-track {
-  border-color: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+  border-color: var(--text-secondary);
   background: var(--bg-hover);
 }
 

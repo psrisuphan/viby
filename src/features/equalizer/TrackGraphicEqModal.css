@@ -181,7 +181,7 @@
   width: 36px;
   height: 20px;
   padding: 3px;
-  border: 1px solid var(--border-glass);
+  border: 1px solid var(--text-tertiary);
   border-radius: 6px;
   background: transparent;
   transition:
@@ -200,7 +200,7 @@
 }
 
 .track-eq-toggle-switch:hover .track-eq-toggle-track {
-  border-color: var(--border-hover);
+  border-color: var(--text-secondary);
   background: var(--bg-hover);
 }
 
