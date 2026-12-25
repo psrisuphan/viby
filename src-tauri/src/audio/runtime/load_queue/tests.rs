@@ -11,6 +11,63 @@ fn load(id: &str) -> LoadTrackRequest {
         track: Box::new(track),
         prepared_source: None,
         track_eq_override: None,
+        start_paused: false,
+    }
+}
+
+fn paused_load(id: &str) -> LoadTrackRequest {
+    LoadTrackRequest {
+        start_paused: true,
+        ..load(id)
+    }
+}
+
+#[test]
+fn start_paused_targets_one_load_and_yields_to_newer_requests() {
+    use AudioCommand::{LoadTrack, Pause, Resume};
+    let cases: [(&str, LoadTrackRequest, Vec<AudioCommand>, bool); 9] = [
+        ("default load plays", load("a"), vec![], true),
+        ("option alone pauses", paused_load("a"), vec![], false),
+        ("later Resume wins", paused_load("a"), vec![Resume], true),
+        ("later Pause agrees", paused_load("a"), vec![Pause], false),
+        (
+            "last of several requests wins",
+            paused_load("a"),
+            vec![Resume, Pause],
+            false,
+        ),
+        (
+            "option does not leak into a replacement",
+            paused_load("a"),
+            vec![LoadTrack(load("b"))],
+            true,
+        ),
+        (
+            "option overrides an earlier Resume",
+            load("a"),
+            vec![Resume, LoadTrack(paused_load("b"))],
+            false,
+        ),
+        (
+            "Resume survives a replacement of a paused load",
+            paused_load("a"),
+            vec![Resume, LoadTrack(load("b"))],
+            true,
+        ),
+        (
+            "option settles the Pause it already carries",
+            load("a"),
+            vec![Pause, LoadTrack(paused_load("b")), LoadTrack(load("c"))],
+            true,
+        ),
+    ];
+    for (name, mut request, commands, play) in cases {
+        let (tx, rx) = mpsc::channel();
+        for command in commands {
+            tx.send(command).unwrap();
+        }
+        let intent = drain_load_commands(&rx, &mut request, |_| unreachable!()).unwrap();
+        assert_eq!(intent.play_after_load, play, "{name}");
     }
 }
 

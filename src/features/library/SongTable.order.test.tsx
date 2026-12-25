@@ -63,6 +63,10 @@ function makeTrack(id: string, title: string): Track {
 
 afterEach(cleanup);
 
+const songRows = () => screen.getAllByRole("row").slice(1);
+const selected = () =>
+  songRows().map((row) => row.getAttribute("aria-selected") === "true");
+
 describe("SongTable source ordering", () => {
   it("renders tracks in the supplied playlist order until the user sorts", () => {
     render(
@@ -72,10 +76,7 @@ describe("SongTable source ordering", () => {
       />,
     );
 
-    const list = screen.getByRole("list", { name: "Songs" });
-    expect(list.getAttribute("role")).toBe("list");
-
-    const rows = screen.getAllByRole("listitem");
+    const rows = songRows();
     expect(
       rows.map((row) => row.querySelector(".col-title")?.textContent),
     ).toEqual(["Zebra", "Apple"]);
@@ -94,9 +95,7 @@ describe("SongTable source ordering", () => {
     );
 
     const readTitles = () =>
-      screen
-        .getAllByRole("listitem")
-        .map((row) => row.querySelector(".col-title")?.textContent);
+      songRows().map((row) => row.querySelector(".col-title")?.textContent);
 
     fireEvent.click(
       screen.getByRole("button", { name: "Sort by Title, ascending" }),
@@ -125,42 +124,34 @@ describe("SongTable row selection", () => {
       <SongTable playlistRows={playlistRows} hideArtwork />,
     );
 
-    const rows = screen.getAllByRole("listitem");
-    const secondZebra = rows[2];
-    const checked = () =>
-      screen
-        .getAllByRole<HTMLInputElement>("checkbox")
-        .map((checkbox) => checkbox.checked);
+    const secondZebra = songRows()[2];
 
-    fireEvent.keyDown(secondZebra, { key: " " });
-    expect(checked()).toEqual([false, false, true]);
+    fireEvent.click(secondZebra);
+    expect(selected()).toEqual([false, false, true]);
     expect(secondZebra.tabIndex).toBe(0);
 
     fireEvent.click(
       screen.getByRole("button", { name: "Sort by Title, ascending" }),
     );
-    expect(checked()).toEqual([false, false, true]);
-    expect(screen.getAllByRole("listitem")[2]).toBe(secondZebra);
+    expect(selected()).toEqual([false, false, true]);
+    expect(songRows()[2]).toBe(secondZebra);
     expect(secondZebra.tabIndex).toBe(0);
 
     fireEvent.click(
       screen.getByRole("button", { name: "Sort by Title, ascending" }),
     );
-    expect(checked()).toEqual([false, true, false]);
-    expect(screen.getAllByRole("listitem")[1]).toBe(secondZebra);
+    expect(selected()).toEqual([false, true, false]);
+    expect(songRows()[1]).toBe(secondZebra);
     expect(secondZebra.tabIndex).toBe(0);
 
-    fireEvent.keyDown(screen.getAllByRole("listitem")[0], {
-      key: " ",
-      shiftKey: true,
-    });
-    expect(checked()).toEqual([true, true, false]);
-    fireEvent.keyDown(secondZebra, { key: " " });
-    expect(checked()).toEqual([true, false, false]);
+    fireEvent.click(songRows()[0], { shiftKey: true });
+    expect(selected()).toEqual([true, true, false]);
+    fireEvent.click(secondZebra, { ctrlKey: true });
+    expect(selected()).toEqual([true, false, false]);
 
     rerender(<SongTable playlistRows={playlistRows.slice(1)} hideArtwork />);
-    expect(checked()).toEqual([false, false]);
-    expect(screen.getAllByRole("listitem")[0]).toBe(secondZebra);
+    expect(selected()).toEqual([false, false]);
+    expect(songRows()[0]).toBe(secondZebra);
     expect(secondZebra.tabIndex).toBe(0);
   });
 
@@ -172,33 +163,24 @@ describe("SongTable row selection", () => {
       />,
     );
 
-    const zebra = screen.getByRole<HTMLInputElement>("checkbox", {
-      name: "Select Zebra",
-    });
-    fireEvent.click(zebra);
+    fireEvent.click(songRows()[0]);
     fireEvent.click(
       screen.getByRole("button", { name: "Sort by Title, ascending" }),
     );
-    expect(zebra.checked).toBe(true);
-    expect(
-      screen.getByRole<HTMLInputElement>("checkbox", { name: "Select Apple" })
-        .checked,
-    ).toBe(false);
-    fireEvent.click(zebra);
-    expect(zebra.checked).toBe(false);
+    expect(selected()).toEqual([false, true]);
+    fireEvent.click(songRows()[1], { ctrlKey: true });
+    expect(selected()).toEqual([false, false]);
   });
 });
 
 describe("SongTable context menu", () => {
   it("anchors the keyboard menu to the row without taking shortcuts from child controls", async () => {
     render(<SongTable tracks={[makeTrack("a", "Apple")]} hideArtwork />);
-    const row = screen.getByRole("listitem");
-    const checkbox = screen.getByRole<HTMLInputElement>("checkbox", {
-      name: "Select Apple",
-    });
+    const row = songRows()[0];
+    const playButton = screen.getByRole("button", { name: "Play Apple" });
 
-    checkbox.focus();
-    expect(fireEvent.keyDown(checkbox, { key: "ContextMenu" })).toBe(true);
+    playButton.focus();
+    expect(fireEvent.keyDown(playButton, { key: "ContextMenu" })).toBe(true);
     expect(screen.queryByRole("menu")).toBeNull();
 
     row.focus();
@@ -222,7 +204,7 @@ describe("SongTable context menu", () => {
 
       expect(screen.queryByRole("menu")).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(row));
-      expect(checkbox.checked).toBe(false);
+      expect(selected()).toEqual([true]);
     } finally {
       bounds.mockRestore();
     }

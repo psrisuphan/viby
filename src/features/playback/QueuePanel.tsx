@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useUiStore } from "../../app/state/uiStore";
 import {
   clearHistory,
@@ -24,6 +25,7 @@ import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { usePlayerStore } from "./playerStore";
 import { useQueueStore } from "./queueStore";
+import { type QueueRowMenuProps, useQueueItemMenu } from "./useQueueItemMenu";
 import { queueSortableId, useQueueReorder } from "./useQueueReorder";
 import "./QueuePanel.css";
 
@@ -80,6 +82,7 @@ interface QueueItemRowProps {
   showDragHandle?: boolean;
   dragHandleProps?: DragHandleProps;
   loadArtworkPaused?: boolean;
+  menuProps: QueueRowMenuProps;
 }
 
 function QueueItemRow({
@@ -93,6 +96,7 @@ function QueueItemRow({
   showDragHandle,
   dragHandleProps,
   loadArtworkPaused,
+  menuProps,
 }: QueueItemRowProps) {
   const { artworkUrl } = useArtwork(track.id, {
     paused: loadArtworkPaused,
@@ -103,6 +107,7 @@ function QueueItemRow({
     <div
       className={`queue-item ${isDragged ? "is-dragged" : ""} ${isActive ? "active" : ""}`}
       onDoubleClick={onDoubleClick}
+      {...menuProps}
     >
       <div className="queue-item-art">
         {artworkUrl ? (
@@ -216,6 +221,10 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
   const [showHistory, setShowHistory] = useState(false);
   const [confirmQueueClear, setConfirmQueueClear] = useState(false);
   const [confirmHistoryClear, setConfirmHistoryClear] = useState(false);
+  const [confirmUpNextClear, setConfirmUpNextClear] = useState(false);
+  const { getRowMenuProps, queueItemMenu } = useQueueItemMenu({
+    hasLibrary: !compact,
+  });
 
   const queueContentRef = useRef<HTMLDivElement>(null);
   const previousListRef = useRef<HTMLDivElement>(null);
@@ -307,13 +316,15 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
       failureMessage: "Couldn't clear play history.",
     });
   };
-  const handleClearUpNext = () =>
-    runActionWithFeedback(() => clearUpNext(), {
+  const handleClearUpNext = () => setConfirmUpNextClear(true);
+  const confirmClearUpNext = () => {
+    setConfirmUpNextClear(false);
+    void runActionWithFeedback(() => clearUpNext(), {
       failureMessage: "Couldn't clear upcoming tracks.",
     });
+  };
 
-  const handleRemove = (e: React.MouseEvent, entryId: number | undefined) => {
-    e.stopPropagation();
+  const handleRemove = (entryId: number | undefined) => {
     // Remove by entry identity, never by rendered index: another window may
     // have removed an earlier entry, shifting indices before this click
     // reaches the backend. Without an entry ID there is nothing safe to do.
@@ -369,34 +380,24 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
         <div className="queue-content" ref={queueContentRef}>
           {previousCount > 0 && (
             <div className="queue-section">
-              <div
-                className="queue-section-title"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  cursor: "pointer",
-                  userSelect: "none",
-                }}
-                onClick={() => setShowHistory(!showHistory)}
-              >
-                <div
-                  style={{ display: "flex", alignItems: "center", gap: "8px" }}
+              <div className="queue-section-title queue-section-header">
+                <button
+                  type="button"
+                  className="queue-section-toggle"
+                  aria-expanded={showHistory}
+                  onClick={() => setShowHistory(!showHistory)}
                 >
                   {showHistory ? (
-                    <ChevronDown size={14} />
+                    <ChevronDown size={14} aria-hidden />
                   ) : (
-                    <ChevronRight size={14} />
+                    <ChevronRight size={14} aria-hidden />
                   )}
                   <span>Previously Played</span>
-                </div>
+                </button>
                 <button
                   type="button"
                   className="icon-btn--sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleClearHistory();
-                  }}
+                  onClick={handleClearHistory}
                   title="Clear history"
                   aria-label="Clear history"
                 >
@@ -432,6 +433,12 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                         <QueueItemRow
                           track={track}
                           loadArtworkPaused={previousVirtualizer.isScrolling}
+                          menuProps={getRowMenuProps({
+                            track,
+                            index: i,
+                            entryId: entryIds[i],
+                            onRemove: () => handleRemove(entryIds[i]),
+                          })}
                           onDoubleClick={() => handlePlay(i)}
                           onPlayClick={(e) => {
                             e.stopPropagation();
@@ -446,7 +453,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
             </div>
           )}
 
-          {currentTrack && (
+          {currentTrack && currentIndex !== null && (
             <div className="queue-section">
               <h3 className="queue-section-title">Now Playing</h3>
               <div className="queue-list">
@@ -454,10 +461,15 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                   track={currentTrack}
                   isActive={true}
                   isPlaying={isPlaying}
-                  onDoubleClick={() => handlePlay(currentIndex!)}
+                  menuProps={getRowMenuProps({
+                    track: currentTrack,
+                    index: currentIndex,
+                    entryId: entryIds[currentIndex],
+                  })}
+                  onDoubleClick={() => handlePlay(currentIndex)}
                   onPlayClick={(e) => {
                     e.stopPropagation();
-                    handlePlay(currentIndex!);
+                    handlePlay(currentIndex);
                   }}
                 />
               </div>
@@ -465,14 +477,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
           )}
 
           <div className="queue-section">
-            <div
-              className="queue-section-title"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-              }}
-            >
+            <div className="queue-section-title queue-section-header">
               <span>Up Next</span>
               {upNextCount > 0 && (
                 <button
@@ -536,7 +541,16 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                             e.stopPropagation();
                             handlePlay(actualIdx);
                           }}
-                          onRemove={(e) => handleRemove(e, entryIds[actualIdx])}
+                          onRemove={(e) => {
+                            e.stopPropagation();
+                            handleRemove(entryIds[actualIdx]);
+                          }}
+                          menuProps={getRowMenuProps({
+                            track,
+                            index: actualIdx,
+                            entryId: entryIds[actualIdx],
+                            onRemove: () => handleRemove(entryIds[actualIdx]),
+                          })}
                           showDragHandle={true}
                         />
                       );
@@ -549,23 +563,39 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
         </div>
         <CustomScrollbar scrollRef={queueContentRef} />
       </div>
-      {confirmQueueClear && (
-        <ConfirmDialog
-          title="Clear the queue?"
-          description="This removes all previously played and upcoming tracks from the queue, keeping only the current track playing. This cannot be undone."
-          confirmLabel="Clear queue"
-          onConfirm={confirmClearAll}
-          onCancel={() => setConfirmQueueClear(false)}
-        />
-      )}
-      {confirmHistoryClear && (
-        <ConfirmDialog
-          title="Clear queue history?"
-          description="This clears only the playback queue's past tracks. Persistent Recently Played and Top Artists data remains."
-          confirmLabel="Clear queue history"
-          onConfirm={confirmClearHistory}
-          onCancel={() => setConfirmHistoryClear(false)}
-        />
+      {queueItemMenu}
+      {/* The panel clips fixed descendants, so its dialogs render in the body. */}
+      {createPortal(
+        <>
+          {confirmQueueClear && (
+            <ConfirmDialog
+              title="Clear the queue?"
+              description="This removes all previously played and upcoming tracks from the queue, keeping only the current track playing. This cannot be undone."
+              confirmLabel="Clear queue"
+              onConfirm={confirmClearAll}
+              onCancel={() => setConfirmQueueClear(false)}
+            />
+          )}
+          {confirmHistoryClear && (
+            <ConfirmDialog
+              title="Clear queue history?"
+              description="This clears only the playback queue's past tracks. Persistent Recently Played and Top Artists data remains."
+              confirmLabel="Clear queue history"
+              onConfirm={confirmClearHistory}
+              onCancel={() => setConfirmHistoryClear(false)}
+            />
+          )}
+          {confirmUpNextClear && (
+            <ConfirmDialog
+              title="Clear up next?"
+              description="This removes all upcoming tracks from the queue. The current track and previously played tracks stay. This cannot be undone."
+              confirmLabel="Clear up next"
+              onConfirm={confirmClearUpNext}
+              onCancel={() => setConfirmUpNextClear(false)}
+            />
+          )}
+        </>,
+        document.body,
       )}
     </aside>
   );

@@ -210,13 +210,14 @@ pub(crate) async fn play_track_with_ticket(
                     let track_id = track.id.clone();
                     let queue_payload = handoff_loaded_track(&queue, &track, || {
                         let loaded = PLAYBACK_TRANSITION_TICKETS
-                            .commit_source_with_load(ticket, || {
+                            .commit_source_with_load(ticket, |start_paused| {
                                 player.load_prepared_track(
                                     &path,
                                     track.clone(),
                                     prepared_source,
                                     track_eq_override,
                                     ticket,
+                                    start_paused,
                                 )
                             })
                             .map_err(AppError::Other)?;
@@ -267,13 +268,14 @@ fn commit_prepared_play_tracks(
         .map_err(|error| AppError::Other(error.to_string()))?;
     let payload = apply_play_tracks_after_handoff(&mut queue, plan, |selected| {
         let loaded = PLAYBACK_TRANSITION_TICKETS
-            .commit_source_with_load(ticket, || {
+            .commit_source_with_load(ticket, |start_paused| {
                 player.load_prepared_track(
                     &path,
                     selected.clone(),
                     prepared_source,
                     track_eq_override,
                     ticket,
+                    start_paused,
                 )
             })
             .map_err(AppError::Other)?;
@@ -622,13 +624,14 @@ fn load_prepared_open_audio_locked(
     let played_id = first_is_indexed.then(|| first.id.clone());
     let queue_payload = handoff_opened_tracks(queue, tracks, || {
         let loaded = tickets
-            .commit_source_with_load(ticket, || {
+            .commit_source_with_load(ticket, |start_paused| {
                 player.load_prepared_track(
                     prepared_path,
                     first,
                     prepared_source,
                     track_eq_override,
                     ticket,
+                    start_paused,
                 )
             })
             .map_err(AppError::Other)?;

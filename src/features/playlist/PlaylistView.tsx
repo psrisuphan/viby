@@ -34,11 +34,14 @@ import { formatTime } from "../../shared/utils/formatTime";
 import { randomIndex } from "../../shared/utils/randomize";
 import { useLibraryStore } from "../library/libraryStore";
 import SongTable from "../library/SongTable";
+import { orderTracks } from "../library/sortTracks";
+import { useTrackSort } from "../library/useTrackSort";
 import { useSettingsStore } from "../settings/settingsStore";
 import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
 import { usePlaylistRevisionStore } from "./playlistRevisionStore";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
 import RenamePlaylistDialog from "./RenamePlaylistDialog";
+import { usePlaylistEdits } from "./usePlaylistEdits";
 import "./PlaylistView.css";
 
 type ArtworkLayerRole = "current" | "previous" | "next";
@@ -203,22 +206,38 @@ export default function PlaylistView() {
     [scrollElement],
   );
 
+  const {
+    editedEntries,
+    hasPendingEdits,
+    clearEdit,
+    removeEntries,
+    reorderEntries,
+  } = usePlaylistEdits(playlistId);
+  const loadedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
+    // Edits are already on screen, so read the playlist once, after the last.
+    if (hasPendingEdits) return;
+    const loadKey = `${playlistId}:${revision}:${scanEpoch}`;
+    if (loadedKeyRef.current === loadKey) return;
+    loadedKeyRef.current = null;
     setMenuPos(null);
     setDeletePlaylistId(null);
     let isCurrent = true;
 
     if (playlistId) {
-      setLoad({
+      // Keep showing this playlist's rows while they are read again.
+      setLoad((previous) => ({
         playlistId,
         status: "loading",
-        entries: [],
+        entries: previous?.playlistId === playlistId ? previous.entries : [],
         revision,
         scanEpoch,
-      });
+      }));
       getPlaylistEntries(playlistId)
         .then((entries) => {
           if (isCurrent) {
+            loadedKeyRef.current = loadKey;
             setLoad({
               playlistId,
               status: "ready",
@@ -246,7 +265,7 @@ export default function PlaylistView() {
     return () => {
       isCurrent = false;
     };
-  }, [playlistId, revision, scanEpoch]);
+  }, [playlistId, revision, scanEpoch, hasPendingEdits]);
 
   const currentLoad =
     activePlaylist && load?.playlistId === activePlaylist.id ? load : null;
@@ -258,13 +277,17 @@ export default function PlaylistView() {
     currentLoad.scanEpoch === scanEpoch;
   const isLoading =
     !!activePlaylist && (!loadIsCurrent || currentLoad?.status === "loading");
-  const entries =
-    loadIsCurrent && currentLoad?.status === "ready"
-      ? currentLoad.entries
-      : EMPTY_ENTRIES;
+  const shownEdit = hasPendingEdits || isLoading ? editedEntries : null;
+  const entries = shownEdit ?? currentLoad?.entries ?? EMPTY_ENTRIES;
+  const editIsObsolete = !!editedEntries && !shownEdit;
+  useEffect(() => {
+    if (editIsObsolete) clearEdit();
+  }, [editIsObsolete, clearEdit]);
+  const [sort, setSort] = useTrackSort(playlistId);
   const tracks = useMemo(() => entries.map((entry) => entry.track), [entries]);
   const canPlay =
-    loadIsCurrent && currentLoad?.status === "ready" && tracks.length > 0;
+    (!!shownEdit || (loadIsCurrent && currentLoad?.status === "ready")) &&
+    tracks.length > 0;
 
   const handleDeletePlaylist = async () => {
     if (activePlaylist && (await deleteSavedPlaylist(activePlaylist))) {
@@ -305,7 +328,7 @@ export default function PlaylistView() {
         if (!canPlay) return;
         const startIndex = shuffle ? randomIndex(tracks.length) : 0;
         await playTracksAtomic(
-          tracks.map(({ id }) => id),
+          orderTracks(tracks, sort).map(({ id }) => id),
           startIndex,
           shuffle,
         );
@@ -424,7 +447,7 @@ export default function PlaylistView() {
         ref={setScrollElement}
         style={{ overflowY: "auto", flex: 1, position: "relative" }}
       >
-        {isLoading ? (
+        {isLoading && tracks.length === 0 ? (
           <div className="empty-state">
             <div className="spinner animate-spin"></div>
             <p>Loading tracks...</p>
@@ -434,7 +457,14 @@ export default function PlaylistView() {
             <p>Couldn't load songs in this playlist.</p>
           </div>
         ) : tracks.length > 0 ? (
-          <SongTable playlistRows={entries} scrollRef={viewContentRef} />
+          <SongTable
+            playlistRows={entries}
+            sort={sort}
+            onSortChange={setSort}
+            onRemoveRows={(ids) => void removeEntries(entries, ids)}
+            onReorderRows={(ids) => void reorderEntries(entries, ids)}
+            scrollRef={viewContentRef}
+          />
         ) : (
           <div className="empty-state">
             <Music

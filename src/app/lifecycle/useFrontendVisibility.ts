@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { refreshPlaylistList } from "../../features/playlist/playlistList";
 import { setFrontendVisible as setFrontendVisibleBackend } from "../../infrastructure/ipc/tauri";
 import { clearArtworkCache } from "../../shared/hooks/useArtwork";
 
@@ -21,7 +22,14 @@ export function useFrontendVisibility() {
       if (frontendVisibleRef.current === visible) return;
       frontendVisibleRef.current = visible;
       setFrontendVisible(visible);
-      if (!visible) clearArtworkCache();
+      if (!visible) {
+        clearArtworkCache();
+        return;
+      }
+      // The mini and theater windows can add to playlists while this one is hidden.
+      refreshPlaylistList().catch((err) =>
+        console.error("Failed to refresh playlists:", err),
+      );
     };
     const syncVisibility = () => {
       const visible = !document.hidden;

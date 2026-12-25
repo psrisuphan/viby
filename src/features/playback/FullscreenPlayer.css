@@ -345,23 +345,6 @@
   cursor: not-allowed;
 }
 
-.fs-play-btn .vinyl-icon {
-  transition: transform 0.8s linear;
-}
-
-.fs-play-btn .vinyl-icon.is-playing {
-  animation: vinyl-spin 2s linear infinite;
-}
-
-@keyframes vinyl-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ── Volume ──────────────────────────────────────────────────────────────── */
 
 .fs-volume {
@@ -503,12 +486,15 @@
   letter-spacing: 0.06em;
 }
 
-.fs-queue-section-label.clickable {
-  cursor: pointer;
-  user-select: none;
+.fs-queue-section-toggle {
+  flex: 1;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
 }
 
-.fs-queue-section-label.clickable:hover {
+.fs-queue-section-toggle:hover {
   color: var(--text-primary);
 }
 
@@ -575,6 +561,11 @@
   transition: opacity var(--transition-fast);
 }
 
+.fs-queue-play-btn:focus-visible {
+  opacity: 1;
+  outline-offset: -2px;
+}
+
 .fs-queue-item:hover .fs-queue-play-btn,
 .fs-queue-item.active .fs-queue-play-btn {
   opacity: 1;
@@ -623,6 +614,10 @@
   flex-shrink: 0;
 }
 
+.fs-queue-remove:focus-visible {
+  opacity: 1;
+}
+
 .fs-queue-item:hover .fs-queue-remove {
   opacity: 1;
 }
@@ -639,6 +634,10 @@
   opacity: 0;
   transition: opacity var(--transition-fast);
   flex-shrink: 0;
+}
+
+.fs-queue-item-actions:has(:focus-visible) {
+  opacity: 1;
 }
 
 .fs-queue-item:hover .fs-queue-item-actions {

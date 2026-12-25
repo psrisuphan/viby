@@ -38,7 +38,7 @@ use crate::playback::start::{
 };
 use crate::playback::transition::{
     PLAYBACK_TRANSITION_TICKETS, PlaybackTransitionTicket, PlaybackTransitionTickets,
-    playback_ipc_ingress_ticket, request_playback_transition,
+    playback_ipc_ingress_ticket, request_playback_navigation, request_playback_transition,
 };
 use crate::playback::{controls, metadata_refresh, queue_service};
 
@@ -260,15 +260,9 @@ pub(crate) fn dispatch_playback_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -
             // missing queue state or out-of-range index yields `None`, which
             // `play_queue_index_with_ticket` abandons as a silent no-op.
             let entry_capture = match app.try_state::<QueueState>() {
-                Some(queue) => advance::capture_queue_entry_id(&queue, index),
+                Some(queue) => advance::capture_queue_click(&queue, index, ticket),
                 None => Ok(None),
             };
-            if entry_capture.is_err() {
-                // Abandon synchronously at ingress, as the former inner path
-                // did, so EOF ownership of a still-playing source is restored
-                // without waiting for the async task to be polled.
-                PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
-            }
             invoke.resolver.respond_async(async move {
                 match entry_capture {
                     Ok(entry_id) => play_queue_index_with_ticket(entry_id, app, ticket).await,
@@ -427,7 +421,7 @@ pub async fn play_album(
 #[tauri::command]
 #[specta::specta]
 pub fn pause(player: State<'_, AudioPlayer>) {
-    player.pause();
+    controls::pause_playback(&player);
 }
 
 /// Resume playback after pausing.
@@ -435,7 +429,7 @@ pub fn pause(player: State<'_, AudioPlayer>) {
 #[tauri::command]
 #[specta::specta]
 pub fn resume(player: State<'_, AudioPlayer>) {
-    player.resume();
+    controls::resume_playback(&player);
 }
 
 /// Stop playback and clear the current track.
@@ -808,7 +802,7 @@ pub fn next_track(
     queue: State<'_, QueueState>,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = request_playback_navigation();
     advance_to_next(
         &app,
         user_initiated.unwrap_or(true),
@@ -830,7 +824,7 @@ pub fn previous_track(
     queue: State<'_, QueueState>,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
-    let ticket = request_playback_transition();
+    let ticket = request_playback_navigation();
     advance::previous_track(&app, user_initiated, &player, &queue, &db, ticket)
 }
 
@@ -933,14 +927,14 @@ pub fn get_queue(queue: State<'_, QueueState>) -> Result<QueuePayload, AppError>
 pub async fn add_to_queue(app: tauri::AppHandle, track_id: String) -> Result<(), AppError> {
     // IPC dispatch normally captures this ticket before scheduling; issuing
     // here keeps direct async invocations ticketed as well.
-    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_addition();
     queue_service::add_to_queue(app, track_id, ticket).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn add_to_queue_next(app: tauri::AppHandle, track_id: String) -> Result<(), AppError> {
-    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_addition();
     queue_service::add_to_queue_next(app, track_id, ticket).await
 }
 
@@ -950,7 +944,7 @@ pub async fn add_tracks_to_queue(
     app: tauri::AppHandle,
     track_ids: Vec<String>,
 ) -> Result<(), AppError> {
-    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_addition();
     queue_service::add_tracks_to_queue(app, track_ids, ticket).await
 }
 
@@ -960,7 +954,7 @@ pub async fn add_tracks_to_queue_next(
     app: tauri::AppHandle,
     track_ids: Vec<String>,
 ) -> Result<(), AppError> {
-    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_edit();
+    let ticket = PLAYBACK_TRANSITION_TICKETS.issue_queue_addition();
     queue_service::add_tracks_to_queue_next(app, track_ids, ticket).await
 }
 
@@ -1069,13 +1063,7 @@ fn queue_index_worker_panic_restores_eof_ownership() {
 pub async fn play_queue_index(app: tauri::AppHandle, index: usize) -> Result<(), AppError> {
     let ticket = request_playback_transition();
     let queue = app.state::<QueueState>();
-    let entry_id = match advance::capture_queue_entry_id(&queue, index) {
-        Ok(entry_id) => entry_id,
-        Err(error) => {
-            PLAYBACK_TRANSITION_TICKETS.abandon_play(ticket);
-            return Err(error);
-        }
-    };
+    let entry_id = advance::capture_queue_click(&queue, index, ticket)?;
     play_queue_index_with_ticket(entry_id, app, ticket).await
 }
 

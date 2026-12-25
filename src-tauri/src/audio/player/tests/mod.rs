@@ -92,7 +92,14 @@ impl AudioPlayer {
 
     /// Load and play a track using a test command queue.
     pub(crate) fn load_track(&self, path: &str, track: Track) -> Result<(), String> {
-        self.enqueue_track(path, track, None, None, PlaybackTransitionTicket::INITIAL)
+        self.enqueue_track(
+            path,
+            track,
+            None,
+            None,
+            PlaybackTransitionTicket::INITIAL,
+            false,
+        )
     }
 }
 

@@ -8,6 +8,8 @@ const TheaterApp = lazy(() => import("../features/playback/TheaterApp"));
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { initializeTheme } from "../features/settings/themeStore";
 import { writeAutoScanTimestamp } from "../infrastructure/storage/autoScanTimestamp";
+import CrashScreen from "../shared/components/CrashScreen";
+import ErrorBoundary from "../shared/components/ErrorBoundary";
 
 initializeTheme();
 
@@ -24,14 +26,26 @@ const windowLabel =
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <Suspense fallback={null}>
-      {windowLabel === "mini" ? (
-        <MiniApp />
-      ) : windowLabel === "theater" ? (
-        <TheaterApp />
-      ) : (
-        <App />
+    {/* Outside Suspense so a window that fails to load is caught as well. */}
+    <ErrorBoundary
+      area={`the ${windowLabel} window`}
+      fallback={() => (
+        <CrashScreen
+          fullWindow
+          title="Something went wrong"
+          description="Viby couldn't show this window. Your music keeps playing while you reload."
+        />
       )}
-    </Suspense>
+    >
+      <Suspense fallback={null}>
+        {windowLabel === "mini" ? (
+          <MiniApp />
+        ) : windowLabel === "theater" ? (
+          <TheaterApp />
+        ) : (
+          <App />
+        )}
+      </Suspense>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

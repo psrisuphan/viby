@@ -558,6 +558,8 @@ impl AudioRuntime {
             track: request_track,
             mut prepared_source,
             track_eq_override,
+            // Already folded into `play_after_load` by the drain above.
+            start_paused: _,
         } = request;
         let Some((mut path, mut track)) = self.inner.lock().ok().and_then(|state| {
             resolve_pending_load_target(&state, load_id, &request_path, request_track.as_ref())

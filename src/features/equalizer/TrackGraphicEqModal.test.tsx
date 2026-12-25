@@ -401,3 +401,116 @@ describe("TrackGraphicEqModal preview semantics", () => {
     expect(mocks.preview).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("TrackGraphicEqModal unsaved changes", () => {
+  const discardDialog = () =>
+    screen.queryByRole("dialog", { name: "Discard track EQ changes?" });
+  const clickOutside = () =>
+    fireEvent.click(
+      document.querySelector(".track-eq-popover-scrim") as HTMLElement,
+    );
+  const pressEscape = (target: Element = document.body) =>
+    fireEvent.keyDown(target, { key: "Escape" });
+
+  async function renderEdited() {
+    const onClose = vi.fn();
+    const saved = savedOverride(true);
+    renderModal(saved, { onClose });
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenLastCalledWith(
+        track.id,
+        true,
+        0,
+        Array(10).fill(0),
+      ),
+    );
+    mocks.preview.mockClear();
+    return { onClose, saved };
+  }
+
+  it.each([
+    ["clicking outside", clickOutside],
+    ["Escape", () => pressEscape()],
+  ])("closes immediately on %s when nothing changed", async (_, close) => {
+    const onClose = vi.fn();
+    renderModal(savedOverride(true), { onClose });
+    close();
+    expect(discardDialog()).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["clicking outside", clickOutside],
+    ["Escape", () => pressEscape()],
+  ])("asks before discarding edits on %s", async (_, close) => {
+    const { onClose, saved } = await renderEdited();
+    close();
+
+    expect(discardDialog()).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mocks.preview).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(mocks.preview).toHaveBeenCalledWith(
+        track.id,
+        true,
+        saved.preamp_db,
+        saved.gains,
+      ),
+    );
+  });
+
+  it("keeps the edits and the preview when the user keeps editing", async () => {
+    const { onClose } = await renderEdited();
+    clickOutside();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+
+    expect(discardDialog()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mocks.preview).not.toHaveBeenCalled();
+
+    // Escape in the confirmation also returns to the editor.
+    pressEscape();
+    expect(discardDialog()).toBeTruthy();
+    pressEscape();
+    expect(discardDialog()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not ask when edits were changed back to the saved profile", async () => {
+    const onClose = vi.fn();
+    renderModal(savedOverride(true), { onClose });
+    const toggle = screen.getByRole("checkbox", { name: "Override global EQ" });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    clickOutside();
+    expect(discardDialog()).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a typed value on the first Escape instead of closing", () => {
+    const onClose = vi.fn();
+    renderModal(savedOverride(true), { onClose });
+    const input = screen.getByDisplayValue("2.5") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "9" } });
+    pressEscape(input);
+    expect(input.value).toBe("2.5");
+    expect(onClose).not.toHaveBeenCalled();
+    pressEscape(input);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks after an edit even when the saved override could not be loaded", () => {
+    const onClose = vi.fn();
+    renderModal(null, { overrideLoadState: "failed", onClose });
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    clickOutside();
+    expect(discardDialog()).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

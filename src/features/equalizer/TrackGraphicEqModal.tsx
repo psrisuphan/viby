@@ -10,6 +10,7 @@ import {
   saveTrackEqOverride,
 } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
+import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Track, TrackEqOverride } from "../../shared/types";
 import {
@@ -81,6 +82,11 @@ function GainInput({
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === "Enter") event.currentTarget.blur();
+        // Escape drops the typed draft first; the popover stays open.
+        if (event.key === "Escape" && draft !== null) {
+          event.preventDefault();
+          setDraft(null);
+        }
       }}
     />
   );
@@ -136,7 +142,16 @@ export default function TrackGraphicEqModal({
   const [gains, setGains] = useState(startingProfile.gains);
   const [overrideToggled, setOverrideToggled] = useState(false);
   const [hasExplicitEdit, setHasExplicitEdit] = useState(false);
+  const [isConfirmingDiscard, setIsConfirmingDiscard] = useState(false);
   const persistedStateLoaded = overrideLoadState === "loaded";
+  // Without the persisted state there is nothing to compare with, so any
+  // explicit edit counts as unsaved.
+  const hasUnsavedChanges = persistedStateLoaded
+    ? enabled !== startingProfile.enabled ||
+      (enabled &&
+        (preamp !== startingProfile.preamp ||
+          gains.some((gain, i) => gain !== startingProfile.gains[i])))
+    : hasExplicitEdit;
   const eqStatus =
     overrideLoadState === "failed"
       ? "Couldn't load track EQ"
@@ -286,6 +301,13 @@ export default function TrackGraphicEqModal({
     onClose();
   };
 
+  // Clicking outside and Escape are easy to do by accident, so they ask first.
+  // The preview keeps playing until the user decides.
+  const requestClose = () => {
+    if (hasUnsavedChanges) setIsConfirmingDiscard(true);
+    else restoreAndClose();
+  };
+
   const save = () =>
     runActionWithFeedback(
       () =>
@@ -365,14 +387,14 @@ export default function TrackGraphicEqModal({
           type="button"
           className="track-eq-popover-scrim"
           aria-label="Close Track EQ"
-          onClick={restoreAndClose}
+          onClick={requestClose}
         />
       }
       modal={false}
       trapFocus={false}
       closeOnBackdrop={false}
       noDrag
-      onClose={restoreAndClose}
+      onClose={requestClose}
     >
       <div className="track-eq-header">
         <div className="track-eq-track-identity">
@@ -536,6 +558,24 @@ export default function TrackGraphicEqModal({
           </button>
         </div>
       </div>
+      {isConfirmingDiscard &&
+        // Portalled because the popover clips and transforms its children.
+        createPortal(
+          <div className="track-eq-confirm-layer">
+            <ConfirmDialog
+              title="Discard track EQ changes?"
+              description={`Your unsaved EQ changes for “${track.title}” will be lost.`}
+              confirmLabel="Discard changes"
+              cancelLabel="Keep editing"
+              onConfirm={() => {
+                setIsConfirmingDiscard(false);
+                restoreAndClose();
+              }}
+              onCancel={() => setIsConfirmingDiscard(false)}
+            />
+          </div>,
+          document.body,
+        )}
     </AccessibleDialog>,
     document.body,
   );

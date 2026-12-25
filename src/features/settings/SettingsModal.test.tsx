@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -258,7 +259,7 @@ describe("SettingsModal diagnostics", () => {
     try {
       render(<SettingsModal isOpen initialTab="advanced" onClose={vi.fn()} />);
 
-      const toggle = screen.getByLabelText("Share diagnostics with support");
+      const toggle = screen.getByLabelText("Record diagnostics");
       expect((toggle as HTMLInputElement).checked).toBe(false);
       fireEvent.click(toggle);
 
@@ -271,12 +272,38 @@ describe("SettingsModal diagnostics", () => {
     }
   });
 
+  it("only enables the export buttons while diagnostics are recorded", () => {
+    render(<SettingsModal isOpen initialTab="advanced" onClose={vi.fn()} />);
+    const exportButtons = () =>
+      screen.getAllByRole("button", {
+        name: /diagnostics JSON/i,
+      }) as HTMLButtonElement[];
+    const hint = () =>
+      document.getElementById(
+        exportButtons()[0].getAttribute("aria-describedby") ?? "",
+      )?.textContent;
+
+    expect(exportButtons().map((button) => button.disabled)).toEqual([
+      true,
+      true,
+    ]);
+    expect(hint()).toContain("Turn on Record diagnostics");
+
+    act(() => useSettingsStore.setState({ diagnosticsEnabled: true }));
+    expect(exportButtons().map((button) => button.disabled)).toEqual([
+      false,
+      false,
+    ]);
+    expect(hint()).toContain("Turning recording off clears it");
+  });
+
   it("copies the diagnostics snapshot JSON to the clipboard", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
     });
+    useSettingsStore.setState({ diagnosticsEnabled: true });
     render(<SettingsModal isOpen initialTab="advanced" onClose={vi.fn()} />);
 
     fireEvent.click(

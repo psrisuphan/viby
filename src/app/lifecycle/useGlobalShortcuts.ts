@@ -13,39 +13,154 @@ import {
 import { isModalDialogOpen } from "../../shared/components/dialogManager";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { useUiStore } from "../state/uiStore";
-import { getSeekTarget, resolveGlobalShortcut } from "./shortcuts";
+import { trackInputModality } from "./inputModality";
+import {
+  type GlobalShortcutCommand,
+  getSeekTarget,
+  isEditableTarget,
+  resolveGlobalShortcut,
+} from "./shortcuts";
 
-const GLOBAL_SHORTCUT_EXCLUDED_TARGETS = [
+// Controls that need Space and arrow keys for typing or choosing, however they got focus.
+const KEY_OWNER_TARGETS = [
+  "select",
+  "textarea",
+  "[contenteditable]:not([contenteditable='false'])",
+  "[role='combobox']",
+  "[role='listbox']",
+  "[role='menu']",
+  "[role='menuitem']",
+  "[role='option']",
+  "[role='searchbox']",
+  "[role='spinbutton']",
+  "[role='textbox']",
+  // A dnd-kit handle being dragged: Space drops it.
+  "[aria-roledescription='sortable'][aria-pressed='true']",
+].join(",");
+
+// Controls that keep Space only while the user is on them with the keyboard.
+const ACTIVATABLE_TARGETS = [
   "a[href]",
   "button",
   "input",
-  "select",
-  "textarea",
   "summary",
-  "[contenteditable]:not([contenteditable='false'])",
   "[role='button']",
   "[role='checkbox']",
-  "[role='combobox']",
-  "[role='gridcell']",
   "[role='link']",
-  "[role='listbox']",
-  "[role='menuitem']",
-  "[role='option']",
   "[role='radio']",
-  "[role='row']",
   "[role='slider']",
   "[role='switch']",
   "[role='tab']",
-  "[role='textbox']",
-  "[data-song-index]",
 ].join(",");
+
+const SLIDER_TARGETS = "[role='slider'],input[type='range']";
+const SONG_ROW = "[data-song-index]";
+const OPEN_MENU = "[role='menu'],[aria-haspopup][aria-expanded='true']";
+
+type KeyOwner = "always" | "keyboard-focus" | "none";
+
+function getKeyOwner(target: EventTarget | null): KeyOwner {
+  if (!(target instanceof Element)) return "none";
+  if (isEditableTarget(target)) return "always";
+  if (target.matches(SONG_ROW)) return "none";
+  const control = target.closest(`${KEY_OWNER_TARGETS},${ACTIVATABLE_TARGETS}`);
+  if (!control) return "none";
+  return control.matches(KEY_OWNER_TARGETS) ? "always" : "keyboard-focus";
+}
+
+function isPlainSpace(event: KeyboardEvent) {
+  return (
+    event.key === " " &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  );
+}
 
 // While a modal is open, only these shortcuts stay active. Everything else is ignored so keys
 // cannot reach background playback or navigation behind the dialog.
 const MODAL_PASSTHROUGH_SHORTCUTS = new Set(["mod+q"]);
 
-export function useGlobalShortcuts() {
+interface GlobalShortcutOptions {
+  /** The mini and theater windows have no search dialog to open. */
+  search?: boolean;
+}
+
+export function useGlobalShortcuts({
+  search = true,
+}: GlobalShortcutOptions = {}) {
   useEffect(() => {
+    const modality = trackInputModality();
+    let isSpaceTaken = false;
+
+    const togglePlayPause = () => {
+      const { isPlaying, currentTrack } = usePlayerStore.getState();
+      if (!currentTrack) return;
+      void runActionWithFeedback(
+        () => (isPlaying ? pausePlayback() : resumePlayback()),
+        { failureMessage: "Couldn't change playback state." },
+      );
+    };
+
+    const isShortcutBlocked = (
+      event: KeyboardEvent,
+      command: GlobalShortcutCommand,
+    ) => {
+      if (document.querySelector(OPEN_MENU)) return true;
+      return [event.target, document.activeElement].some((target) => {
+        const owner = getKeyOwner(target);
+        if (owner !== "keyboard-focus") return owner === "always";
+        const element = target as Element;
+        if (!modality.isKeyboardFocused(element)) return false;
+        return (
+          command.type === "playPause" ||
+          element.closest(SLIDER_TARGETS) !== null
+        );
+      });
+    };
+
+    // Controls and song rows act on Space before a bubbling listener could stop them, so Space is
+    // taken from them on the way down. Anything else may still handle it first.
+    const handleSpaceCapture = (event: KeyboardEvent) => {
+      if (event.key !== " ") return;
+      if (event.repeat) {
+        if (!isSpaceTaken) return;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      isSpaceTaken = false;
+      const target = event.target;
+      if (
+        !isPlainSpace(event) ||
+        event.isComposing ||
+        isModalDialogOpen() ||
+        !(target instanceof Element) ||
+        !(
+          getKeyOwner(target) === "keyboard-focus" || target.matches(SONG_ROW)
+        ) ||
+        isShortcutBlocked(event, { type: "playPause" })
+      )
+        return;
+
+      isSpaceTaken = true;
+      event.preventDefault();
+      event.stopPropagation();
+      togglePlayPause();
+    };
+
+    // Buttons click on keyup, which some engines do even when keydown was prevented.
+    const handleSpaceKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== " " || !isSpaceTaken) return;
+      isSpaceTaken = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const handleBlur = () => {
+      isSpaceTaken = false;
+    };
+
     const handleGlobalKeys = (event: KeyboardEvent) => {
       const isMac = navigator.userAgent.toLowerCase().includes("mac");
       const isModKey = isMac ? event.metaKey : event.ctrlKey;
@@ -59,16 +174,11 @@ export function useGlobalShortcuts() {
       const command = resolveGlobalShortcut(event, isMac);
       if (!command) return;
 
-      const activeElement = document.activeElement;
-      const isInteractiveTarget = [event.target, activeElement].some(
-        (target) =>
-          target instanceof Element &&
-          target.closest(GLOBAL_SHORTCUT_EXCLUDED_TARGETS) !== null,
-      );
+      if (command.type === "toggleSearch" && !search) return;
       if (
-        isInteractiveTarget &&
         command.type !== "toggleSearch" &&
-        command.type !== "quit"
+        command.type !== "quit" &&
+        isShortcutBlocked(event, command)
       )
         return;
 
@@ -84,16 +194,11 @@ export function useGlobalShortcuts() {
             failureMessage: "Couldn't close Viby.",
           });
           break;
-        case "playPause": {
-          const { isPlaying, currentTrack } = usePlayerStore.getState();
-          if (currentTrack) {
-            void runActionWithFeedback(
-              () => (isPlaying ? pausePlayback() : resumePlayback()),
-              { failureMessage: "Couldn't change playback state." },
-            );
-          }
+        case "playPause":
+          if (event.repeat) break;
+          isSpaceTaken = true;
+          togglePlayPause();
           break;
-        }
         case "nextTrack":
           void runActionWithFeedback(() => nextTrack(true), {
             failureMessage: "Couldn't go to the next track.",
@@ -144,7 +249,16 @@ export function useGlobalShortcuts() {
       }
     };
 
+    window.addEventListener("keydown", handleSpaceCapture, true);
+    window.addEventListener("keyup", handleSpaceKeyUp, true);
+    window.addEventListener("blur", handleBlur);
     window.addEventListener("keydown", handleGlobalKeys);
-    return () => window.removeEventListener("keydown", handleGlobalKeys);
-  }, []);
+    return () => {
+      modality.dispose();
+      window.removeEventListener("keydown", handleSpaceCapture, true);
+      window.removeEventListener("keyup", handleSpaceKeyUp, true);
+      window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("keydown", handleGlobalKeys);
+    };
+  }, [search]);
 }

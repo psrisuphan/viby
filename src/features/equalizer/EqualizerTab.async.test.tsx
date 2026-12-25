@@ -301,3 +301,43 @@ describe("EqualizerTab PEQ store synchronization", () => {
     ).toEqual(toBackendBands(bands));
   });
 });
+
+describe("EqualizerTab target curves", () => {
+  it("offers delete for imported curves in every group but not bundled ones", async () => {
+    mocks.deleteTargetCurve.mockResolvedValue(undefined);
+    mocks.getTargetCurves.mockResolvedValue([
+      curve("Diffuse Field"),
+      curve("Harman IE 2019"),
+      curve("Harman OE 2018"),
+      curve("My IE Target"),
+      curve("My OE Target"),
+      curve("PEQdB Diamond β"),
+    ]);
+    render(<EqualizerTab isExpanded />);
+    await screen.findByRole("button", { name: "Diffuse Field" });
+
+    const deletable = screen
+      .getAllByRole("button", { name: /^Delete target curve / })
+      .map((button) => button.getAttribute("aria-label"));
+    expect(deletable).toEqual([
+      "Delete target curve My IE Target",
+      "Delete target curve My OE Target",
+      "Delete target curve Diffuse Field",
+    ]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete target curve My IE Target" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete curve" }));
+    await waitFor(() =>
+      expect(mocks.deleteTargetCurve).toHaveBeenCalledWith("My IE Target"),
+    );
+  });
+
+  it("titles the band checkbox column by what a tick means", async () => {
+    render(<EqualizerTab isExpanded />);
+    await flushEffects();
+    expect(screen.getByText("On")).toBeTruthy();
+    expect(screen.queryByText("Bypass")).toBeNull();
+  });
+});

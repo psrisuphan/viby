@@ -10,13 +10,49 @@ pub(crate) struct PlaybackTransitionTicket {
 
 static PLAYBACK_TRANSITION_LOCK: Mutex<()> = Mutex::new(());
 
+/// A play request that has been admitted but has not committed its source.
+#[derive(Clone, Copy, Debug)]
+struct PendingPlay {
+    ticket: PlaybackTransitionTicket,
+    target: PendingTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingTarget {
+    Unqueued,
+    /// A click on this queue entry. Queue additions leave it pending.
+    QueueClick(u64),
+    /// Next/Previous stepping from the queue entry of the click it replaced.
+    NavigationFrom(u64),
+}
+
+impl PendingPlay {
+    fn queue_click(self) -> Option<u64> {
+        match self.target {
+            PendingTarget::QueueClick(entry_id) => Some(entry_id),
+            PendingTarget::Unqueued | PendingTarget::NavigationFrom(_) => None,
+        }
+    }
+
+    fn navigation_base(self) -> Option<u64> {
+        match self.target {
+            PendingTarget::QueueClick(entry_id) | PendingTarget::NavigationFrom(entry_id) => {
+                Some(entry_id)
+            }
+            PendingTarget::Unqueued => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PlaybackTransitionState {
     latest_request: u64,
     latest_transport: u64,
     live_source_transport: Option<u64>,
-    pending_play: Option<PlaybackTransitionTicket>,
+    pending_play: Option<PendingPlay>,
     pending_stop: Option<PlaybackTransitionTicket>,
+    /// Latest Pause/Resume issued during `pending_play`; meaningless without one.
+    pending_play_paused: bool,
 }
 
 impl Default for PlaybackTransitionState {
@@ -27,6 +63,41 @@ impl Default for PlaybackTransitionState {
             live_source_transport: Some(0),
             pending_play: None,
             pending_stop: None,
+            pending_play_paused: false,
+        }
+    }
+}
+
+impl PlaybackTransitionState {
+    fn pending_play_for(&self, ticket: PlaybackTransitionTicket) -> Option<PendingPlay> {
+        self.pending_play.filter(|pending| pending.ticket == ticket)
+    }
+
+    /// The latest request is current, and so is a queue click that only queue
+    /// additions have followed; anything else clears or replaces the click.
+    fn is_current(&self, ticket: PlaybackTransitionTicket) -> bool {
+        ticket.request == self.latest_request
+            || self
+                .pending_play_for(ticket)
+                .is_some_and(|pending| pending.queue_click().is_some())
+    }
+
+    fn admit_play(&mut self, target: PendingTarget) -> PlaybackTransitionTicket {
+        self.latest_request = self.latest_request.wrapping_add(1);
+        self.latest_transport = self.latest_transport.wrapping_add(1);
+        let ticket = PlaybackTransitionTicket {
+            request: self.latest_request,
+            transport: self.latest_transport,
+        };
+        self.pending_play = Some(PendingPlay { ticket, target });
+        self.pending_play_paused = false;
+        self.pending_stop = None;
+        ticket
+    }
+
+    fn clear_pending_play(&mut self, ticket: PlaybackTransitionTicket) {
+        if self.pending_play_for(ticket).is_some() {
+            self.pending_play = None;
         }
     }
 }
@@ -56,16 +127,27 @@ impl PlaybackTransitionTickets {
     /// Admit an explicit play request. It cancels older work immediately but
     /// only takes source ownership if the request successfully commits a load.
     pub(crate) fn issue_play(&self) -> PlaybackTransitionTicket {
+        self.state().admit_play(PendingTarget::Unqueued)
+    }
+
+    /// Admit Next/Previous. It replaces a pending queue click like any play,
+    /// but remembers the clicked entry so navigation steps from there. The
+    /// base also passes to a newer navigation that replaces this one.
+    pub(crate) fn issue_navigation(&self) -> PlaybackTransitionTicket {
         let mut state = self.state();
-        state.latest_request = state.latest_request.wrapping_add(1);
-        state.latest_transport = state.latest_transport.wrapping_add(1);
-        let ticket = PlaybackTransitionTicket {
-            request: state.latest_request,
-            transport: state.latest_transport,
-        };
-        state.pending_play = Some(ticket);
-        state.pending_stop = None;
-        ticket
+        let target = state
+            .pending_play
+            .and_then(PendingPlay::navigation_base)
+            .map_or(PendingTarget::Unqueued, PendingTarget::NavigationFrom);
+        state.admit_play(target)
+    }
+
+    /// Queue entry a still-pending navigation must step from, if it replaced
+    /// a queue click.
+    pub(crate) fn navigation_base(&self, ticket: PlaybackTransitionTicket) -> Option<u64> {
+        self.state()
+            .pending_play_for(ticket)
+            .and_then(PendingPlay::navigation_base)
     }
 
     /// Admit a Stop request. Unlike a play request, Stop revokes ownership of
@@ -95,8 +177,40 @@ impl PlaybackTransitionTickets {
         }
     }
 
+    /// Admit a queue addition: a queue edit that keeps a pending queue click,
+    /// so adding tracks while the clicked file opens cannot cancel it.
+    pub(crate) fn issue_queue_addition(&self) -> PlaybackTransitionTicket {
+        let mut state = self.state();
+        state.latest_request = state.latest_request.wrapping_add(1);
+        state.pending_play = state
+            .pending_play
+            .filter(|pending| pending.queue_click().is_some());
+        PlaybackTransitionTicket {
+            request: state.latest_request,
+            transport: state.live_source_transport.unwrap_or(0),
+        }
+    }
+
+    /// Record which queue entry a still-pending play was clicked on.
+    pub(crate) fn attach_queue_click(&self, ticket: PlaybackTransitionTicket, entry_id: u64) {
+        if let Some(pending) = &mut self.state().pending_play
+            && pending.ticket == ticket
+        {
+            pending.target = PendingTarget::QueueClick(entry_id);
+        }
+    }
+
+    /// Entry of the queue click still pending that was made before this
+    /// addition. A later click must not anchor it.
+    pub(crate) fn queue_click_before(&self, addition: PlaybackTransitionTicket) -> Option<u64> {
+        self.state()
+            .pending_play
+            .filter(|pending| pending.ticket.request < addition.request)
+            .and_then(PendingPlay::queue_click)
+    }
+
     pub(crate) fn is_current(&self, ticket: PlaybackTransitionTicket) -> bool {
-        ticket.request == self.state().latest_request
+        self.state().is_current(ticket)
     }
 
     /// Revalidate a ticket, enqueue its load, and commit source ownership as
@@ -106,38 +220,63 @@ impl PlaybackTransitionTickets {
     /// cannot be issued between the final check and the ownership commit. If
     /// the ticket is already stale the load closure never runs; if the load
     /// fails the previous source ownership is left untouched.
+    ///
+    /// The closure receives whether the load must start paused, because Pause
+    /// was the latest transport request while this play was pending.
     pub(crate) fn commit_source_with_load<T, E>(
         &self,
         ticket: PlaybackTransitionTicket,
-        load: impl FnOnce() -> Result<T, E>,
+        load: impl FnOnce(bool) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
         let mut state = self.state();
-        if state.latest_request != ticket.request {
+        if !state.is_current(ticket) {
             return Ok(None);
         }
-        let loaded = load()?;
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        let start_paused = state.pending_play_for(ticket).is_some() && state.pending_play_paused;
+        let loaded = load(start_paused)?;
+        state.clear_pending_play(ticket);
         state.live_source_transport = Some(ticket.transport);
         Ok(Some(loaded))
+    }
+
+    /// Send Pause/Resume and record it on the pending play as one unit relative
+    /// to that play's commit: the request either decides how the load starts or
+    /// reaches the audio thread after it.
+    ///
+    /// `send` runs under the ticket state lock. It must not take the player
+    /// state lock, which gapless promotion holds while reading ticket state.
+    pub(crate) fn request_paused(&self, paused: bool, send: impl FnOnce()) {
+        let mut state = self.state();
+        if state.pending_play.is_some() {
+            state.pending_play_paused = paused;
+        }
+        send();
+    }
+
+    /// Flip how the pending play will start, passing the new paused intent to
+    /// `send` under the same rules as [`Self::request_paused`]. Returns false
+    /// without sending when no play is pending.
+    pub(crate) fn toggle_pending_play(&self, send: impl FnOnce(bool)) -> bool {
+        let mut state = self.state();
+        if state.pending_play.is_none() {
+            return false;
+        }
+        state.pending_play_paused = !state.pending_play_paused;
+        send(state.pending_play_paused);
+        true
     }
 
     /// A play request that failed or was cancelled must leave the still-playing
     /// source in ownership so gapless/EOF advancement keeps working.
     pub(crate) fn abandon_play(&self, ticket: PlaybackTransitionTicket) {
         let mut state = self.state();
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        state.clear_pending_play(ticket);
     }
 
     /// Mark the current source as stopped after its final track ends.
     pub(crate) fn source_stopped(&self, ticket: PlaybackTransitionTicket) {
         let mut state = self.state();
-        if state.pending_play == Some(ticket) {
-            state.pending_play = None;
-        }
+        state.clear_pending_play(ticket);
         if state.pending_stop == Some(ticket) {
             state.pending_stop = None;
         }
@@ -198,12 +337,18 @@ pub(crate) static PLAYBACK_TRANSITION_TICKETS: PlaybackTransitionTickets =
         live_source_transport: Some(0),
         pending_play: None,
         pending_stop: None,
+        pending_play_paused: false,
     }));
 
 /// Assign a request-order ticket before an intentional playback transition is
 /// handed to another thread or worker.
 pub(crate) fn request_playback_transition() -> PlaybackTransitionTicket {
     PLAYBACK_TRANSITION_TICKETS.issue_play()
+}
+
+/// Navigation form of [`request_playback_transition`].
+pub(crate) fn request_playback_navigation() -> PlaybackTransitionTicket {
+    PLAYBACK_TRANSITION_TICKETS.issue_navigation()
 }
 
 // This serializes authoritative track and queue mutations with sibling
@@ -281,7 +426,8 @@ pub(crate) fn playback_ipc_ingress_ticket(
 ) -> Option<PlaybackTransitionTicket> {
     // Plays own the next source; resolved queue additions are queue edits, so
     // they cancel pending explicit work and supersede older queued additions
-    // exactly like the clear commands, while preserving the live source.
+    // like the clear commands, while preserving the live source. Unlike the
+    // clear commands, they keep a pending queue click.
     match command {
         "play_track" | "play_tracks" | "play_album" | "play_queue_index" => {
             Some(tickets.issue_play())
@@ -289,7 +435,7 @@ pub(crate) fn playback_ipc_ingress_ticket(
         "add_to_queue"
         | "add_to_queue_next"
         | "add_tracks_to_queue"
-        | "add_tracks_to_queue_next" => Some(tickets.issue_queue_edit()),
+        | "add_tracks_to_queue_next" => Some(tickets.issue_queue_addition()),
         _ => None,
     }
 }
@@ -310,8 +456,11 @@ pub(crate) fn run_latest_prepare_and_apply_with_tickets<T, Prepared>(
         let prepared = match prepare() {
             Ok(prepared) => prepared,
             Err(error) => {
+                // A superseded play has nothing left to report. Check before
+                // abandoning: abandoning can itself end the ticket's currency.
+                let superseded = !tickets.is_current(ticket);
                 tickets.abandon_play(ticket);
-                return Err(error);
+                return if superseded { Ok(None) } else { Err(error) };
             }
         };
 
