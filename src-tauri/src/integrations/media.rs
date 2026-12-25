@@ -148,23 +148,47 @@ fn native_cover_url(app_handle: &AppHandle, track: &Track) -> Option<String> {
         _ => "jpg",
     };
 
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    track.album.hash(&mut hasher);
-    track.album_artist.hash(&mut hasher);
-    let file_name = format!("{:x}.{extension}", hasher.finish());
-
     let dir = app_handle.path().app_data_dir().ok()?.join("mpris-artwork");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(file_name);
-    if !path.exists() {
-        std::fs::write(&path, artwork_bytes).ok()?;
-        prune_artwork_files(&dir, 96, 64 * 1024 * 1024);
-    }
-
+    let path = store_artwork_file(&dir, &artwork_bytes, extension).ok()?;
     Some(path_to_file_uri(&path))
 }
 
-pub(crate) fn prune_artwork_files(dir: &std::path::Path, max_files: usize, max_bytes: u64) {
+/// Stores a cover under a name derived from its content, so that a changed cover
+/// gets a new URL and identical covers share one file.
+fn store_artwork_file(
+    dir: &std::path::Path,
+    bytes: &[u8],
+    extension: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let path = dir.join(format!("{:x}.{extension}", hasher.finish()));
+    if std::fs::metadata(&path).is_ok_and(|file| file.len() == bytes.len() as u64) {
+        return Ok(path);
+    }
+
+    std::fs::create_dir_all(dir)?;
+    // Rename into place so an interrupted write never leaves a truncated cover
+    // under its final name. Only the single metadata worker writes here, so one
+    // fixed temporary name is enough.
+    let temporary = dir.join("cover.tmp");
+    let written =
+        std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, &path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    prune_artwork_files(dir, &path, 96, 64 * 1024 * 1024);
+    Ok(path)
+}
+
+/// Deletes the oldest files until both limits are met, never deleting `keep`.
+pub(crate) fn prune_artwork_files(
+    dir: &std::path::Path,
+    keep: &std::path::Path,
+    max_files: usize,
+    max_bytes: u64,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -183,6 +207,9 @@ pub(crate) fn prune_artwork_files(dir: &std::path::Path, max_files: usize, max_b
     for (_, len, path) in files {
         if remaining_files <= max_files && total_bytes <= max_bytes {
             break;
+        }
+        if path == keep {
+            continue;
         }
         let _ = std::fs::remove_file(path);
         remaining_files -= 1;
