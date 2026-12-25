@@ -64,8 +64,8 @@ fn oversampled_filters_are_built_for_upsampled_rate() {
     let mut engine = DspEngine::new(1, 48_000.0, 4, Topology::Tdf2);
     engine.recompute(&bands);
     match &engine.filters[0][0] {
-        FilterState::Biquad(biquad) => assert_eq!(biquad.srate, 192_000.0),
-        FilterState::Svf(_) => panic!("expected TDF2 biquad filter"),
+        Some(FilterState::Biquad(biquad)) => assert_eq!(biquad.srate, 192_000.0),
+        _ => panic!("expected TDF2 biquad filter"),
     }
     assert_eq!(engine.filter_sample_rate(), 192_000.0);
 }
@@ -117,4 +117,245 @@ fn oversampled_pipeline_preserves_stereo_length_and_alignment() {
         assert_eq!(left_peak, 700, "left channel misaligned at {ratio}x");
         assert_eq!(right_peak, 1900, "right channel misaligned at {ratio}x");
     }
+}
+
+fn band(filter_type: u8, freq: f64, gain_db: f64, q: f64) -> BandConfig {
+    BandConfig {
+        enabled: true,
+        filter_type,
+        freq,
+        gain_db,
+        q,
+    }
+}
+
+const TOPOLOGIES: [Topology; 2] = [Topology::Tdf2, Topology::Svf];
+const CHANGE_FRAME: usize = OVERSAMPLED_BLOCK_SIZE * 40;
+const SINE_PEAK: f64 = 0.1;
+
+/// Feed a quiet sine through the engine, calling `change` at `CHANGE_FRAME`.
+fn run_sine(engine: &mut DspEngine, freq: f64, change: impl Fn(&mut DspEngine)) -> Vec<f64> {
+    let mut output = Vec::new();
+    let mut frame = [0.0];
+    for i in 0..CHANGE_FRAME + OVERSAMPLED_BLOCK_SIZE * 20 {
+        if i == CHANGE_FRAME {
+            change(engine);
+        }
+        // Cosine around the change: it lands on a peak, where a dropout is worst.
+        let offset = i as f64 - CHANGE_FRAME as f64;
+        let input = SINE_PEAK * (std::f64::consts::TAU * freq * offset / 48_000.0).cos();
+        if engine.is_oversampling() {
+            engine.push_frame(&[input]);
+            while engine.next_output_frame(&mut frame) {
+                output.push(frame[0]);
+            }
+        } else {
+            output.push(engine.process_sample(0, input));
+        }
+    }
+    output
+}
+
+/// Largest second difference around the change: a click detector.
+fn max_curvature(output: &[f64]) -> f64 {
+    output[CHANGE_FRAME - 512..]
+        .windows(3)
+        .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn small_gain_change_during_playback_does_not_click() {
+    for topology in TOPOLOGIES {
+        for ratio in [1u8, 2, 4] {
+            for freq in [100.0, 1000.0] {
+                let mut engine = DspEngine::new(1, 48_000.0, ratio, topology);
+                engine.recompute(&[band(0, freq, 6.0, 1.41)]);
+                let output = run_sine(&mut engine, freq, |engine| {
+                    engine.recompute(&[band(0, freq, 6.1, 1.41)]);
+                });
+                // A pure sine's own curvature is peak * w^2. Allow a 3% step on
+                // top; resetting the filter steps by about 100% of the input.
+                let w = std::f64::consts::TAU * freq / 48_000.0;
+                let limit = SINE_PEAK * (2.1 * w * w + 0.03);
+                let curvature = max_curvature(&output);
+                assert!(
+                    curvature < limit,
+                    "{topology:?} {ratio}x {freq} Hz clicked: {curvature} >= {limit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn retuned_filters_match_new_filters() {
+    let types = 0u8..=4;
+    for topology in TOPOLOGIES {
+        for filter_type in types.clone() {
+            // (from, to) pairs that qualify for an in-place update, including
+            // the q clamp and a frequency above Nyquist.
+            for (from, to) in [
+                (
+                    band(filter_type, 1000.0, 6.0, 1.0),
+                    band(filter_type, 1300.0, 3.5, 2.5),
+                ),
+                (
+                    band(filter_type, 20_000.0, -6.0, 1.0),
+                    band(filter_type, 30_000.0, -7.0, 0.0),
+                ),
+            ] {
+                let mut retuned = FilterState::new(topology, &from, 48_000.0);
+                for i in 0..64 {
+                    retuned.process((i as f64).sin());
+                }
+                assert!(retuned.retune(topology, &to, 48_000.0));
+                retuned.reset();
+                let mut fresh = FilterState::new(topology, &to, 48_000.0);
+                // Identical impulse responses imply identical coefficients.
+                for i in 0..256 {
+                    let input = if i == 0 { 1.0 } else { 0.0 };
+                    assert_eq!(
+                        retuned.process(input),
+                        fresh.process(input),
+                        "{topology:?} type {filter_type} sample {i}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Excite the engine, apply `change`, and return the zero-input ringing left.
+fn ringing_after(engine: &mut DspEngine, change: impl Fn(&mut DspEngine)) -> f64 {
+    for i in 0..256 {
+        engine.process_sample(0, 0.1 * (i as f64 * 0.13).sin());
+    }
+    change(engine);
+    (0..32)
+        .map(|_| engine.process_sample(0, 0.0).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn toggling_one_band_keeps_other_bands_state() {
+    let ringing_band = band(0, 1000.0, 6.0, 1.0);
+    for topology in TOPOLOGIES {
+        for enabled_after in [false, true] {
+            let mut toggled = band(0, 200.0, 0.0, 1.0);
+            toggled.enabled = !enabled_after;
+            let before = [toggled.clone(), ringing_band.clone()];
+            toggled.enabled = enabled_after;
+            let after = [toggled, ringing_band.clone()];
+
+            // The toggled band is flat, so only the other band can ring.
+            let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
+            engine.recompute(&before);
+            let undisturbed = ringing_after(&mut engine, |_| {});
+            let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
+            engine.recompute(&before);
+            let toggled = ringing_after(&mut engine, |engine| engine.recompute(&after));
+            assert!(undisturbed > 1.0e-3);
+            assert!(
+                (toggled - undisturbed).abs() < 1.0e-9,
+                "{topology:?}: {toggled} != {undisturbed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn disabled_band_is_bypassed_and_reenabled_clean() {
+    let enabled = band(0, 1000.0, 12.0, 1.0);
+    let mut disabled = enabled.clone();
+    disabled.enabled = false;
+    for topology in TOPOLOGIES {
+        let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
+        engine.recompute(std::slice::from_ref(&enabled));
+        let ringing = ringing_after(&mut engine, |engine| {
+            engine.recompute(std::slice::from_ref(&disabled));
+        });
+        assert_eq!(ringing, 0.0);
+        assert_eq!(engine.process_sample(0, 0.25), 0.25);
+        engine.recompute(std::slice::from_ref(&enabled));
+        assert_eq!(engine.process_sample(0, 0.0), 0.0);
+    }
+}
+
+#[test]
+fn incompatible_changes_start_from_clean_filters() {
+    type Change = fn(&mut DspEngine);
+    let changes: [(&str, Change); 6] = [
+        ("filter type", |e| e.recompute(&[band(1, 1000.0, 6.0, 1.0)])),
+        ("frequency jump", |e| {
+            e.recompute(&[band(0, 100.0, 6.0, 1.0)])
+        }),
+        ("topology", |e| {
+            let other = match e.topology {
+                Topology::Tdf2 => Topology::Svf,
+                Topology::Svf => Topology::Tdf2,
+            };
+            e.set_topology(other);
+            e.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
+            assert_eq!(
+                matches!(e.filters[0][0], Some(FilterState::Svf(_))),
+                other == Topology::Svf
+            );
+        }),
+        ("sample rate", |e| {
+            e.set_sample_rate(96_000.0);
+            e.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
+        }),
+        ("oversampling", |e| {
+            e.set_oversampling(2);
+            e.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
+            let rate = match &e.filters[0][0] {
+                Some(FilterState::Biquad(b)) => b.srate,
+                Some(FilterState::Svf(s)) => s.sample_rate,
+                None => panic!("band must stay enabled"),
+            };
+            assert_eq!(rate, 96_000.0);
+        }),
+        ("channels", |e| {
+            e.set_channels(2);
+            e.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
+            assert_eq!(e.filters.len(), 2);
+        }),
+    ];
+    for topology in TOPOLOGIES {
+        for (name, change) in changes {
+            let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
+            engine.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
+            let ringing = ringing_after(&mut engine, change);
+            assert_eq!(ringing, 0.0, "{topology:?} kept state across {name} change");
+        }
+    }
+}
+
+#[test]
+fn preamp_change_during_playback_does_not_click() {
+    let target = 10f64.powf(-6.0 / 20.0);
+    for ratio in [1u8, 2, 4] {
+        let mut engine = DspEngine::new(1, 48_000.0, ratio, Topology::Tdf2);
+        let output = run_sine(&mut engine, 100.0, |engine| engine.set_preamp_db(-6.0));
+        // A hard 6 dB step at the sine's peak would measure about 0.05.
+        let curvature = max_curvature(&output);
+        assert!(curvature < 1.0e-3, "{ratio}x preamp clicked: {curvature}");
+        assert_eq!(engine.preamp.current, target, "ramp must land exactly");
+    }
+}
+
+#[test]
+fn preamp_ramp_advances_per_frame_and_finishes_on_flush() {
+    let mut engine = DspEngine::new(2, 48_000.0, 1, Topology::Tdf2);
+    engine.set_preamp_db(-6.0);
+    // Both channels of a frame share one gain, so the stereo image holds.
+    let left = engine.process_sample(0, 0.5);
+    let right = engine.process_sample(1, 0.5);
+    assert_eq!(left, right);
+    assert!(left > 0.49);
+
+    engine.flush_buffers();
+    let target = 10f64.powf(-6.0 / 20.0);
+    assert_eq!(engine.process_sample(0, 0.5), 0.5 * target);
 }
