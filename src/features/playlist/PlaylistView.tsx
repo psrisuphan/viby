@@ -32,6 +32,8 @@ import { formatTime } from "../../shared/utils/formatTime";
 import { randomIndex } from "../../shared/utils/randomize";
 import { useLibraryStore } from "../library/libraryStore";
 import SongTable from "../library/SongTable";
+import { orderTracks } from "../library/sortTracks";
+import { useTrackSort } from "../library/useTrackSort";
 import { useSettingsStore } from "../settings/settingsStore";
 import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
 import { usePlaylistRevisionStore } from "./playlistRevisionStore";
@@ -260,6 +262,7 @@ export default function PlaylistView() {
     loadIsCurrent && currentLoad?.status === "ready"
       ? currentLoad.entries
       : EMPTY_ENTRIES;
+  const [sort, setSort] = useTrackSort(playlistId);
   const tracks = useMemo(() => entries.map((entry) => entry.track), [entries]);
   const canPlay =
     loadIsCurrent && currentLoad?.status === "ready" && tracks.length > 0;
@@ -295,7 +298,7 @@ export default function PlaylistView() {
         if (!canPlay) return;
         const startIndex = shuffle ? randomIndex(tracks.length) : 0;
         await playTracksAtomic(
-          tracks.map(({ id }) => id),
+          orderTracks(tracks, sort).map(({ id }) => id),
           startIndex,
           shuffle,
         );
@@ -414,7 +417,12 @@ export default function PlaylistView() {
             <p>Couldn't load songs in this playlist.</p>
           </div>
         ) : tracks.length > 0 ? (
-          <SongTable playlistRows={entries} scrollRef={viewContentRef} />
+          <SongTable
+            playlistRows={entries}
+            sort={sort}
+            onSortChange={setSort}
+            scrollRef={viewContentRef}
+          />
         ) : (
           <div className="empty-state">
             <Music

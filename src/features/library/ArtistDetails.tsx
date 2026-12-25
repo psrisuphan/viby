@@ -8,6 +8,8 @@ import { randomIndex } from "../../shared/utils/randomize";
 import AlbumGrid from "./AlbumGrid";
 import { useLibraryStore } from "./libraryStore";
 import SongTable from "./SongTable";
+import { orderTracks } from "./sortTracks";
+import { useTrackSort } from "./useTrackSort";
 import "./ArtistDetails.css";
 
 export default function ArtistDetails({
@@ -19,6 +21,7 @@ export default function ArtistDetails({
   const setSelectedArtist = useUiStore((s) => s.setSelectedArtist);
   const tracks = useLibraryStore((s) => s.tracks);
   const albums = useLibraryStore((s) => s.albums);
+  const [sort, setSort] = useTrackSort(selectedArtist?.name);
 
   const artistTracks = useMemo(() => {
     if (!selectedArtist) return [];
@@ -68,7 +71,7 @@ export default function ArtistDetails({
       async () => {
         if (artistTracks.length === 0) return;
         await playTracksAtomic(
-          artistTracks.map(({ id }) => id),
+          orderTracks(artistTracks, sort).map(({ id }) => id),
           0,
           false,
         );
@@ -82,7 +85,7 @@ export default function ArtistDetails({
         if (artistTracks.length === 0) return;
         const startIndex = randomIndex(artistTracks.length);
         await playTracksAtomic(
-          artistTracks.map(({ id }) => id),
+          orderTracks(artistTracks, sort).map(({ id }) => id),
           startIndex,
           true,
         );
@@ -170,7 +173,13 @@ export default function ArtistDetails({
 
         <div className="artist-section">
           <h2>All Songs</h2>
-          <SongTable tracks={artistTracks} scrollRef={scrollRef} />
+          <SongTable
+            key={selectedArtist.name}
+            tracks={artistTracks}
+            sort={sort}
+            onSortChange={setSort}
+            scrollRef={scrollRef}
+          />
         </div>
       </div>
     </div>

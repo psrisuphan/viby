@@ -14,6 +14,8 @@ import {
 import { randomIndex } from "../../shared/utils/randomize";
 import { useLibraryStore } from "./libraryStore";
 import SongTable from "./SongTable";
+import { orderTracks } from "./sortTracks";
+import { useTrackSort } from "./useTrackSort";
 import "./AlbumDetails.css";
 
 const EMPTY_TRACKS: Track[] = [];
@@ -40,6 +42,7 @@ export default function AlbumDetails({
   const albumKey = selectedAlbum
     ? `${selectedAlbum.artist}\u0000${selectedAlbum.name}`
     : null;
+  const [sort, setSort] = useTrackSort(albumKey);
 
   const { artworkUrl } = useArtwork(selectedAlbum?.artwork_track_id || null, {
     size: 768,
@@ -95,7 +98,7 @@ export default function AlbumDetails({
       async () => {
         if (!canPlayAlbum) return;
         await playTracksAtomic(
-          albumTracks.map(({ id }) => id),
+          orderTracks(albumTracks, sort).map(({ id }) => id),
           0,
           false,
         );
@@ -109,7 +112,7 @@ export default function AlbumDetails({
         if (!canPlayAlbum) return;
         const startIndex = randomIndex(albumTracks.length);
         await playTracksAtomic(
-          albumTracks.map(({ id }) => id),
+          orderTracks(albumTracks, sort).map(({ id }) => id),
           startIndex,
           true,
         );
@@ -223,6 +226,8 @@ export default function AlbumDetails({
           ) : (
             <SongTable
               tracks={albumTracks}
+              sort={sort}
+              onSortChange={setSort}
               hideArtwork={true}
               hideAlbumColumn={true}
               scrollRef={scrollRef}

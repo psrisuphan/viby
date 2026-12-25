@@ -27,7 +27,6 @@ import {
   addToQueueNext,
   addTracksToQueue,
   addTracksToQueueNext,
-  playTrack,
   playTracks,
   revealTrackInFolder,
 } from "../../infrastructure/ipc/tauri";
@@ -60,7 +59,7 @@ import {
 import {
   createTrackComparator,
   cycleSort,
-  type SortDirection,
+  type TrackSort,
   type TrackSortField,
 } from "./sortTracks";
 import TrackMetadataModal from "./TrackMetadataModal";
@@ -95,7 +94,9 @@ type SongTableProps = (
       tracks?: never;
     }
 ) & {
-  defaultSort?: { field: TrackSortField; direction: SortDirection } | null;
+  /** Pass with `onSortChange` when the parent also needs the order on screen. */
+  sort?: TrackSort | null;
+  onSortChange?: (sort: TrackSort | null) => void;
   isLibraryEmpty?: boolean;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
@@ -112,7 +113,7 @@ interface SongRowProps {
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
   loadArtworkPaused?: boolean;
-  onPlay: (track: Track) => void;
+  onPlay: (index: number) => void;
   onContextMenu: (index: number, anchor: ContextMenuAnchor) => void;
   onSelect: (index: number, mode: SelectionMode) => void;
   onMove: (fromIndex: number, toIndex: number, extend: boolean) => void;
@@ -210,7 +211,7 @@ const SongRow = memo(
           if (action.type === "move") {
             onMove(virtualRow.index, action.index, action.extend);
           }
-          if (action.type === "play") onPlay(track);
+          if (action.type === "play") onPlay(virtualRow.index);
           if (action.type === "toggle") onSelect(virtualRow.index, "toggle");
         }}
         onClick={(event) => {
@@ -229,7 +230,7 @@ const SongRow = memo(
           ) {
             return;
           }
-          onPlay(track);
+          onPlay(virtualRow.index);
         }}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -249,7 +250,7 @@ const SongRow = memo(
             className="row-play-btn"
             onClick={(event) => {
               event.stopPropagation();
-              onPlay(track);
+              onPlay(virtualRow.index);
             }}
             aria-label={`Play ${track.title}`}
           >
@@ -325,7 +326,8 @@ const SongRow = memo(
 export default function SongTable({
   tracks,
   playlistRows,
-  defaultSort = null,
+  sort,
+  onSortChange,
   isLibraryEmpty = false,
   hideAlbumColumn,
   hideArtwork,
@@ -363,10 +365,8 @@ export default function SongTable({
     null,
   );
   const [metadataTrack, setMetadataTrack] = useState<Track | null>(null);
-  const [sortConfig, setSortConfig] = useState<{
-    field: TrackSortField;
-    direction: SortDirection;
-  } | null>(defaultSort);
+  const [localSort, setLocalSort] = useState<TrackSort | null>(null);
+  const sortConfig = sort === undefined ? localSort : sort;
   const visibleRows = useMemo(() => {
     const rows = playlistRows
       ? [...playlistRows]
@@ -401,11 +401,12 @@ export default function SongTable({
     return () => observer.disconnect();
   }, [scrollRef]);
 
+  const rowHeight = compact ? 36 : 48;
   const rowVirtualizer = useVirtualizer({
     count: visibleRows.length,
     getItemKey,
     getScrollElement: () => (scrollRef ? scrollRef.current : parentRef.current),
-    estimateSize: () => (compact ? 36 : 48),
+    estimateSize: () => rowHeight,
     overscan: 6,
     scrollMargin: scrollRef ? scrollMargin : 0,
     // Keep keyboard-focused rows clear of the sticky header and floating bar,
@@ -415,6 +416,22 @@ export default function SongTable({
   });
   const virtualItems = rowVirtualizer.getVirtualItems();
   const loadArtworkPaused = !!rowVirtualizer.isScrolling;
+
+  // Switching Artwork/Compact keeps this table mounted, so keep the same songs
+  // in view at the new row height.
+  const measuredRowHeightRef = useRef(rowHeight);
+  useLayoutEffect(() => {
+    const previousHeight = measuredRowHeightRef.current;
+    if (previousHeight === rowHeight) return;
+    measuredRowHeightRef.current = rowHeight;
+    rowVirtualizer.measure();
+    const viewport = scrollRef?.current;
+    if (viewport && viewport.scrollTop > scrollMargin) {
+      viewport.scrollTop =
+        scrollMargin +
+        ((viewport.scrollTop - scrollMargin) * rowHeight) / previousHeight;
+    }
+  }, [rowHeight, rowVirtualizer, scrollMargin, scrollRef]);
 
   useLayoutEffect(() => {
     const visibleIds = new Set(visibleRows.map((row) => row.id));
@@ -501,7 +518,9 @@ export default function SongTable({
         (activeElement === document.body ||
           activeElement === document.documentElement ||
           !!activeRow);
-      if (focusWasInSongList && !activeRowIsVisible) fallback.row.focus();
+      if (focusWasInSongList && !activeRowIsVisible) {
+        fallback.row.focus({ preventScroll: true });
+      }
     }
   }, [
     focusedRowIndex,
@@ -520,13 +539,20 @@ export default function SongTable({
   const rowStateRef = useRef({ visibleRows, selection, rowVirtualizer });
   rowStateRef.current = { visibleRows, selection, rowVirtualizer };
 
-  const handlePlay = useCallback(
-    (track: Track) =>
-      runActionWithFeedback(() => playTrack(track.id), {
-        failureMessage: `Couldn't play "${track.title}".`,
-      }),
-    [],
-  );
+  // Queue the whole list as shown, starting at this row. Rows are addressed by
+  // index because a playlist can hold the same track twice.
+  const handlePlay = useCallback((index: number) => {
+    const { visibleRows: rows } = rowStateRef.current;
+    return runActionWithFeedback(
+      () =>
+        playTracks(
+          rows.map(({ track }) => track.id),
+          index,
+          usePlayerStore.getState().shuffle,
+        ),
+      { failureMessage: `Couldn't play "${rows[index].track.title}".` },
+    );
+  }, []);
 
   const handleSelect = useCallback((index: number, mode: SelectionMode) => {
     const {
@@ -726,11 +752,17 @@ export default function SongTable({
     },
   ];
 
-  const getContextMenuItems = (track: Track): ContextMenuItem[] => [
+  const getContextMenuItems = ({
+    id,
+    track,
+  }: SongTableRow): ContextMenuItem[] => [
     {
       label: "Play",
       icon: <Play size={14} />,
-      onClick: () => handlePlay(track),
+      onClick: () => {
+        const index = visibleRows.findIndex((row) => row.id === id);
+        if (index >= 0) void handlePlay(index);
+      },
     },
     {
       label: "Add to Queue",
@@ -774,7 +806,7 @@ export default function SongTable({
   ];
 
   const toggleSort = (field: TrackSortField) => {
-    setSortConfig((current) => cycleSort(current, field));
+    (onSortChange ?? setLocalSort)(cycleSort(sortConfig, field));
   };
 
   const sortHeader = (
@@ -859,7 +891,7 @@ export default function SongTable({
           role="rowgroup"
           className="song-table-body"
           ref={bodyRef}
-          style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+          style={{ height: `${visibleRows.length * rowHeight}px` }}
         >
           {rowVirtualizer.getVirtualItems().map((virtualRow) => {
             const { id, track } = visibleRows[virtualRow.index];
@@ -948,7 +980,7 @@ export default function SongTable({
           items={
             contextMenu.rows.length > 1
               ? getMultiContextMenuItems(contextMenu.rows)
-              : getContextMenuItems(contextMenu.rows[0].track)
+              : getContextMenuItems(contextMenu.rows[0])
           }
           onClose={() => setContextMenu(null)}
           returnFocusTo={contextMenu.returnFocusTo}
