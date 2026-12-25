@@ -528,6 +528,26 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
 
+// Job level matters: rust-cache keys on CARGO_* only if its own step sees them.
+const packageEnv = block(packageBlock, "env", 4);
+const shipsBundle =
+  "(github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'release-bundle'))";
+for (const [name, shipped, quick] of [
+  ["CARGO_PROFILE_RELEASE_LTO", "true", "false"],
+  ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1", "16"],
+]) {
+  assert.equal(
+    field(packageEnv, name, 6),
+    `\${{ ${shipsBundle} && '${shipped}' || '${quick}' }}`,
+    `${name} must match the shipped profile for tags and release-bundle PRs`,
+  );
+}
+const releaseProfile = readFileSync("src-tauri/Cargo.toml", "utf8")
+  .split("[profile.release]")[1]
+  ?.split(/^\[/m)[0];
+assert.match(releaseProfile ?? "", /^lto = true$/m);
+assert.match(releaseProfile ?? "", /^codegen-units = 1$/m);
+
 assert.match(plan, /run: node scripts\/release-version\.mjs$/m);
 assert.match(
   plan,

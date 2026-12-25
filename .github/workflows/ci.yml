@@ -108,6 +108,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.package == 'true'
     runs-on: ${{ matrix.os }}
+    # Tags and release-bundle PRs use the shipped release profile. Other runs only
+    # prove that packaging works, so they skip full LTO. Keep this at job level:
+    # rust-cache hashes CARGO_* variables, and PRs reuse the cache saved by main.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ (github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'release-bundle')) && 'true' || 'false' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'release-bundle')) && '1' || '16' }}
     strategy:
       fail-fast: false
       matrix:
