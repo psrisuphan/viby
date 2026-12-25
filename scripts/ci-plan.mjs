@@ -81,7 +81,9 @@ export function plan(eventName, event, paths) {
       path.startsWith("src/") ||
       path.startsWith("tests/browser/") ||
       path === "index.html" ||
-      path.startsWith("public/")
+      path.startsWith("public/") ||
+      // The landing page is static, but the frontend job lints it.
+      path.startsWith("site/")
     ) {
       frontend = true;
     } else {
