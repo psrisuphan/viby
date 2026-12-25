@@ -12,6 +12,11 @@ on:
 
 permissions: {}
 
+# Pushes to main, tags and scheduled scans always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   codeql:
     name: CodeQL (${{ matrix.language }})
@@ -27,12 +32,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Only the Rust scan on a PR compares against the base commit.
+          fetch-depth: ${{ (matrix.language == 'rust' && github.event_name == 'pull_request') && '0' || '1' }}
           persist-credentials: false
+      - name: Decide whether to scan
+        id: scan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          LANGUAGE: ${{ matrix.language }}
+        run: |
+          required=true
+          # The Rust scan takes 10-15 minutes. Skip it only for PRs that provably
+          # leave Rust untouched; main and the weekly schedule always scan.
+          if [[ "$LANGUAGE" == "rust" && "$EVENT_NAME" == "pull_request" ]] &&
+            git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            changes=$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- src-tauri rust-toolchain.toml .github/workflows/security.yml ':(glob)**/*.rs' ':(glob)**/Cargo.toml' ':(glob)**/Cargo.lock' ':(glob)**/.cargo/**')
+            if [[ -z "$changes" ]]; then
+              required=false
+              echo "No Rust changes; skipping the Rust scan."
+            fi
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        if: steps.scan.outputs.required == 'true'
         with:
           languages: ${{ matrix.language }}
           build-mode: none
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        if: steps.scan.outputs.required == 'true'
         with:
           category: '/language:${{ matrix.language }}'
 

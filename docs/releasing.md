@@ -55,8 +55,9 @@ Review audit warnings with the release owner and record their disposition.
 Failed or unavailable checks, unresolved vulnerabilities, and missing native
 evidence block publication. Download the three artifacts
 (`viby-<runner.os>-<sha>-<run_attempt>`, retained for seven days) from the CI
-run within that window, each into a separate directory. Do not publish
-artifacts from PR runs.
+run within that window, each into a separate directory. Publish only artifacts
+from the tag's run. PR and `main` runs build with lighter optimization (no full
+LTO) to save time, unless the PR carries the `release-bundle` label.
 
 | Runner  | Expected installers    |
 | ------- | ---------------------- |

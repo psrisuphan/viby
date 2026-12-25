@@ -154,6 +154,38 @@ assert.equal(
   "github.ref_type != 'tag'",
   "CodeQL must not run for release tags",
 );
+const securityConcurrency = block(security, "concurrency", 0);
+assert.equal(
+  field(securityConcurrency, "group", 2),
+  `\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}`,
+  "only runs of the same PR may share a Security concurrency group",
+);
+assert.equal(
+  field(securityConcurrency, "cancel-in-progress", 2),
+  `\${{ github.event_name == 'pull_request' }}`,
+  "Security runs on main, tags and schedules must not be cancelled",
+);
+const scanSteps = stepsOf(security, "codeql");
+const scanDecision = scanSteps.find((step) =>
+  step.startsWith("name: Decide whether to scan"),
+);
+assert.ok(scanDecision, "CodeQL must decide whether to scan once");
+assert.equal(field(scanDecision, "id", 8), "scan");
+assert.equal(
+  field(scanDecision, "if", 8),
+  undefined,
+  "CodeQL decision step must run on every event",
+);
+for (const action of ["init", "analyze"]) {
+  const step = scanSteps.find((candidate) =>
+    candidate.startsWith(`uses: github/codeql-action/${action}@`),
+  );
+  assert.equal(
+    step ? field(step, "if", 8) : undefined,
+    "steps.scan.outputs.required == 'true'",
+    "CodeQL init and analyze must share the decision output",
+  );
+}
 const auditSteps = stepsOf(security, "rustsec");
 const auditDecision = auditSteps.find((step) =>
   step.startsWith("name: Decide whether to audit Cargo dependencies"),
@@ -495,6 +527,26 @@ function assertRustCacheWorkspace(jobBlock, jobName) {
 
 assertRustCacheWorkspace(rustBlock, "Rust job");
 assertRustCacheWorkspace(packageBlock, "package job");
+
+// Job level matters: rust-cache keys on CARGO_* only if its own step sees them.
+const packageEnv = block(packageBlock, "env", 4);
+const shipsBundle =
+  "(github.ref_type == 'tag' || contains(github.event.pull_request.labels.*.name, 'release-bundle'))";
+for (const [name, shipped, quick] of [
+  ["CARGO_PROFILE_RELEASE_LTO", "true", "false"],
+  ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1", "16"],
+]) {
+  assert.equal(
+    field(packageEnv, name, 6),
+    `\${{ ${shipsBundle} && '${shipped}' || '${quick}' }}`,
+    `${name} must match the shipped profile for tags and release-bundle PRs`,
+  );
+}
+const releaseProfile = readFileSync("src-tauri/Cargo.toml", "utf8")
+  .split("[profile.release]")[1]
+  ?.split(/^\[/m)[0];
+assert.match(releaseProfile ?? "", /^lto = true$/m);
+assert.match(releaseProfile ?? "", /^codegen-units = 1$/m);
 
 assert.match(plan, /run: node scripts\/release-version\.mjs$/m);
 assert.match(
