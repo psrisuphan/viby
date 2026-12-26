@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Importing an EQ file now recognises every shelf, low-pass and high-pass
+  name instead of turning some into peak filters, and tells you when a file
+  uses a filter Viby can't play.
+- The online headphone window is laid out properly even if you haven't opened
+  Search first. You can search it by source, it says when more than 50
+  headphones match, and an imported headphone is selected for you.
 - The main seek bar now follows playback smoothly and jumps straight to
   the current position when you change songs, skip or return to the window.
 - Discord status now checks both the artist and album before showing a
