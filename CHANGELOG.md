@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- The main seek bar now follows playback smoothly and jumps straight to
+  the current position when you change songs, skip or return to the window.
 - Discord status now checks both the artist and album before showing a
   cover or Apple Music links. Viby searches your regional store first,
   then the US store if needed. It clears old artwork lookups automatically
