@@ -10,8 +10,6 @@ const ZONES = [
   { label: "Treble", from: 4000, to: 20_000 },
 ];
 
-const freqX = (freq: number) => (Math.log(freq / 20) / Math.log(1000)) * WIDTH;
-
 interface MatchGraphProps {
   curves: MatchCurves;
   /** Show how far each curve is from the target instead of the curves. */
@@ -31,12 +29,18 @@ export default function MatchGraph({
   error,
 }: MatchGraphProps) {
   const { before, target, after } = curves;
+  // Some targets, like Harman in-ear, plunge above 16 kHz where nobody would
+  // follow them. In the simple view that would look like a failed match.
+  const topFreq = plain ? 16_000 : 20_000;
+  const freqX = (freq: number) =>
+    (Math.log(Math.min(freq, topFreq) / 20) / Math.log(topFreq / 20)) * WIDTH;
   const relative = difference && target !== null && before !== null;
   const range = relative ? 10 : 14;
   const lines = [12, 6, 0, -6, -12].filter((db) => Math.abs(db) < range);
   const y = (db: number) => ((range - db) / (range * 2)) * HEIGHT;
   const path = (values: number[]) =>
     values
+      .filter((_, i) => RESPONSE_FREQS[i] <= topFreq)
       .map((db, i) => {
         const shown = relative ? db - target[i] : db;
         // Steep edges can be far off the scale; keep the numbers sane.
