@@ -5,8 +5,8 @@
 ### Added
 
 - Match my headphones: pick your headphones, pick how they should sound, and
-  Viby sets the equalizer. You can compare before and after, try another
-  sound, or undo it. Advanced keeps every parametric EQ and AutoEQ control.
+  Viby sets the equalizer. You can use your own measurement and target files,
+  compare before and after, try another sound, or undo it. Advanced keeps every parametric EQ and AutoEQ control.
 - The graphic EQ is now a graph with points you can drag, for all music and
   for single tracks. You can also type an exact value or use the arrow keys.
 

@@ -248,10 +248,10 @@ export function useEqualizerEngine() {
     }
   };
 
-  const handleImportTarget = async () => {
+  const handleImportTarget = async (): Promise<boolean> => {
     try {
       const newCurve = await importTargetCurve();
-      if (!newCurve) return;
+      if (!newCurve) return false;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -275,9 +275,11 @@ export function useEqualizerEngine() {
       });
 
       setSelectedTargets([curveWithPoints.name]);
+      return true;
     } catch (err) {
       console.error(err);
       notifyActionFailure(err, "Failed to import target curve");
+      return false;
     }
   };
 

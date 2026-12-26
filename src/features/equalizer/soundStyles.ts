@@ -63,13 +63,24 @@ export const getSoundLabel = (target: string) =>
 export const getSoundKind = (target: string): TargetCurveGroup =>
   getSoundStyle(target)?.kind ?? getTargetCurveGroup(target);
 
-/** Targets that suit one kind of headphone, starting with the ones Viby has. */
-export function getSoundsFor(kind: HeadphoneKind, targets: string[]): string[] {
+/**
+ * Targets that suit one kind of headphone, starting with the ones Viby has.
+ * The user's own `chosen` target stays listed even if its name says otherwise.
+ */
+export function getSoundsFor(
+  kind: HeadphoneKind,
+  targets: string[],
+  chosen?: string,
+): string[] {
   const order = Object.keys(SOUND_STYLES);
   const rank = (name: string) =>
     getSoundStyle(name) ? order.indexOf(name) : order.length;
   return targets
-    .filter((name) => [kind, "other"].includes(getSoundKind(name)))
+    .filter(
+      (name) =>
+        [kind, "other"].includes(getSoundKind(name)) ||
+        (name === chosen && isImportedTargetCurve(name)),
+    )
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 

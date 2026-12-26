@@ -416,7 +416,11 @@
   stroke-width: 2.4;
 }
 
-.hm-step .hm-second {
+.hm-second {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
   margin-top: 22px;
 }
 

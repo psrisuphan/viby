@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   getHeadphoneMeasurements: vi.fn(),
   getTargetCurves: vi.fn(),
   importHeadphoneMeasurement: vi.fn(),
+  importTargetCurve: vi.fn(),
   runAutoEqBackend: vi.fn(),
   setEq: vi.fn(),
   setPeq: vi.fn(),
@@ -152,6 +153,67 @@ describe("MatchSimple", () => {
     fireEvent.click(button("Turn on"));
     expect(useSettingsStore.getState().eqEnabled).toBe(true);
     expect(button("Before").disabled).toBe(false);
+  });
+
+  it.each(["My Target", "My OE Target"])(
+    "imports %s in step 2 and matches with it",
+    async (name) => {
+      mocks.importTargetCurve.mockResolvedValue(curve(name));
+      // The kind is only known from this target until the user picks one.
+      useSettingsStore.setState({
+        selectedMeasurements: ["Old Pair"],
+        selectedTargets: ["Harman IE 2019"],
+      });
+      await open();
+      await act(async () => {
+        fireEvent.click(button("Use your own target"));
+      });
+      const card = screen.getByRole("radio", {
+        name: new RegExp(`^${name}`),
+      }) as HTMLInputElement;
+      expect(card.checked).toBe(true);
+      expect(screen.getByRole("radio", { name: /^Balanced/ })).toBeTruthy();
+
+      fireEvent.click(button("Match my headphones"));
+      await screen.findByText("Your headphones are matched");
+      expect(mocks.runAutoEqBackend.mock.calls[0]?.[1].name).toBe(name);
+      // Still offered next to Viby's own sounds.
+      expect(button(name).getAttribute("aria-pressed")).toBe("true");
+    },
+  );
+
+  it("keeps the chosen sound when picking a target file is cancelled or fails", async () => {
+    useSettingsStore.setState({
+      selectedMeasurements: ["Old Pair"],
+      selectedTargets: ["Harman IE 2019"],
+    });
+    await open();
+    const balanced = screen.getByRole("radio", {
+      name: /^Balanced/,
+    }) as HTMLInputElement;
+    for (const result of [
+      () => Promise.resolve(null),
+      () => Promise.reject(new Error("not a curve")),
+    ]) {
+      mocks.importTargetCurve.mockImplementationOnce(result);
+      await act(async () => {
+        fireEvent.click(button("Use your own target"));
+      });
+      expect(balanced.checked).toBe(true);
+    }
+  });
+
+  it("keeps a custom target when the headphone kind is chosen", async () => {
+    mocks.getTargetCurves.mockResolvedValue(
+      ["Harman IE 2019", "Harman OE 2018", "My Target"].map(curve),
+    );
+    useSettingsStore.setState({
+      selectedMeasurements: ["Old Pair"],
+      selectedTargets: ["My Target"],
+    });
+    await open();
+    fireEvent.click(screen.getByLabelText("Over-ear"));
+    expect(useSettingsStore.getState().selectedTargets).toEqual(["My Target"]);
   });
 
   it("offers saved headphones before the list is downloaded", async () => {
