@@ -2,8 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- Match my headphones: pick your headphones, pick how they should sound, and
+  Viby sets the equalizer. You can compare before and after, try another
+  sound, or undo it. Advanced keeps every parametric EQ and AutoEQ control.
+- The graphic EQ is now a graph with points you can drag, for all music and
+  for single tracks. You can also type an exact value or use the arrow keys.
+
 ### Changed
 
+- Matching uses one headphone and one target at a time. If you had several
+  selected, Viby uses the last one.
 - Shelf filters in the parametric EQ now follow their Q setting. Before,
   playback treated every shelf as Q 0.71 whatever you set, so an existing EQ
   or preset with a shelf at another Q will sound different. It now matches

@@ -1,4 +1,4 @@
-import { Check, Plus, Save, X } from "lucide-react";
+import { Check } from "lucide-react";
 import { useMemo, useState } from "react";
 import { setPeq } from "../../infrastructure/ipc/tauri";
 import Dropdown from "../../shared/components/Dropdown";
@@ -11,13 +11,13 @@ import {
 
 export default function PeqPresetControls() {
   const {
-    eqEnabled,
     eqPreamp,
     peqBands,
     peqPresets,
     selectedPeqPresetName,
     setSelectedPeqPresetName,
     setEqPreamp,
+    setEqMode,
     setPeqBands,
     addPeqPreset,
     removePeqPreset,
@@ -68,6 +68,7 @@ export default function PeqPresetControls() {
     const confirmed = useSettingsStore.getState();
     const confirmedBands = confirmed.peqBands;
     const confirmedPreamp = confirmed.eqPreamp;
+    const confirmedMode = confirmed.eqMode;
     const confirmedMeasurements = confirmed.selectedMeasurements;
     const confirmedTargets = confirmed.selectedTargets;
     const confirmedPresetName = confirmed.selectedPeqPresetName;
@@ -75,6 +76,8 @@ export default function PeqPresetControls() {
     setSelectedPeqPresetName(name);
     const bands = setPeqBands(preset.bands);
     setEqPreamp(preset.preamp);
+    // The backend plays what it was sent last, so the mode follows.
+    setEqMode("parametric");
     if (preset.selectedMeasurements) {
       setSelectedMeasurements(preset.selectedMeasurements);
     }
@@ -104,6 +107,7 @@ export default function PeqPresetControls() {
         useSettingsStore.setState({
           peqBands: confirmedBands,
           eqPreamp: confirmedPreamp,
+          eqMode: confirmedMode,
           selectedMeasurements: confirmedMeasurements,
           selectedTargets: confirmedTargets,
           selectedPeqPresetName: confirmedPresetName,
@@ -139,11 +143,12 @@ export default function PeqPresetControls() {
 
   if (savingPeqPreset) {
     return (
-      <div className="eq-peq-preset-save-wrap">
+      <>
         <input
-          className="eq-peq-preset-save-input"
+          className="eq-save-input"
           type="text"
           autoFocus
+          aria-label="Preset name"
           placeholder="Preset name…"
           value={peqPresetDraftName}
           maxLength={24}
@@ -158,73 +163,70 @@ export default function PeqPresetControls() {
         />
         <button
           type="button"
-          className="eq-peq-preset-btn eq-peq-preset-btn--save"
+          className="hm-quiet"
           onClick={confirmSaveAsPeqPreset}
           disabled={!peqPresetDraftName.trim()}
-          title="Save as preset"
         >
-          <Check size={12} />
+          <Check size={15} />
+          Save
         </button>
         <button
           type="button"
-          className="eq-peq-preset-btn"
+          className="hm-quiet"
           onClick={() => setSavingPeqPreset(false)}
-          title="Cancel"
         >
-          <X size={12} />
+          Cancel
         </button>
-      </div>
+      </>
     );
   }
 
   return (
-    <div className="eq-peq-preset-dropdown-wrap">
+    <>
       <Dropdown
-        className="peq-preset-dropdown"
+        className="eq-preset-dropdown"
         ariaLabel="PEQ preset"
         value={selectedPresetValue}
         options={peqPresets.map((p) => ({ value: p.name, label: p.name }))}
-        placeholder="Select Preset..."
-        disabled={!eqEnabled}
+        placeholder={
+          peqPresets.length > 0 ? "Choose a preset" : "No presets yet"
+        }
+        disabled={peqPresets.length === 0}
         onChange={handleLoadPreset}
       />
-
+      {selectedPresetValue && (
+        <button
+          type="button"
+          className="hm-quiet"
+          onClick={handleSaveSelectedPreset}
+          title="Save changes to this preset"
+        >
+          Save
+        </button>
+      )}
       <button
         type="button"
-        className="eq-peq-preset-btn eq-peq-preset-btn--save"
-        disabled={!eqEnabled || !selectedPresetValue}
-        onClick={handleSaveSelectedPreset}
-        title="Save changes to selected preset"
-      >
-        <Save size={13} />
-      </button>
-
-      <button
-        type="button"
-        className="eq-peq-preset-btn eq-peq-preset-btn--add"
-        disabled={!eqEnabled}
+        className="hm-quiet"
         onClick={() => {
           setPeqPresetDraftName(
             selectedPresetValue ? `${selectedPresetValue} Copy` : "",
           );
           setSavingPeqPreset(true);
         }}
-        title="Save current filters as a new preset"
+        title="Save these filters as a new preset"
       >
-        <Plus size={14} />
+        Save as new
       </button>
-
       {selectedPresetValue && (
         <button
           type="button"
-          className="eq-peq-preset-btn eq-peq-preset-btn--delete"
-          disabled={!eqEnabled}
+          className="hm-quiet"
           onClick={() => handleDeletePreset(selectedPresetValue)}
-          title="Delete selected preset"
+          title="Delete this preset"
         >
-          <X size={12} />
+          Delete
         </button>
       )}
-    </div>
+    </>
   );
 }

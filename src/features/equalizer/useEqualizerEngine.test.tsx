@@ -88,6 +88,7 @@ beforeEach(() => {
     autoEqSmooth: "none",
     autoEqSteps: 3000,
     autoEqFilterCount: 10,
+    headphoneMatch: null,
   });
   useToastStore.setState({
     toasts: [],
@@ -102,7 +103,7 @@ afterEach(() => {
 });
 
 describe("useEqualizerEngine", () => {
-  it("loads normalized curves and imports measurements into the selected list", async () => {
+  it("loads normalized curves and selects an imported measurement", async () => {
     mocks.importHeadphoneMeasurement.mockResolvedValue(curve("Measurement B"));
     const { result } = renderHook(() => useEqualizerEngine());
 
@@ -120,8 +121,8 @@ describe("useEqualizerEngine", () => {
       "Measurement A",
       "Measurement B",
     ]);
+    // A match uses one headphone, so the new one replaces the old choice.
     expect(useSettingsStore.getState().selectedMeasurements).toEqual([
-      "Measurement A",
       "Measurement B",
     ]);
   });
@@ -186,17 +187,16 @@ describe("useEqualizerEngine", () => {
     const { result } = renderHook(() => useEqualizerEngine());
 
     await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+    let outcome: string | undefined;
     await act(async () => {
-      await result.current.handleAutoEq();
+      outcome = await result.current.matchHeadphones();
     });
+    expect(outcome).toBe("failed");
+    expect(result.current.matchError).not.toBeNull();
+    expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
+    expect(useSettingsStore.getState().headphoneMatch).toBeNull();
 
     const toasts = useToastStore.getState().toasts;
-    expect(
-      toasts.some(
-        (toast) =>
-          toast.type === "success" && toast.message.includes("AutoEQ: Matched"),
-      ),
-    ).toBe(false);
     expect(
       toasts.some(
         (toast) =>
@@ -243,7 +243,7 @@ describe("useEqualizerEngine", () => {
 
     await waitFor(() => expect(result.current.canAutoEq).toBe(true));
     act(() => {
-      void result.current.handleAutoEq();
+      void result.current.matchHeadphones();
     });
     expect(result.current.autoEqRunning).toBe(true);
 
@@ -267,7 +267,7 @@ it("pass2 AutoEQ cannot turn processing back on after disable", async () => {
   const { result } = renderHook(() => useEqualizerEngine());
   await waitFor(() => expect(result.current.canAutoEq).toBe(true));
   act(() => {
-    void result.current.handleAutoEq();
+    void result.current.matchHeadphones();
   });
   act(() => result.current.handleEnabled(false));
   await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
@@ -282,7 +282,7 @@ it("AutoEQ applies with the latest enabled state after enable mid-run", async ()
   const { result } = renderHook(() => useEqualizerEngine());
   await waitFor(() => expect(result.current.canAutoEq).toBe(true));
   act(() => {
-    void result.current.handleAutoEq();
+    void result.current.matchHeadphones();
   });
   act(() => result.current.handleEnabled(true));
   await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
@@ -299,7 +299,7 @@ it("AutoEQ preserves the previous bands and preamp across a switch to Graphic an
   const { result } = renderHook(() => useEqualizerEngine());
   await waitFor(() => expect(result.current.canAutoEq).toBe(true));
   act(() => {
-    void result.current.handleAutoEq();
+    void result.current.matchHeadphones();
   });
   act(() => result.current.handleModeChange("graphic"));
   await act(async () => pending.resolve({ preamp: -2, bands: [band(200, 2)] }));
@@ -326,8 +326,10 @@ it("pass2 stale preset references must not silently discard AutoEQ", async () =>
   const { result } = renderHook(() => useEqualizerEngine());
   await waitFor(() => expect(result.current.measurements.length).toBe(1));
   expect(result.current.missingMeasurementNames).toEqual(["Deleted"]);
-  if (!result.current.canAutoEq) return;
-  await act(async () => result.current.handleAutoEq());
+  expect(result.current.canAutoEq).toBe(true);
+  await act(async () => {
+    await result.current.matchHeadphones();
+  });
   expect(mocks.setPeq).toHaveBeenCalled();
   expect(
     useToastStore
@@ -463,4 +465,131 @@ it("tells the user which imported filters were left out", async () => {
   const toasts = useToastStore.getState().toasts;
   expect(toasts.map((toast) => toast.type)).toEqual(["error"]);
   expect(toasts[0].message).toContain("NO");
+});
+
+describe("matching headphones", () => {
+  const matchedBands = [band(200, 2)];
+  const graphicGains = [3, 0, 0, 0, 0, 0, 0, 0, 0, -2];
+
+  async function startMatched() {
+    mocks.runAutoEqBackend.mockResolvedValue({
+      preamp: -2,
+      bands: matchedBands,
+    });
+    const view = renderHook(() => useEqualizerEngine());
+    await waitFor(() => expect(view.result.current.canAutoEq).toBe(true));
+    await act(async () => {
+      expect(await view.result.current.matchHeadphones()).toBe("matched");
+    });
+    return view;
+  }
+
+  it("matches from graphic mode, and Undo brings the graphic EQ back", async () => {
+    useSettingsStore.setState({
+      eqMode: "graphic",
+      eqPreamp: -4,
+      eqGains: graphicGains,
+    });
+    const { result } = await startMatched();
+    expect(useSettingsStore.getState()).toMatchObject({
+      eqMode: "parametric",
+      eqPreamp: -2,
+      peqBands: matchedBands,
+    });
+    expect(result.current.isMatched).toBe(true);
+
+    act(() => result.current.undoMatch());
+    expect(useSettingsStore.getState()).toMatchObject({
+      eqMode: "graphic",
+      eqPreamp: -4,
+      eqGains: graphicGains,
+      peqBands: [band(100)],
+      headphoneMatch: null,
+    });
+    expect(lastSetEqCall()).toEqual([true, -4, graphicGains]);
+  });
+
+  it("undoes to the EQ from before the first match after trying another sound", async () => {
+    mocks.getTargetCurves.mockResolvedValue([
+      curve("IE Target A"),
+      curve("IE Target B"),
+    ]);
+    const { result } = await startMatched();
+    mocks.runAutoEqBackend.mockResolvedValue({
+      preamp: -5,
+      bands: [band(300, 5)],
+    });
+    // The target is passed in directly, before any render has selected it.
+    await act(async () => {
+      expect(
+        await result.current.matchHeadphones(undefined, curve("IE Target B")),
+      ).toBe("matched");
+    });
+    expect(useSettingsStore.getState().selectedTargets).toEqual([
+      "IE Target B",
+    ]);
+
+    act(() => result.current.undoMatch());
+    expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
+    expect(lastSetPeqCall()?.[1]).toBe(0);
+  });
+
+  it("stops calling it a match once a filter changes", async () => {
+    const { result } = await startMatched();
+    act(() => result.current.handlePeqBand(0, { gain: 1 }));
+    expect(result.current.isMatched).toBe(false);
+  });
+
+  it("plays Before at the same preamp without saving it", async () => {
+    const { result } = await startMatched();
+    act(() => result.current.listenTo("before"));
+    expect(result.current.listening).toBe("before");
+    expect(lastSetPeqCall()?.slice(0, 2)).toEqual([true, -2]);
+    expect(lastSetPeqCall()?.[2]).toEqual([
+      expect.objectContaining({ enabled: false }),
+    ]);
+    expect(useSettingsStore.getState().peqBands).toEqual(matchedBands);
+
+    act(() => result.current.listenTo("after"));
+    expect(lastSetPeqCall()?.[2]).toEqual([
+      expect.objectContaining({ enabled: true }),
+    ]);
+  });
+
+  it("brings the match back when closed while Before plays", async () => {
+    const { result, unmount } = await startMatched();
+    act(() => result.current.listenTo("before"));
+    unmount();
+    expect(lastSetPeqCall()).toEqual([
+      true,
+      -2,
+      [expect.objectContaining({ enabled: true, freq: 200, gain: 2 })],
+    ]);
+  });
+
+  it("matches while the equalizer is off without turning it on", async () => {
+    useSettingsStore.setState({ eqEnabled: false });
+    const { result } = await startMatched();
+    expect(useSettingsStore.getState().eqEnabled).toBe(false);
+    expect(lastSetPeqCall()?.[0]).toBe(false);
+    act(() => result.current.listenTo("before"));
+    expect(result.current.listening).toBe("after");
+  });
+
+  it("uses the last headphone and target of an older multiple selection", async () => {
+    mocks.getHeadphoneMeasurements.mockResolvedValue([
+      curve("Measurement A"),
+      curve("Measurement B"),
+    ]);
+    useSettingsStore.setState({
+      selectedMeasurements: ["Measurement A", "Measurement B"],
+    });
+    await startMatched();
+    expect(mocks.runAutoEqBackend.mock.calls[0]?.[0].name).toBe(
+      "Measurement B",
+    );
+    expect(useSettingsStore.getState().selectedMeasurements).toEqual([
+      "Measurement B",
+    ]);
+  });
 });

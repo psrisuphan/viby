@@ -171,7 +171,7 @@ function featureRule(file: string, selector: string) {
 describe("off switches", () => {
   it.each([
     ["settings/SettingsModal.css", ".settings-switch"],
-    ["equalizer/EqualizerGraphic.css", ".eq-switch"],
+    ["equalizer/EqualizerTab.css", ".eq-switch"],
     ["equalizer/TrackGraphicEqModal.css", ".track-eq-toggle"],
   ])("%s outlines the track in a readable color", (file, prefix) => {
     expect(featureRule(file, `${prefix}-track`)).toContain(

@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  calculateEqResponseBackend: async () => Array(360).fill(0),
   clearTrackEqOverride: mocks.clear,
   deleteTrackEqOverride: mocks.delete,
   getTrackEqOverride: mocks.get,

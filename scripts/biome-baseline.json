@@ -24,9 +24,6 @@
     "src/app/App.tsx": {
       "lint/suspicious/useIterableCallbackReturn": 1
     },
-    "tests/browser/routes/T14KeyboardRoute.tsx": {
-      "lint/a11y/useSemanticElements": 1
-    },
     "src/app/layout/Sidebar.css": {
       "lint/complexity/noImportantStyles": 26,
       "lint/style/noDescendingSpecificity": 1
@@ -42,53 +39,22 @@
       "lint/a11y/noStaticElementInteractions": 1,
       "lint/correctness/useExhaustiveDependencies": 2
     },
-    "src/features/equalizer/autoeq.ts": {
-      "lint/style/useImportType": 1
-    },
-    "src/features/equalizer/EqGraph.tsx": {
-      "lint/correctness/useExhaustiveDependencies": 7,
-      "lint/style/noNonNullAssertion": 1,
-      "lint/style/useExponentiationOperator": 3,
-      "lint/style/useImportType": 1
-    },
     "src/features/equalizer/EqNumericField.tsx": {
       "lint/a11y/noAutofocus": 1,
       "lint/a11y/noStaticElementInteractions": 1,
       "lint/suspicious/noGlobalIsNan": 1
     },
-    "src/features/equalizer/EqualizerGraphic.css": {
-      "lint/style/noDescendingSpecificity": 5
-    },
-    "src/features/equalizer/EqualizerPeqBands.css": {
-      "lint/complexity/noImportantStyles": 26,
-      "lint/style/noDescendingSpecificity": 3
-    },
-    "src/features/equalizer/EqualizerPeqControls.css": {
-      "lint/style/noDescendingSpecificity": 3
-    },
-    "src/features/equalizer/EqualizerPeqCurves.css": {
-      "lint/style/noDescendingSpecificity": 2
-    },
-    "src/features/equalizer/EqualizerPeqWorkspace.css": {
-      "lint/complexity/noImportantStyles": 14,
-      "lint/style/noDescendingSpecificity": 3
-    },
-    "src/features/equalizer/EqualizerPresets.css": {
-      "lint/style/noDescendingSpecificity": 3
+    "src/features/equalizer/EqualizerTab.css": {
+      "lint/style/noDescendingSpecificity": 1
     },
     "src/features/equalizer/EqualizerTab.tsx": {
-      "lint/a11y/noAutofocus": 1,
-      "lint/correctness/useExhaustiveDependencies": 1,
-      "lint/suspicious/noArrayIndexKey": 1,
-      "lint/suspicious/noExplicitAny": 6,
-      "lint/suspicious/useIterableCallbackReturn": 1
+      "lint/a11y/noAutofocus": 1
+    },
+    "src/features/equalizer/HeadphoneMatch.css": {
+      "lint/style/noDescendingSpecificity": 7
     },
     "src/features/equalizer/OnlineDbModal.css": {
       "lint/style/noDescendingSpecificity": 1
-    },
-    "src/features/equalizer/OnlineDbModal.tsx": {
-      "lint/correctness/useExhaustiveDependencies": 1,
-      "lint/suspicious/noExplicitAny": 2
     },
     "src/features/equalizer/PeqPresetControls.tsx": {
       "lint/a11y/noAutofocus": 1
@@ -210,14 +176,14 @@
       "lint/a11y/useSemanticElements": 3,
       "lint/correctness/useExhaustiveDependencies": 1
     },
-    "src/features/settings/settingsStore.ts": {
-      "lint/suspicious/noApproximativeNumericConstant": 2
-    },
     "src/features/settings/ThemePicker.css": {
       "lint/style/noDescendingSpecificity": 2
     },
     "src/features/settings/ThemePicker.tsx": {
       "lint/a11y/useSemanticElements": 1
+    },
+    "src/features/settings/settingsStore.ts": {
+      "lint/suspicious/noApproximativeNumericConstant": 2
     },
     "src/generated/bindings.ts": {
       "lint/suspicious/noExplicitAny": 2
@@ -254,6 +220,9 @@
     },
     "src/shared/styles/themes.test.ts": {
       "lint/style/noNonNullAssertion": 1
+    },
+    "tests/browser/routes/T14KeyboardRoute.tsx": {
+      "lint/a11y/useSemanticElements": 1
     }
   }
 }

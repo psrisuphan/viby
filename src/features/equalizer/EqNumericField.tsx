@@ -19,6 +19,8 @@ export function NumField({
   disabled,
   onCommit,
   className,
+  ariaLabel,
+  decimals = 2,
 }: {
   value: number;
   min: number;
@@ -26,14 +28,18 @@ export function NumField({
   disabled?: boolean;
   onCommit: (v: number) => void;
   className?: string;
+  ariaLabel?: string;
+  decimals?: number;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const display = draft ?? value.toFixed(2);
+  const display = draft ?? value.toFixed(decimals);
 
   const commit = () => {
     if (draft !== null) {
-      const parsed = parseFloat(draft);
-      if (!isNaN(parsed)) onCommit(round2(clamp(parsed, min, max)));
+      // Accept a decimal comma too.
+      const parsed = parseFloat(draft.replace(",", "."));
+      if (!isNaN(parsed))
+        onCommit(Number(clamp(parsed, min, max).toFixed(decimals)));
       setDraft(null);
     }
   };
@@ -43,6 +49,7 @@ export function NumField({
       className={`eq-num${className ? ` ${className}` : ""}`}
       type="text"
       inputMode="decimal"
+      aria-label={ariaLabel}
       value={display}
       disabled={disabled}
       onFocus={(e) => e.currentTarget.select()}
@@ -50,6 +57,11 @@ export function NumField({
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
+        // Escape drops the typed value first; the window stays open.
+        if (e.key === "Escape" && draft !== null) {
+          e.preventDefault();
+          setDraft(null);
+        }
       }}
     />
   );

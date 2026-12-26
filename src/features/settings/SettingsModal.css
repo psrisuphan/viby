@@ -14,11 +14,18 @@
     max-height 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-/* PEQ full-page mode — no sidebar, nearly full viewport */
-.settings-modal--peq-page {
+/* Room for the graphic equalizer beside the sidebar. */
+.settings-modal--equalizer {
+  width: 860px;
+  height: 640px;
+}
+
+/* Matching headphones uses the whole window, without the sidebar. */
+.settings-modal--match {
   width: 95vw;
+  max-width: 1160px;
   height: 95vh;
-  max-height: 95vh;
+  max-height: 820px;
 }
 
 /* ── Sidebar ──────────────────────────────────────── */
@@ -115,176 +122,6 @@
   letter-spacing: -0.01em;
 }
 
-/* PEQ back button */
-.peq-back-btn {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.3rem 0.6rem 0.3rem 0.35rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-glass);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background 0.15s,
-    color 0.15s,
-    border-color 0.15s;
-}
-.peq-back-btn:hover {
-  background: var(--bg-glass-heavy);
-  color: var(--text-primary);
-  border-color: var(--text-tertiary);
-}
-
-/* PEQ page title badge */
-.peq-page-title {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  color: var(--accent);
-  padding: 0.25rem 0.6rem;
-  border-radius: var(--radius-md);
-  background: var(--accent-subtle);
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
-/* PEQ header variant — no bottom border padding change */
-.settings-content-header--peq {
-  border-bottom: 1px solid var(--border);
-}
-
-.settings-content-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-width: 0;
-}
-
-/* ── PEQ preset controls (header row) ── */
-.eq-peq-preset-dropdown-wrap,
-.eq-peq-preset-save-wrap {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.eq-peq-preset-save-input {
-  height: 28px;
-  font-size: var(--font-size-xs);
-  padding: 0 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text-primary);
-  outline: none;
-  width: 130px;
-  transition: border-color 0.15s;
-}
-.eq-peq-preset-save-input:focus {
-  border-color: var(--accent);
-}
-.eq-peq-preset-save-input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.eq-peq-preset-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition:
-    background 0.15s,
-    color 0.15s,
-    border-color 0.15s;
-}
-.eq-peq-preset-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  border-color: var(--border-hover);
-}
-.eq-peq-preset-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.eq-peq-preset-btn--save {
-  background: var(--accent);
-  color: var(--text-on-accent);
-  border-color: var(--accent);
-}
-.eq-peq-preset-btn--save:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-  color: var(--text-on-accent);
-}
-
-.eq-peq-preset-btn--add {
-  color: var(--text-secondary);
-}
-.eq-peq-preset-btn--add:hover:not(:disabled) {
-  color: var(--accent);
-  background: var(--accent-subtle);
-  border-color: var(--border-accent);
-}
-
-.eq-peq-preset-btn--delete {
-  color: var(--danger);
-}
-.eq-peq-preset-btn--delete:hover:not(:disabled) {
-  color: var(--danger);
-  background: var(--color-error-subtle);
-  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-}
-
-/* PEQ mode toggle icon button */
-.eq-mode-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-glass);
-  background: var(--bg-glass);
-  color: var(--text-tertiary);
-  cursor: pointer;
-  transition:
-    color 0.15s,
-    background 0.15s,
-    border-color 0.15s,
-    box-shadow 0.15s;
-  padding: 0;
-}
-.eq-mode-toggle:hover {
-  color: var(--text-primary);
-  background: var(--bg-glass-heavy);
-  border-color: var(--text-tertiary);
-}
-.eq-mode-toggle--active {
-  color: var(--accent);
-  background: var(--accent-subtle);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 25%, transparent);
-}
-.eq-mode-toggle--active:hover {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-  border-color: var(--accent);
-}
-
 .settings-close {
   color: var(--text-tertiary);
 }
@@ -315,9 +152,9 @@
   display: none;
 }
 
-/* In PEQ mode the body should not scroll itself */
-.settings-body:has(.settings-section-list--peq) {
-  overflow-y: hidden;
+.settings-modal--match .settings-body {
+  padding: 0;
+  overflow: hidden;
 }
 
 .settings-section-list {

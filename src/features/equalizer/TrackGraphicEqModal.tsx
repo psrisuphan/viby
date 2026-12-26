@@ -22,74 +22,17 @@ import {
   type TrackEqOverrideLoadState,
 } from "../playback/useTrackEqModal";
 import { EQ_BAND_COUNT, useSettingsStore } from "../settings/settingsStore";
-import EqGainSlider from "./EqGainSlider";
+import { GAIN_MAX, GAIN_MIN } from "./eqConstants";
+import GraphicEqEditor from "./GraphicEqEditor";
+import PreampControl from "./PreampControl";
 import { enqueueTrackEqOperation } from "./trackEqOperations";
 import "./EqualizerTab.css";
 import "./TrackGraphicEqModal.css";
 
-const BAND_LABELS = [
-  "32",
-  "64",
-  "125",
-  "250",
-  "500",
-  "1k",
-  "2k",
-  "4k",
-  "8k",
-  "16k",
-];
-const DB_MARKS = [12, 9, 6, 3, 0, -3, -6, -9, -12];
-const GAIN_MIN = -12;
-const GAIN_MAX = 12;
 const POPOVER_MAX_WIDTH = 500;
 
 function clampGain(value: number) {
   return Math.min(GAIN_MAX, Math.max(GAIN_MIN, Math.round(value * 10) / 10));
-}
-
-function parseGain(value: string, fallback: number) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? clampGain(parsed) : fallback;
-}
-
-function GainInput({
-  value,
-  disabled,
-  accent,
-  onCommit,
-}: {
-  value: number;
-  disabled?: boolean;
-  accent?: boolean;
-  onCommit: (value: number) => void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft !== null) onCommit(parseGain(draft, value));
-    setDraft(null);
-  };
-
-  return (
-    <input
-      className={`eq-num${accent ? " eq-num--accent" : ""}`}
-      type="text"
-      inputMode="decimal"
-      value={draft ?? value}
-      disabled={disabled}
-      onFocus={(event) => event.currentTarget.select()}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") event.currentTarget.blur();
-        // Escape drops the typed draft first; the popover stays open.
-        if (event.key === "Escape" && draft !== null) {
-          event.preventDefault();
-          setDraft(null);
-        }
-      }}
-    />
-  );
 }
 
 interface Props {
@@ -480,58 +423,17 @@ export default function TrackGraphicEqModal({
               Reset
             </button>
           </div>
-          <div className="track-eq-board-scroll">
-            <div
-              className={`eq-board track-eq-board${enabled ? "" : " eq-board--disabled"}`}
-            >
-              <div className="eq-band track-eq-band--preamp">
-                <GainInput
-                  value={preamp}
-                  disabled={!enabled}
-                  accent
-                  onCommit={updatePreamp}
-                />
-                <EqGainSlider
-                  value={preamp}
-                  disabled={!enabled}
-                  label="Track EQ preamp gain"
-                  accent
-                  onChange={updatePreamp}
-                />
-                <div className="eq-band-label eq-band-label--accent">Pre</div>
-              </div>
-              <div className="eq-board-divider" />
-              <div className="track-eq-db-scale" aria-hidden="true">
-                {DB_MARKS.map((mark) => (
-                  <span className={mark === 0 ? "is-zero" : ""} key={mark}>
-                    <i />
-                    {mark === 12
-                      ? "+12 dB"
-                      : mark === 0
-                        ? "0 dB"
-                        : mark === -12
-                          ? "-12 dB"
-                          : ""}
-                  </span>
-                ))}
-              </div>
-              {BAND_LABELS.map((label, index) => (
-                <div className="eq-band" key={label}>
-                  <GainInput
-                    value={gains[index] ?? 0}
-                    disabled={!enabled}
-                    onCommit={(value) => setBand(index, value)}
-                  />
-                  <EqGainSlider
-                    value={gains[index] ?? 0}
-                    disabled={!enabled}
-                    label={`${label} Hz track EQ gain`}
-                    onChange={(value) => setBand(index, value)}
-                  />
-                  <div className="eq-band-label">{label}</div>
-                </div>
-              ))}
-            </div>
+          <div className="track-eq-board">
+            <GraphicEqEditor
+              gains={gains}
+              labelSuffix="Hz track EQ gain"
+              onChange={setBand}
+            />
+            <PreampControl
+              value={preamp}
+              label="Track EQ preamp gain"
+              onChange={updatePreamp}
+            />
           </div>
         </div>
       )}

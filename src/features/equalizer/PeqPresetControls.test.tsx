@@ -39,6 +39,7 @@ beforeEach(() => {
   mocks.setPeq.mockResolvedValue(undefined);
   useSettingsStore.setState({
     eqEnabled: true,
+    eqMode: "graphic",
     eqPreamp: 0,
     peqBands: [band(100)],
     peqPresets: [],
@@ -97,6 +98,7 @@ describe("PeqPresetControls load", () => {
     expect(useSettingsStore.getState().peqBands).toEqual([band(100)]);
     expect(useSettingsStore.getState().eqPreamp).toBe(0);
     expect(useSettingsStore.getState().selectedPeqPresetName).toBe("");
+    expect(useSettingsStore.getState().eqMode).toBe("graphic");
     expect(
       useToastStore
         .getState()
@@ -115,6 +117,8 @@ describe("PeqPresetControls load", () => {
       expect(useSettingsStore.getState().selectedPeqPresetName).toBe("Good"),
     );
     expect(useSettingsStore.getState().peqBands).toEqual([band(200, 3)]);
+    // The backend now plays these filters, so the mode has to say so.
+    expect(useSettingsStore.getState().eqMode).toBe("parametric");
     expect(useSettingsStore.getState().eqPreamp).toBe(-2);
     expect(mocks.setPeq).toHaveBeenCalledWith(true, -2, [
       expect.objectContaining({ freq: 200, gain: 3 }),
