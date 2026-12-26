@@ -607,6 +607,48 @@ assert.equal(field(artifact, "path", 10), "release-artifacts/");
 assert.equal(field(artifact, "if-no-files-found", 10), "error");
 assert.match(field(artifact, "name", 10), /runner\.os/);
 
+const draft = block(jobs, "draft-release", 2);
+assert.equal(field(draft, "needs", 4), "gate", "drafts must wait for the gate");
+assert.equal(
+  condition(draft),
+  "github.event_name == 'push' && github.ref_type == 'tag'",
+  "only pushed tags may draft a release",
+);
+assert.equal(field(block(workflow, "permissions", 0), "contents", 2), "read");
+assert.equal(
+  workflow.match(/^\s+[\w-]+: write\b/gm)?.length,
+  1,
+  "only the draft job may write",
+);
+assert.equal(field(block(draft, "permissions", 4), "contents", 6), "write");
+assert.equal(
+  field(
+    block(pinnedActionStep(draft, "actions/checkout"), "with", 8),
+    "persist-credentials",
+    10,
+  ),
+  "false",
+);
+const draftOrder = [
+  "gh run list --workflow security.yml",
+  "uses: actions/download-artifact@",
+  "node scripts/release-draft.mjs",
+  "gh release create",
+].map((text) => draft.indexOf(text));
+assert.ok(
+  draftOrder.every((at, index) => at > (draftOrder[index - 1] ?? 0)),
+  "the draft job must check security, then verify installers, then draft",
+);
+assert.match(
+  draft,
+  /gh release create "\$GITHUB_REF_NAME" --draft --verify-tag/,
+);
+assert.doesNotMatch(
+  workflow,
+  /--draft=false|gh release edit/,
+  "CI must never publish a release",
+);
+
 execFileSync(
   process.execPath,
   [
@@ -618,6 +660,7 @@ execFileSync(
     "scripts/biome-budget.test.mjs",
     "scripts/release-version.test.mjs",
     "scripts/release-bundles.test.mjs",
+    "scripts/release-draft.test.mjs",
     "scripts/sample-native-resources.test.mjs",
   ],
   { stdio: "inherit" },

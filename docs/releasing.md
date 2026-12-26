@@ -1,8 +1,8 @@
 # Releasing Viby
 
-CI builds candidates. It does not publish them, or sign them with a publisher
-certificate.
-Release Drafter prepares notes, not approval to distribute.
+CI builds candidates and, for a tag, prepares a draft release. It does not
+publish the release, or sign the installers with a publisher certificate. A
+draft is not approval to distribute.
 
 No step below may be skipped because a build "looks right": a release is
 publishable only after the approval gate, tag CI, signing (or an approved
@@ -29,9 +29,9 @@ certificates become available, use the signed path below.
 
 ## Prepare the release
 
-1. Review [the changelog](../CHANGELOG.md) against the draft and changes since
-   the last release. Move the approved entries under a `## [X.Y.Z]` (or
-   `## X.Y.Z`) heading dated with the release date.
+1. Review [the changelog](../CHANGELOG.md) against the changes since the last
+   release. Move the approved entries under a `## [X.Y.Z]` (or `## X.Y.Z`)
+   heading dated with the release date. That section becomes the release notes.
 2. Set the same stable `X.Y.Z` in `package.json`, both root version fields in
    `package-lock.json`, `src-tauri/Cargo.toml`, the Viby package in
    `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. Update the newest
@@ -71,13 +71,31 @@ Confirm, on the expected commit:
   test passed. It does not launch the installed app or WebView, so it does not
   replace the native smoke gate.
 
+### The draft release
+
+After the CI gate and the tag's Security workflow pass, the `Draft release` job
+in `ci.yml` checks the exact installer names and their checksums. It then creates
+a draft with the installers, one `SHA256SUMS-<system>` file each for macOS,
+Windows and Linux, and notes made from the changelog by
+`scripts/release-draft.mjs`. The files are the tag run's CI artifacts, byte for
+byte.
+
+The job stops if a release or draft for the tag already exists, so it never
+overwrites edited notes. To recreate a draft, delete it and re-run the job
+within seven days, before the artifacts expire.
+
+The notes always say that the installers are unsigned. Change that text in the
+script before the first signed release, which must replace the draft's files with
+the signed ones.
+
+### Check the files
+
 Review audit warnings with the release owner and record their disposition.
 Failed or unavailable checks, unresolved vulnerabilities, and missing native
-evidence block publication. Download the three artifacts
-(`viby-<runner.os>-<sha>-<run_attempt>`, retained for seven days) from the CI
-run within that window, each into a separate directory. Publish only artifacts
-from the tag's run. PR and `main` runs build with lighter optimization (no full
-LTO) to save time, unless the PR carries the `release-bundle` label.
+evidence block publication. Download the draft's files into one directory.
+Publish only artifacts from the tag's run. PR and `main` runs build with lighter
+optimization (no full LTO) to save time, unless the PR carries the
+`release-bundle` label.
 
 | Runner  | Expected installers    |
 | ------- | ---------------------- |
@@ -86,8 +104,8 @@ LTO) to save time, unless the PR carries the `release-bundle` label.
 | Linux   | DEB, RPM and AppImage  |
 
 Check the filenames, versions and architectures against the intended release.
-In each extracted directory, verify `SHA256SUMS` with `shasum -a 256 -c SHA256SUMS`
-on macOS or `sha256sum --check SHA256SUMS` on Linux. On Windows compare
+Verify each system's file with `shasum -a 256 -c SHA256SUMS-<system>` on macOS or
+`sha256sum --check SHA256SUMS-<system>` on Linux. On Windows compare
 `Get-FileHash -Algorithm SHA256 *.exe,*.msi` with the manifest.
 Checksums detect changed bytes; they do not prove publisher identity.
 
@@ -119,10 +137,9 @@ Checksums detect changed bytes; they do not prove publisher identity.
   hold the release. Use the [installed-app benchmark protocol](native-benchmark.md)
   when startup, resource-use or window-reuse measurements are part of the
   release comparison. Stop on failures or missing checks.
-- Review the draft against the approved tag and SHA. Attach only the verified
-  installers and uniquely named manifests (e.g. `SHA256SUMS-macOS`). Confirm
-  release approval before publishing. Download the published files and verify
-  their hashes again.
+- Review the draft's notes and files against the approved tag and SHA. Confirm
+  release approval, then publish the draft on GitHub. Download the published
+  files and verify their hashes again.
 
 ## Evidence manifest
 
