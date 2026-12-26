@@ -119,6 +119,24 @@ fn oversampled_pipeline_preserves_stereo_length_and_alignment() {
     }
 }
 
+#[test]
+fn oversampled_short_streams_match_a_fresh_start_after_flush() {
+    let block = OVERSAMPLED_BLOCK_SIZE;
+    // EOF holds the final frame, so every shorter run should yield the same prefix.
+    let input = vec![[0.4, -0.2]; block + 1];
+    for ratio in [2, 4] {
+        let mut engine = DspEngine::new(2, 48_000.0, ratio, Topology::Tdf2);
+        let reference = run_oversampled_engine(&mut engine, &input);
+        assert_eq!(reference.len(), input.len());
+        assert!(reference[0][0] > 0.2 && reference[0][1] < -0.1);
+        for frames in [1, block - 1, block, block + 1] {
+            engine.flush_buffers();
+            let output = run_oversampled_engine(&mut engine, &input[..frames]);
+            assert_eq!(output, reference[..frames], "{ratio}x, {frames} frames");
+        }
+    }
+}
+
 fn band(filter_type: u8, freq: f64, gain_db: f64, q: f64) -> BandConfig {
     BandConfig {
         enabled: true,
