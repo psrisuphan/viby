@@ -1,6 +1,7 @@
 import { TrayIcon } from "@tauri-apps/api/tray";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import logoUrl from "../../../src-tauri/icons/icon.png";
+import { getPlatform } from "../../shared/utils/platform";
 
 const TRAY_ID = "main";
 const FALLBACK_ACCENT = "hsl(125, 75%, 70%)";
@@ -31,6 +32,9 @@ export async function applyThemeRuntimeIcon(accent: string) {
 }
 
 async function updateTrayIcon(icon: Uint8Array) {
+  // macOS colours its own menu bar icon, which src-tauri/src/app/tray.rs sets.
+  if (getPlatform() === "macos") return;
+
   const tray = await TrayIcon.getById(TRAY_ID);
   if (tray) await tray.setIcon(icon);
 }
