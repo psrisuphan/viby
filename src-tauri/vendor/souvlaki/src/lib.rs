@@ -4,6 +4,8 @@
 #![doc = include_str!("../README.md")]
 
 mod config;
+#[cfg(any(target_os = "windows", test))]
+mod file_url;
 mod platform;
 
 use std::{fmt::Debug, time::Duration};
