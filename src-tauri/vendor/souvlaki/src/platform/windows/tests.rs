@@ -57,16 +57,28 @@ fn cover_file_url_opens_the_file() {
     assert_eq!(stream.unwrap(), COVER.len() as u64);
 }
 
-fn wait_for_session(title: &str) -> SessionProperties {
-    let manager = SessionManager::RequestAsync().unwrap().get().unwrap();
+/// What Windows shows for a session: title, artist and whether there is a cover.
+type Shown = (String, String, bool);
+
+fn shown(properties: &SessionProperties) -> Shown {
+    (
+        properties.Title().unwrap().to_string(),
+        properties.Artist().unwrap().to_string(),
+        properties.Thumbnail().is_ok(),
+    )
+}
+
+/// Waits until a session shows exactly this. Windows updates sessions in its own
+/// time and can show the new text before the new cover.
+fn wait_until_shown(manager: &SessionManager, title: &str, artist: &str, cover: bool) {
+    let expected = (title.to_string(), artist.to_string(), cover);
     let deadline = Instant::now() + Duration::from_secs(20);
-    let mut seen = Vec::new();
+    let mut seen: Vec<Shown> = Vec::new();
     while Instant::now() < deadline {
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, HWND(0), 0, 0, PM_REMOVE) }.as_bool() {
             unsafe { DispatchMessageW(&message) };
         }
-        seen.clear();
         for session in manager.GetSessions().unwrap() {
             let Ok(properties) = session
                 .TryGetMediaPropertiesAsync()
@@ -74,15 +86,31 @@ fn wait_for_session(title: &str) -> SessionProperties {
             else {
                 continue;
             };
-            let current = properties.Title().unwrap().to_string();
-            if current == title {
-                return properties;
+            let current = shown(&properties);
+            if current == expected {
+                println!("{:?} after {:?}", expected, seen);
+                return;
             }
-            seen.push(current);
+            if seen.last() != Some(&current) {
+                seen.push(current);
+            }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
     }
-    panic!("Windows never showed {:?}; it showed {:?}", title, seen);
+    panic!("Windows never showed {:?}; it showed {:?}", expected, seen);
+}
+
+fn metadata<'a>(
+    title: &'a str,
+    artist: Option<&'a str>,
+    cover_url: Option<&'a str>,
+) -> MediaMetadata<'a> {
+    MediaMetadata {
+        title: Some(title),
+        artist,
+        cover_url,
+        ..MediaMetadata::default()
+    }
 }
 
 #[test]
@@ -117,32 +145,27 @@ fn windows_shows_each_track_with_only_its_own_cover() {
         .unwrap();
 
     let (path, url) = write_cover("session");
-    let metadata = |title, artist, cover_url| MediaMetadata {
-        title: Some(title),
-        artist,
-        cover_url,
-        ..MediaMetadata::default()
-    };
-
-    controls
-        .set_metadata(metadata("With cover", Some("Artist"), Some(&url)))
-        .unwrap();
-    let shown = wait_for_session("With cover");
-    assert_eq!(shown.Artist().unwrap(), "Artist");
-    assert!(shown.Thumbnail().is_ok(), "the cover is missing");
-
-    controls
-        .set_metadata(metadata("No cover", None, None))
-        .unwrap();
-    let shown = wait_for_session("No cover");
-    assert_eq!(shown.Artist().unwrap(), "");
-    assert!(shown.Thumbnail().is_err(), "the previous cover is shown");
-
     let missing = "file:///C:/souvlaki-missing-cover.png";
-    assert!(controls
-        .set_metadata(metadata("Broken cover", None, Some(missing)))
-        .is_err());
-    wait_for_session("Broken cover");
+    let manager = SessionManager::RequestAsync().unwrap().get().unwrap();
+
+    // Several rounds, because the order in which Windows updates varies.
+    for round in 0..10 {
+        let title = format!("With cover {round}");
+        controls
+            .set_metadata(metadata(&title, Some("Artist"), Some(&url)))
+            .unwrap();
+        wait_until_shown(&manager, &title, "Artist", true);
+
+        let title = format!("No cover {round}");
+        controls.set_metadata(metadata(&title, None, None)).unwrap();
+        wait_until_shown(&manager, &title, "", false);
+
+        let title = format!("Broken cover {round}");
+        assert!(controls
+            .set_metadata(metadata(&title, None, Some(missing)))
+            .is_err());
+        wait_until_shown(&manager, &title, "", false);
+    }
 
     std::fs::remove_file(path).unwrap();
 }

@@ -127,7 +127,7 @@ jobs:
       - run: npm ci
       - name: Test Windows media controls
         if: runner.os == 'Windows'
-        run: cargo test --manifest-path src-tauri/vendor/souvlaki/Cargo.toml --lib --locked
+        run: cargo test --manifest-path src-tauri/vendor/souvlaki/Cargo.toml --lib --locked -- --show-output
       - name: Build release bundles
         run: npm run tauri build -- --ci
       - name: Verify installers and generate SHA-256 checksums
