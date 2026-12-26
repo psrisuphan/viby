@@ -48,4 +48,47 @@ Filter 10: ON PK Fc 16000 Hz Gain 4.84 dB Q 0.537
       q: 0.4,
     });
   });
+
+  it.each([
+    ["PK", 0],
+    ["LS", 1],
+    ["LSC", 1],
+    ["LSQ", 1],
+    ["HS", 2],
+    ["HSC", 2],
+    ["HSQ", 2],
+    ["LP", 3],
+    ["LPQ", 3],
+    ["HP", 4],
+    ["HPQ", 4],
+  ])("imports %s as filter type %i", (name, filterType) => {
+    const result = parseAutoEqFilters(
+      `Filter 1: ON ${name} Fc 100 Hz Gain 3 dB Q 0.8`,
+    );
+    expect(result.bands).toEqual([
+      { enabled: true, filterType, freq: 100, gain: 3, q: 0.8 },
+    ]);
+    expect(result.unsupportedTypes).toEqual([]);
+  });
+
+  it("leaves out and reports filters Viby cannot play", () => {
+    const result = parseAutoEqFilters(`
+Filter 1: ON PK Fc 100 Hz Gain 3 dB Q 1
+Filter 2: ON NO Fc 50 Hz
+Filter 3: ON AP Fc 900 Hz Q 2
+Filter 4: ON None
+`);
+    expect(result.bands).toHaveLength(1);
+    expect(result.unsupportedTypes).toEqual(["NO", "AP"]);
+  });
+
+  it("works out Q when the file gives a slope, a bandwidth or nothing", () => {
+    const q = (filter: string) =>
+      parseAutoEqFilters(`Filter: ON ${filter}`).bands[0].q;
+    expect(q("LPQ Fc 100 Hz")).toBeCloseTo(Math.SQRT1_2);
+    expect(q("LS Fc 100 Hz Gain 6 dB")).toBeCloseTo(Math.SQRT1_2);
+    expect(q("LSC 12 dB Fc 100 Hz Gain 6 dB")).toBeCloseTo(Math.SQRT1_2);
+    expect(q("LSC 6 dB Fc 100 Hz Gain 6 dB")).toBeLessThan(0.51);
+    expect(q("PK Fc 100 Hz Gain 6 dB BW Oct 1")).toBeCloseTo(Math.SQRT2);
+  });
 });
