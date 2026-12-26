@@ -1,0 +1,20 @@
+# Groups the "What's Changed" list that GitHub adds to each draft release.
+# A pull request appears once, in the first group that matches its labels.
+changelog:
+  categories:
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: App
+      labels:
+        - frontend
+        - backend
+    - title: Release and CI
+      labels:
+        - ci
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Other changes
+      labels:
+        - "*"

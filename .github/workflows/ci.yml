@@ -212,5 +212,6 @@ jobs:
             echo "::error::A release for $GITHUB_REF_NAME already exists: $existing"
             exit 1
           fi
-          url=$(gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Viby $GITHUB_REF_NAME" --notes-file notes.md release/*)
+          # GitHub adds the pull requests merged since the last release below the notes.
+          url=$(gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Viby $GITHUB_REF_NAME" --notes-file notes.md --generate-notes release/*)
           echo "Draft ready to test and publish: $url" >> "$GITHUB_STEP_SUMMARY"
