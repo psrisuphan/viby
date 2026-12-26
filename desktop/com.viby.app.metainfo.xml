@@ -31,9 +31,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" date="2026-07-27">
+    <release version="0.1.0" date="2026-12-26">
       <description>
-        <p>Initial release with pure-Rust audio engine, Opus support, MiniPlayer, Theater Mode, and GNOME integration.</p>
+        <p>First packaged release, with a local music library, gapless playback, Sound Check, graphic and parametric equalizers with AutoEQ, playlists, a mini player, theater mode, and GNOME integration.</p>
       </description>
     </release>
   </releases>
