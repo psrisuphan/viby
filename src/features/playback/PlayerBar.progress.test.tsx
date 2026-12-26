@@ -92,6 +92,36 @@ it.each([
   },
 );
 
+it("jumps on return when updates continued while the page was hidden", async () => {
+  const slider = await renderProgress();
+  slider.focus();
+  const before = parts(slider);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    visibility.mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      for (let tick = 1; tick <= 20; tick++)
+        setProgress(60 + tick / 10, 240, 1, 1 + tick);
+    });
+    expect(parts(slider).fill).toBe(before.fill);
+
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  } finally {
+    visibility.mockRestore();
+  }
+  const after = parts(slider);
+  expect(after.fill).not.toBe(before.fill);
+  expect(after.thumb).not.toBe(before.thumb);
+  expect(document.activeElement).toBe(slider);
+  expect(Number.parseFloat(after.thumb.style.left)).toBeCloseTo(
+    (62.1 / 240) * 100,
+  );
+});
+
 it.each(["paused", "reduced motion", "reduced effects"])(
   "does not smooth or look ahead with %s",
   async (mode) => {
