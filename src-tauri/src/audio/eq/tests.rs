@@ -161,7 +161,7 @@ fn response_db_returns_preamp_for_flat_bands() {
         q: 1.0,
     }];
 
-    let db = response_db_at(&bands, 1000.0, -3.0, 48_000.0);
+    let db = EqResponse::new(&bands, 48_000.0).db_at(1000.0) - 3.0;
     assert!((db + 3.0).abs() < 1.0e-6, "expected -3 dB, got {db}");
 }
 
@@ -178,7 +178,7 @@ fn recommended_preamp_offsets_a_peaking_boost() {
     for sample_rate in [44_100.0, 48_000.0, 96_000.0] {
         let bands = std::slice::from_ref(&band);
         let preamp = recommended_preamp_gain(bands, sample_rate);
-        let peak = response_db_at(bands, band.freq, preamp, sample_rate);
+        let peak = EqResponse::new(bands, sample_rate).db_at(band.freq) + preamp;
         assert!(
             peak.abs() < 0.1,
             "expected near-zero peak at {sample_rate} Hz, got {peak} dB"
@@ -196,7 +196,7 @@ fn response_db_matches_peaking_center_gain() {
         q: 1.0,
     }];
 
-    let db = response_db_at(&bands, 1000.0, 0.0, 48_000.0);
+    let db = EqResponse::new(&bands, 48_000.0).db_at(1000.0);
     assert!((db - 6.0).abs() < 0.05, "expected about +6 dB, got {db}");
 }
 
@@ -353,7 +353,7 @@ fn track_override_publishes_profile_before_single_generation_bump() {
 }
 
 #[test]
-fn oversampling_applies_filters_at_upsampled_rate() {
+fn oversampling_does_not_change_the_eq_curve() {
     let sr = 44_100u32;
     let n = sr as usize * 2;
     let samples: Vec<f32> = (0..n)
@@ -379,8 +379,8 @@ fn oversampling_applies_filters_at_upsampled_rate() {
     let rms_1x = rms_with_oversampling(1);
     let rms_4x = rms_with_oversampling(4);
     assert!(
-        rms_4x > rms_1x * 1.35,
-        "4x oversampling should apply the 16 kHz PEQ at 176.4 kHz: 1x={rms_1x}, 4x={rms_4x}"
+        (20.0 * (rms_4x / rms_1x).log10()).abs() < 0.3,
+        "4x oversampling must keep the 16 kHz band's response: 1x={rms_1x}, 4x={rms_4x}"
     );
 }
 
@@ -575,5 +575,62 @@ fn boost_and_cut_never_exceeds_the_input() {
             peak < LEVEL * 1.02,
             "{oversampling}x boosted before cutting: {peak}"
         );
+    }
+}
+
+/// Measure the played gain with a tone through the real engine.
+fn played_gain_db(bands: &[BandConfig], topology: Topology, rate: f64, freq: f64) -> f64 {
+    let mut engine = DspEngine::new(1, rate, 1, topology);
+    engine.recompute(bands);
+    let settle = (rate * 0.25) as usize;
+    let (mut sine, mut cosine) = (0.0, 0.0);
+    let window = rate as usize; // One second holds whole cycles of any whole Hz.
+    for i in 0..settle + window {
+        let phase = std::f64::consts::TAU * freq * i as f64 / rate;
+        let output = engine.process_sample(0, 0.05 * phase.sin());
+        if i >= settle {
+            sine += output * phase.sin();
+            cosine += output * phase.cos();
+        }
+    }
+    20.0 * (2.0 * sine.hypot(cosine) / window as f64 / 0.05).log10()
+}
+
+#[test]
+fn shelves_play_what_the_graph_shows_at_every_q() {
+    for topology in [Topology::Tdf2, Topology::Svf] {
+        for (filter_type, freq, tones) in [
+            (1, 200.0, [50.0, 200.0, 400.0]),
+            (2, 4000.0, [2000.0, 4000.0, 12_000.0]),
+        ] {
+            for rate in [44_100.0, 48_000.0, 96_000.0] {
+                let mut corner_gains = Vec::new();
+                for q in [0.4, 0.707, 1.5, 3.0] {
+                    let bands = [BandConfig {
+                        enabled: true,
+                        filter_type,
+                        freq,
+                        gain_db: 8.0,
+                        q,
+                    }];
+                    let graph = EqResponse::new(&bands, rate);
+                    for tone in tones {
+                        let played = played_gain_db(&bands, topology, rate, tone);
+                        let shown = graph.db_at(tone);
+                        assert!(
+                            (played - shown).abs() < 0.1,
+                            "{topology:?} type {filter_type} Q {q} {tone} Hz at {rate} Hz: played {played}, graph {shown}"
+                        );
+                        if tone == tones[2 * usize::from(filter_type == 1)] && tone != freq {
+                            corner_gains.push(played);
+                        }
+                    }
+                }
+                assert!(
+                    corner_gains.windows(2).all(|w| (w[0] - w[1]).abs() > 0.3),
+                    "shelf Q must change the sound: {corner_gains:?}"
+                );
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
 import {
+  Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useRef,
@@ -14,6 +15,8 @@ import "./Dropdown.css";
 export interface DropdownOption {
   value: string;
   label: string;
+  /** Options in a row with the same group get one heading. */
+  group?: string;
 }
 
 interface DropdownProps {
@@ -125,27 +128,33 @@ export default function Dropdown({
               style={{ pointerEvents: "auto" }}
             >
               {options.map((opt, index) => (
-                <button
-                  ref={(element) => {
-                    optionRefs.current[index] = element;
-                  }}
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={opt.value === value}
-                  className={`settings-dropdown-item${opt.value === value ? " selected" : ""}`}
-                  tabIndex={index === selectedIndex ? 0 : -1}
-                  onKeyDown={(event) => handleOptionKeyDown(event, index)}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                >
-                  <span>{opt.label}</span>
-                  {opt.value === value && (
-                    <Check size={14} className="settings-dropdown-check" />
+                <Fragment key={opt.value}>
+                  {opt.group && opt.group !== options[index - 1]?.group && (
+                    <div className="settings-dropdown-group" aria-hidden="true">
+                      {opt.group}
+                    </div>
                   )}
-                </button>
+                  <button
+                    ref={(element) => {
+                      optionRefs.current[index] = element;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={opt.value === value}
+                    className={`settings-dropdown-item${opt.value === value ? " selected" : ""}`}
+                    tabIndex={index === selectedIndex ? 0 : -1}
+                    onKeyDown={(event) => handleOptionKeyDown(event, index)}
+                    onClick={() => {
+                      onChange(opt.value);
+                      setOpen(false);
+                    }}
+                  >
+                    <span>{opt.label}</span>
+                    {opt.value === value && (
+                      <Check size={14} className="settings-dropdown-check" />
+                    )}
+                  </button>
+                </Fragment>
               ))}
             </div>
           </div>,

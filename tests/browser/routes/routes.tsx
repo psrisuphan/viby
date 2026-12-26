@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useUiStore } from "../../../src/app/state/uiStore";
-import EqGainSlider from "../../../src/features/equalizer/EqGainSlider";
+import EqHorizontalGainSlider from "../../../src/features/equalizer/EqHorizontalGainSlider";
 import { DragNumField } from "../../../src/features/equalizer/EqualizerTab";
 import AlbumInfoModal from "../../../src/features/library/AlbumInfoModal";
 import { useLibraryStore } from "../../../src/features/library/libraryStore";
@@ -263,8 +263,10 @@ function SliderInteractionFixture() {
             </div>
           </AccessibleSlider>
         )}
-        <EqGainSlider
+        <EqHorizontalGainSlider
           value={eqValue}
+          min={-12}
+          max={12}
           label="Disabled EQ gain test"
           disabled
           onChange={setEqValue}
@@ -1059,7 +1061,7 @@ export const BROWSER_TEST_ROUTES: BrowserTestRoute[] = [
         isOpen
         onClose={close}
         initialTab="equalizer"
-        initialPeqExpanded
+        initialEqualizerView="advanced"
       />
     ),
   },

@@ -1,12 +1,296 @@
-/* ============================================================================
-   Equalizer tab — matches Viby's pastel-green accent + glass-card aesthetic
-   ============================================================================ */
+/* Controls shared by the equalizer page, headphone matching and track EQ. */
 
-/* Import order preserves the cascade shared by the tab and track EQ modal. */
-@import "./EqualizerGraphic.css";
-@import "./EqualizerPresets.css";
-@import "./EqualizerPeqControls.css";
-@import "./EqualizerPeqWorkspace.css";
-@import "./EqualizerPeqBands.css";
-@import "./EqualizerPeqCurves.css";
-@import "./EqualizerResponsive.css";
+/* Compact geometric switch */
+.eq-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.eq-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.eq-switch-track {
+  display: flex;
+  align-items: center;
+  width: 36px;
+  height: 22px;
+  padding: 3px;
+  border: 1px solid var(--text-tertiary);
+  border-radius: 7px;
+  background: transparent;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast);
+}
+.eq-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--text-tertiary);
+  transition:
+    transform var(--transition-fast),
+    background var(--transition-fast);
+}
+.eq-switch:hover .eq-switch-track {
+  border-color: var(--text-secondary);
+  background: var(--bg-hover);
+}
+.eq-switch input:focus-visible + .eq-switch-track {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+.eq-switch input:checked + .eq-switch-track {
+  background: var(--accent-subtle);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.eq-switch input:checked + .eq-switch-track .eq-switch-thumb {
+  transform: translateX(14px);
+  background: var(--accent);
+}
+.eq-switch:has(input:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── Editable numeric fields ── */
+.eq-num {
+  width: 100%;
+  max-width: 38px;
+  padding: 3px 1px;
+  text-align: center;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+  transition:
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+.eq-num:hover:where(:not(:disabled)) {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+.eq-num:focus {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--accent-subtle);
+}
+.eq-num:disabled {
+  cursor: default;
+}
+/* Drag-to-adjust variant — same look as the input, but a <div> */
+.eq-num--drag {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  user-select: none;
+  touch-action: none;
+  -webkit-user-select: none;
+}
+.eq-num--drag:hover:where(:not(.eq-num--drag-disabled)) {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+.eq-num--drag-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.eq-num--drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Preamp ── */
+.eq-preamp {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.eq-preamp-label {
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.eq-preamp .eq-hslider {
+  min-width: 90px;
+}
+
+.eq-preamp .eq-num {
+  width: 54px;
+  max-width: none;
+  padding-block: 5px;
+  color: var(--text-primary);
+}
+
+.eq-preamp-unit {
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.eq-hslider {
+  flex: 1;
+  height: 24px;
+  position: relative;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+}
+.eq-hslider.is-disabled {
+  cursor: not-allowed;
+}
+.eq-hslider-area {
+  position: relative;
+  width: 100%;
+  height: 4px;
+}
+.eq-hslider-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--bg-active);
+}
+.eq-hslider-center {
+  position: absolute;
+  top: -2px;
+  width: 1px;
+  height: 8px;
+  background: var(--border-hover);
+  pointer-events: none;
+}
+.eq-hslider-fill {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent-gradient);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.eq-hslider-thumb {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: hsl(220, 12%, 96%);
+  box-shadow: 0 1px 3px hsla(0, 0%, 0%, 0.5);
+  transition:
+    width var(--transition-fast),
+    height var(--transition-fast),
+    box-shadow var(--transition-fast);
+  pointer-events: none;
+}
+.eq-hslider:hover:where(:not(.is-disabled)) .eq-hslider-thumb {
+  width: 14px;
+  height: 14px;
+  box-shadow:
+    0 1px 4px hsla(0, 0%, 0%, 0.6),
+    0 0 0 2px var(--accent-subtle-mid);
+}
+.eq-hslider.is-disabled .eq-hslider-fill {
+  background: color-mix(in srgb, var(--text-tertiary) 30%, transparent);
+  box-shadow: none;
+}
+.eq-hslider.is-disabled .eq-hslider-thumb {
+  opacity: 0.4;
+  box-shadow: none;
+}
+
+/* ── Presets ── */
+.eq-save-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+}
+.eq-save-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.eq-preset-dropdown {
+  width: 190px;
+}
+
+/* ── Equalizer page ── */
+.eq-page {
+  --geq-height: 186px;
+  gap: 12px;
+}
+
+.eq-hero {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+}
+
+.eq-hero > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.eq-hero h3 {
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.eq-hero p {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.eq-page-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.eq-page-row .eq-preamp {
+  flex: 0 0 300px;
+}
+
+.eq-page .eq-page-hint {
+  flex: 1;
+  font-size: var(--font-size-xs);
+  line-height: 1.35;
+}
+
+.eq-summary {
+  display: flex;
+  height: 230px;
+}
+
+.eq-summary.is-off {
+  opacity: 0.5;
+}

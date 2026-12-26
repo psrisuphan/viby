@@ -2,8 +2,34 @@
 
 ## Unreleased
 
+### Added
+
+- Match my headphones: pick your headphones, pick how they should sound, and
+  Viby sets the equalizer. You can use your own measurement and target files,
+  compare before and after, try another sound, or undo it. Advanced keeps every parametric EQ and AutoEQ control.
+- The graphic EQ is now a graph with points you can drag, for all music and
+  for single tracks. You can also type an exact value or use the arrow keys.
+
+### Changed
+
+- Matching uses one headphone and one target at a time. If you had several
+  selected, Viby uses the last one.
+- Shelf filters in the parametric EQ now follow their Q setting. Before,
+  playback treated every shelf as Q 0.71 whatever you set, so an existing EQ
+  or preset with a shelf at another Q will sound different. It now matches
+  the graph.
+- An EQ now sounds nearly the same at every sample rate. Treble bands change
+  the most on 88.2 kHz and higher files and with oversampling on.
+
 ### Fixed
 
+- AutoEQ no longer suggests settings that Viby then refuses to apply.
+- Importing an EQ file now recognises every shelf, low-pass and high-pass
+  name instead of turning some into peak filters, and tells you when a file
+  uses a filter Viby can't play.
+- The online headphone window is laid out properly even if you haven't opened
+  Search first. You can search it by source, it says when more than 50
+  headphones match, and an imported headphone is selected for you.
 - The main seek bar now follows playback smoothly and jumps straight to
   the current position when you change songs, skip or return to the window.
 - Discord status now checks both the artist and album before showing a

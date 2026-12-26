@@ -60,7 +60,7 @@ fn test_rust_autoeq_optimization() {
     for band in &result.bands {
         assert!(band.enabled);
         assert!(band.freq >= F_MIN && band.freq <= F_MAX);
-        assert!(band.gain >= -16.0 && band.gain <= 16.0);
+        assert!(band.gain.abs() <= MAX_GAIN_DB);
         assert!(band.q >= 0.4 && band.q <= 4.0);
     }
 }
@@ -233,4 +233,134 @@ fn precise_config_disables_smoothing() {
 
     assert_eq!(result.bands.len(), 2);
     assert!(result.loss.is_finite());
+}
+
+fn fit_curves(measurement: Vec<(f32, f32)>, target: Vec<(f32, f32)>) -> AutoEqResult {
+    let curve = |points| AutoEqTargetCurve {
+        name: "Curve".to_string(),
+        points,
+    };
+    let bands = (0..10)
+        .map(|_| AutoEqBand {
+            enabled: true,
+            filter_type: 0,
+            freq: 1000.0,
+            gain: 0.0,
+            q: 1.0,
+        })
+        .collect();
+    let options = AutoEqOptions {
+        config: None,
+        smooth: None,
+        steps: Some(1000),
+        sample_rate: None,
+    };
+    run_autoeq_inner(curve(measurement), curve(target), bands, Some(options)).unwrap()
+}
+
+/// Dips and peaks far beyond what the EQ can correct.
+fn extreme_measurement(depth: f32) -> Vec<(f32, f32)> {
+    (0..200)
+        .map(|i| {
+            let x = i as f32 / 199.0;
+            let bump = |center: f32, width: f32| (-((x - center) / width).powi(2)).exp();
+            let gain = -depth * bump(0.1, 0.12) + depth * bump(0.6, 0.05) - depth * bump(0.8, 0.07);
+            (20.0 * 1000.0f32.powf(x), gain)
+        })
+        .collect()
+}
+
+#[test]
+fn results_are_always_accepted_and_never_clip() {
+    let flat = vec![(20.0, 0.0), (20_000.0, 0.0)];
+    for depth in [6.0, 14.0, 25.0, -14.0, -25.0] {
+        for offset in [0.0, 30.0, -30.0] {
+            let target = flat.iter().map(|(f, _)| (*f, offset)).collect();
+            let result = fit_curves(extreme_measurement(depth), target);
+            let bands: Vec<_> = result
+                .bands
+                .iter()
+                .map(|band| crate::commands::playback::PeqBandParam {
+                    enabled: band.enabled,
+                    filter_type: band.filter_type,
+                    freq: band.freq,
+                    gain: band.gain,
+                    q: band.q,
+                })
+                .collect();
+            crate::commands::playback::validate_peq(result.preamp, &bands)
+                .unwrap_or_else(|error| panic!("depth {depth}, offset {offset}: {error}"));
+            let peak = max_response_db(&result.bands, DEFAULT_FS) + result.preamp;
+            assert!(
+                peak <= 0.001,
+                "depth {depth}, offset {offset}: clips by {peak} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn autoeq_gets_closer_to_the_target() {
+    let result = fit_curves(
+        extreme_measurement(6.0),
+        vec![(20.0, 3.0), (200.0, 0.0), (20_000.0, -3.0)],
+    );
+    let wanted: Vec<(f32, f32)> = extreme_measurement(6.0)
+        .into_iter()
+        .map(|(f, gain)| {
+            let target = if f < 200.0 {
+                3.0 * (200.0 / f).ln() / 10.0f32.ln()
+            } else {
+                -3.0 * (f / 200.0).ln() / 100.0f32.ln()
+            };
+            (f, target - gain)
+        })
+        .collect();
+    let response = EqResponse::new(&band_configs(&result.bands), 48_000.0);
+    // Overall level is the preamp's job, so compare the shapes.
+    let spread = |errors: Vec<f64>| {
+        let mean = errors.iter().sum::<f64>() / errors.len() as f64;
+        (errors.iter().map(|e| (e - mean).powi(2)).sum::<f64>() / errors.len() as f64).sqrt()
+    };
+    let before = spread(wanted.iter().map(|(_, w)| *w as f64).collect());
+    let after = spread(
+        wanted
+            .iter()
+            .map(|(f, w)| *w as f64 - response.db_at(*f as f64))
+            .collect(),
+    );
+    assert!(
+        after < before * 0.2,
+        "error went from {before} to {after} dB"
+    );
+}
+
+/// Agreed limit (#370): the largest difference from the 48 kHz curve that a
+/// complete result may have at another sample rate, including 2x and 4x
+/// oversampling. The top octave is hardest: a 48 kHz filter bends most there.
+fn max_rate_difference_db(freq: f64) -> f64 {
+    if freq <= 16_000.0 { 1.5 } else { 2.0 }
+}
+
+#[test]
+fn results_sound_the_same_at_every_sample_rate() {
+    for depth in [4.0, 8.0, -4.0, -8.0] {
+        let result = fit_curves(
+            extreme_measurement(depth),
+            vec![(20.0, 4.0), (200.0, 0.0), (3000.0, 6.0), (20_000.0, -8.0)],
+        );
+        let configs = band_configs(&result.bands);
+        let reference = EqResponse::new(&configs, 48_000.0);
+        for rate in [44_100.0, 96_000.0, 192_000.0, 384_000.0, 768_000.0] {
+            let response = EqResponse::new(&configs, rate);
+            for i in 0..300 {
+                let freq = 20.0 * 1000f64.powf(f64::from(i) / 299.0);
+                let difference = (response.db_at(freq) - reference.db_at(freq)).abs();
+                assert!(
+                    difference < max_rate_difference_db(freq),
+                    "depth {depth}: {difference} dB at {freq} Hz, {rate} Hz playback"
+                );
+            }
+        }
+    }
 }

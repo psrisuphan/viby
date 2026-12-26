@@ -132,6 +132,31 @@ export const mockArtists: Artist[] = [
 
 export const mockTargetCurves = [
   {
+    name: "Harman IE 2019",
+    points: [
+      [20, 9],
+      [100, 5],
+      [300, 0],
+      [1000, 0],
+      [3000, 9],
+      [6000, 5],
+      [10000, 1],
+      [20000, -8],
+    ] as [number, number][],
+  },
+  {
+    name: "PEQdB Diamond β",
+    points: [
+      [20, 8],
+      [100, 4],
+      [300, 0],
+      [1000, 0],
+      [3000, 8],
+      [8000, 6],
+      [20000, 0],
+    ] as [number, number][],
+  },
+  {
     name: "Harman OE 2018",
     points: [
       [20, 0],

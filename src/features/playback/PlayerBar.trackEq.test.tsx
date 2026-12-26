@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  calculateEqResponseBackend: async () => Array(360).fill(0),
   clearTrackEqOverride: mocks.clear,
   deleteTrackEqOverride: mocks.delete,
   getTrackEqOverride: mocks.get,
@@ -270,17 +271,16 @@ describe("PlayerBar track EQ restore after failed load", () => {
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Override global EQ" }),
     );
-    setEqInput(".eq-num--accent", "7");
-    setEqInput(".eq-num:not(.eq-num--accent)", "5");
+    setEqInput(".eq-preamp .eq-num", "7");
+    setEqInput(".geq-value .eq-num", "5");
     const editedGains = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     await waitFor(() => {
       expect(
-        document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
-      ).toBe("7");
+        document.querySelector<HTMLInputElement>(".eq-preamp .eq-num")?.value,
+      ).toBe("7.0");
       expect(
-        document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
-          ?.value,
-      ).toBe("5");
+        document.querySelector<HTMLInputElement>(".geq-value .eq-num")?.value,
+      ).toBe("5.0");
     });
     mocks.preview.mockClear();
 
@@ -295,12 +295,11 @@ describe("PlayerBar track EQ restore after failed load", () => {
       ).checked,
     ).toBe(true);
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
-    ).toBe("7");
+      document.querySelector<HTMLInputElement>(".eq-preamp .eq-num")?.value,
+    ).toBe("7.0");
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
-        ?.value,
-    ).toBe("5");
+      document.querySelector<HTMLInputElement>(".geq-value .eq-num")?.value,
+    ).toBe("5.0");
     await waitFor(() =>
       expect(mocks.preview).toHaveBeenCalledWith(
         track.id,
@@ -380,17 +379,16 @@ describe("PlayerBar track EQ restore after failed load", () => {
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Override global EQ" }),
     );
-    setEqInput(".eq-num--accent", "7");
-    setEqInput(".eq-num:not(.eq-num--accent)", "5");
+    setEqInput(".eq-preamp .eq-num", "7");
+    setEqInput(".geq-value .eq-num", "5");
     const editedGains = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     await waitFor(() => {
       expect(
-        document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
-      ).toBe("7");
+        document.querySelector<HTMLInputElement>(".eq-preamp .eq-num")?.value,
+      ).toBe("7.0");
       expect(
-        document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
-          ?.value,
-      ).toBe("5");
+        document.querySelector<HTMLInputElement>(".geq-value .eq-num")?.value,
+      ).toBe("5.0");
     });
 
     await act(async () => {
@@ -414,12 +412,11 @@ describe("PlayerBar track EQ restore after failed load", () => {
       ).checked,
     ).toBe(true);
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
-    ).toBe("7");
+      document.querySelector<HTMLInputElement>(".eq-preamp .eq-num")?.value,
+    ).toBe("7.0");
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
-        ?.value,
-    ).toBe("5");
+      document.querySelector<HTMLInputElement>(".geq-value .eq-num")?.value,
+    ).toBe("5.0");
     expect(mocks.preview).not.toHaveBeenCalledWith(
       track.id,
       saved.enabled,
@@ -469,8 +466,8 @@ describe("PlayerBar track EQ restore after failed load", () => {
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Override global EQ" }),
     );
-    setEqInput(".eq-num--accent", "6");
-    setEqInput(".eq-num:not(.eq-num--accent)", "3");
+    setEqInput(".eq-preamp .eq-num", "6");
+    setEqInput(".geq-value .eq-num", "3");
     const editedGains = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
     await act(async () => {
@@ -500,12 +497,11 @@ describe("PlayerBar track EQ restore after failed load", () => {
       ).checked,
     ).toBe(true);
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
-    ).toBe("6");
+      document.querySelector<HTMLInputElement>(".eq-preamp .eq-num")?.value,
+    ).toBe("6.0");
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num:not(.eq-num--accent)")
-        ?.value,
-    ).toBe("3");
+      document.querySelector<HTMLInputElement>(".geq-value .eq-num")?.value,
+    ).toBe("3.0");
 
     clickLastCancel();
     await act(async () => {
@@ -547,8 +543,8 @@ describe("PlayerBar track EQ restore after failed load", () => {
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Override global EQ" }),
     );
-    setEqInput(".eq-num--accent", "7");
-    setEqInput(".eq-num:not(.eq-num--accent)", "5");
+    setEqInput(".eq-preamp .eq-num", "7");
+    setEqInput(".geq-value .eq-num", "5");
     const editedGains = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     await waitFor(() =>
       expect(mocks.preview).toHaveBeenCalledWith(
@@ -571,8 +567,8 @@ describe("PlayerBar track EQ restore after failed load", () => {
       ).checked,
     ).toBe(true);
     expect(
-      document.querySelector<HTMLInputElement>(".eq-num--accent")?.value,
-    ).toBe("7");
+      document.querySelector<HTMLInputElement>(".eq-preamp .eq-num")?.value,
+    ).toBe("7.0");
     await waitFor(() =>
       expect(mocks.preview).toHaveBeenCalledWith(
         track.id,

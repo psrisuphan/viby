@@ -11,7 +11,6 @@ function renderRow(enabled: boolean) {
     <PeqBandRow
       band={{ enabled, filterType: 0, freq: 100, gain: 0, q: 1 }}
       index={2}
-      disabled={false}
       canRemove
       onChange={onChange}
       onRemove={vi.fn()}
@@ -27,7 +26,7 @@ describe("PeqBandRow on/off checkbox", () => {
   it("is ticked and described as on while the band is enabled", () => {
     const { checkbox, onChange } = renderRow(true);
     expect(checkbox.checked).toBe(true);
-    expect(checkbox.title).toContain("Band is on");
+    expect(checkbox.title).toContain("filter is on");
     fireEvent.click(checkbox);
     expect(onChange).toHaveBeenCalledWith({ enabled: false });
   });
@@ -35,6 +34,6 @@ describe("PeqBandRow on/off checkbox", () => {
   it("is cleared and described as bypassed while the band is disabled", () => {
     const { checkbox } = renderRow(false);
     expect(checkbox.checked).toBe(false);
-    expect(checkbox.title).toContain("Band is bypassed");
+    expect(checkbox.title).toContain("filter is skipped");
   });
 });

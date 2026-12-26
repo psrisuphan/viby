@@ -17,6 +17,7 @@ import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import {
   EQ_BAND_COUNT,
   type EqPreset,
+  isHeadphoneMatchActive,
   type PeqBand,
   useSettingsStore,
   validatePeqSettings,
@@ -24,6 +25,8 @@ import {
 import { parseAutoEqFilters } from "./autoeq";
 import { normalizeEqCurveAt1k } from "./curveMath";
 import { round2 } from "./EqNumericField";
+
+export type MatchOutcome = "matched" | "stale" | "failed";
 
 type CurveListMutation = {
   seq: number;
@@ -45,6 +48,17 @@ function mergeCurveListMutations(
   merged.sort((a, b) => a.name.localeCompare(b.name));
   return merged;
 }
+
+const toBackendBands = (bands: PeqBand[]) =>
+  bands.map((b) => ({
+    enabled: b.enabled,
+    filter_type: b.filterType,
+    freq: b.freq,
+    gain: b.gain,
+    q: b.q,
+  }));
+
+export type EqualizerEngine = ReturnType<typeof useEqualizerEngine>;
 
 export function useEqualizerEngine() {
   const {
@@ -77,13 +91,23 @@ export function useEqualizerEngine() {
     setAutoEqSteps,
     autoEqFilterCount,
     setAutoEqFilterCount,
+    headphoneMatch,
   } = useSettingsStore();
 
   const [saving, setSaving] = useState(false);
   const [autoEqRunning, setAutoEqRunning] = useState(false);
-  const autoEqRequestIdRef = useRef(0);
-  const autoEqPendingRef = useRef(false);
-  const autoEqPendingKeyRef = useRef<string | null>(null);
+  const [matchError, setMatchError] = useState<string | null>(null);
+  // The run in progress. `isCurrent` turns false once anything it depends on
+  // changes, so its result is dropped instead of overwriting newer settings.
+  const pendingMatchRef = useRef<{ isCurrent: () => boolean } | null>(null);
+  // "before" plays the same preamp without any filters, so the comparison
+  // isn't just a loudness change. It is never saved.
+  const [listening, setListening] = useState<"before" | "after">("after");
+  const listeningRef = useRef(listening);
+  const markListening = useCallback((value: "before" | "after") => {
+    listeningRef.current = value;
+    setListening(value);
+  }, []);
   const [draftName, setDraftName] = useState("");
   const [targets, setTargets] = useState<TargetCurve[]>([]);
   const [measurements, setMeasurements] = useState<TargetCurve[]>([]);
@@ -171,57 +195,39 @@ export function useEqualizerEngine() {
     void reloadCurves();
   }, [reloadCurves]);
 
-  const toggleTarget = (name: string) => {
-    setSelectedTargets((prev) =>
-      prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name],
-    );
+  // A match uses one headphone and one target, so choosing replaces.
+  const selectTarget = (name: string | null) =>
+    setSelectedTargets(name ? [name] : []);
+  const selectMeasurement = (name: string | null) =>
+    setSelectedMeasurements(name ? [name] : []);
+
+  const addMeasurement = (newCurve: TargetCurve) => {
+    const curve: TargetCurve = {
+      name: newCurve.name,
+      points: normalizeEqCurveAt1k(newCurve.points),
+    };
+    measurementMutationsRef.current.set(curve.name, {
+      seq: ++measurementMutationSeqRef.current,
+      curve,
+    });
+    setMeasurements((prev) => {
+      const next = [...prev.filter((t) => t.name !== curve.name), curve];
+      next.sort((a, b) => a.name.localeCompare(b.name));
+      return next;
+    });
+    setSelectedMeasurements([curve.name]);
   };
 
-  const toggleMeasurement = (name: string) => {
-    setSelectedMeasurements((prev) =>
-      prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name],
-    );
-  };
-
-  const handleImportMeasurement = async () => {
+  const handleImportMeasurement = async (): Promise<boolean> => {
     try {
       const newCurve = await importHeadphoneMeasurement();
-      if (!newCurve) return;
-
-      const points = normalizeEqCurveAt1k(newCurve.points);
-
-      const curveWithPoints: TargetCurve = {
-        name: newCurve.name,
-        points,
-      };
-
-      measurementMutationsRef.current.set(curveWithPoints.name, {
-        seq: ++measurementMutationSeqRef.current,
-        curve: curveWithPoints,
-      });
-
-      setMeasurements((prev) => {
-        const next = [
-          ...prev.filter((t) => t.name !== curveWithPoints.name),
-          curveWithPoints,
-        ];
-        next.sort((a, b) => a.name.localeCompare(b.name));
-        return next;
-      });
-
-      setSelectedMeasurements((prev) => [
-        ...prev.filter((name) => name !== curveWithPoints.name),
-        curveWithPoints.name,
-      ]);
-      useToastStore
-        .getState()
-        .addToast(
-          `Imported headphone measurement: ${newCurve.name}`,
-          "success",
-        );
+      if (!newCurve) return false;
+      addMeasurement(newCurve);
+      return true;
     } catch (err) {
       console.error(err);
       notifyActionFailure(err, "Failed to import curve");
+      return false;
     }
   };
 
@@ -242,10 +248,10 @@ export function useEqualizerEngine() {
     }
   };
 
-  const handleImportTarget = async () => {
+  const handleImportTarget = async (): Promise<boolean> => {
     try {
       const newCurve = await importTargetCurve();
-      if (!newCurve) return;
+      if (!newCurve) return false;
 
       const points = normalizeEqCurveAt1k(newCurve.points);
 
@@ -268,16 +274,12 @@ export function useEqualizerEngine() {
         return next;
       });
 
-      setSelectedTargets((prev) => [
-        ...prev.filter((name) => name !== curveWithPoints.name),
-        curveWithPoints.name,
-      ]);
-      useToastStore
-        .getState()
-        .addToast(`Imported target curve: ${newCurve.name}`, "success");
+      setSelectedTargets([curveWithPoints.name]);
+      return true;
     } catch (err) {
       console.error(err);
       notifyActionFailure(err, "Failed to import target curve");
+      return false;
     }
   };
 
@@ -298,20 +300,19 @@ export function useEqualizerEngine() {
     }
   };
 
-  const selectedTargetCurves = targets.filter((t) =>
-    selectedTargets.includes(t.name),
+  // Older settings and presets can hold several names. The most recently
+  // chosen one that still exists wins.
+  const lastSelected = (names: string[], curves: TargetCurve[]) =>
+    names
+      .map((name) => curves.find((curve) => curve.name === name))
+      .filter((curve) => curve !== undefined)
+      .pop();
+  const selectedTargetCurve = lastSelected(selectedTargets, targets);
+  const selectedMeasurementCurve = lastSelected(
+    selectedMeasurements,
+    measurements,
   );
-  const selectedMeasurementCurves = measurements.filter((m) =>
-    selectedMeasurements.includes(m.name),
-  );
-  const selectedTargetCurve =
-    selectedTargetCurves.length === 1 ? selectedTargetCurves[0] : undefined;
-  const selectedMeasurementCurve =
-    selectedMeasurementCurves.length === 1
-      ? selectedMeasurementCurves[0]
-      : undefined;
-  // A10: selected*Curves above are the validated selection (selected names
-  // intersected with the loaded curves). Names with no loaded curve — e.g.
+  // A10: the curves above are the validated selection. Names with no loaded curve — e.g.
   // a preset referencing a since-deleted file — are missing, not silently
   // dropped: AutoEQ surfaces them and proceeds with the validated curves.
   const missingMeasurementNames = selectedMeasurements.filter(
@@ -321,60 +322,43 @@ export function useEqualizerEngine() {
     (name) => !targets.some((t) => t.name === name),
   );
   const canAutoEq = Boolean(selectedTargetCurve && selectedMeasurementCurve);
-  const autoEqInputKey = [
-    selectedMeasurementCurve?.name ?? "",
-    selectedTargetCurve?.name ?? "",
-    autoEqConfig,
-    autoEqSmooth,
-    autoEqSteps,
-    autoEqFilterCount,
-    peqBands
-      .map(
-        (band) =>
-          `${band.enabled}:${band.filterType}:${band.freq}:${band.gain}:${band.q}`,
-      )
-      .join(","),
-    eqPreamp,
-  ].join("\u0000");
 
+  const cancelPendingMatch = () => {
+    pendingMatchRef.current = null;
+    setAutoEqRunning(false);
+  };
+
+  // Runs after every render: free the button as soon as the run is outdated.
   useEffect(() => {
-    if (autoEqPendingKeyRef.current === autoEqInputKey) return;
-    autoEqPendingKeyRef.current = null;
-    autoEqRequestIdRef.current += 1;
-    if (autoEqPendingRef.current) {
-      autoEqPendingRef.current = false;
-      setAutoEqRunning(false);
+    if (pendingMatchRef.current && !pendingMatchRef.current.isCurrent()) {
+      cancelPendingMatch();
     }
-  }, [autoEqInputKey]);
+  });
 
   useEffect(() => {
     return () => {
-      autoEqRequestIdRef.current += 1;
+      pendingMatchRef.current = null;
     };
   }, []);
 
-  const handleAutoEq = async () => {
-    if (!selectedTargetCurve || !selectedMeasurementCurve) return;
-    if (autoEqPendingRef.current) return;
+  /**
+   * Fit the filters for one headphone and one target, and select both. The
+   * curves are arguments because a selection made in the same event is not in
+   * this render's state yet.
+   */
+  const matchHeadphones = async (
+    measurementCurve = selectedMeasurementCurve,
+    targetCurve = selectedTargetCurve,
+  ): Promise<MatchOutcome> => {
+    if (!targetCurve || !measurementCurve) return "failed";
+    if (pendingMatchRef.current) return "stale";
 
-    autoEqPendingRef.current = true;
-    autoEqPendingKeyRef.current = autoEqInputKey;
-    const requestId = ++autoEqRequestIdRef.current;
-    const measurementCurve = selectedMeasurementCurve;
-    const targetCurve = selectedTargetCurve;
-    const requestConfig = autoEqConfig;
-    const requestSmooth = autoEqSmooth;
-    const requestSteps = autoEqSteps;
-    const requestFilterCount = autoEqFilterCount;
-    const requestBands = peqBands;
-    const requestPreamp = eqPreamp;
-    // Validated selection used for this request (A10): the single loaded
-    // measurement/target at call time. Stale extra names in the persisted
-    // selection (deleted files) stay in the store but are not part of the
-    // request, so they must not invalidate the result.
-    const validatedMeasurementNames = [measurementCurve.name];
-    const validatedTargetNames = [targetCurve.name];
-    const missingNames = [...missingMeasurementNames, ...missingTargetNames];
+    const missingNames = [
+      ...missingMeasurementNames,
+      ...missingTargetNames,
+    ].filter(
+      (name) => name !== measurementCurve.name && name !== targetCurve.name,
+    );
     if (missingNames.length > 0) {
       notifyActionFailure(
         new Error(
@@ -383,31 +367,36 @@ export function useEqualizerEngine() {
         "AutoEQ selection is incomplete.",
       );
     }
-    const isCurrent = () => {
-      if (requestId !== autoEqRequestIdRef.current) return false;
-      const settings = useSettingsStore.getState();
-      return (
-        validatedMeasurementNames.every((name) =>
-          settings.selectedMeasurements.includes(name),
-        ) &&
-        validatedTargetNames.every((name) =>
-          settings.selectedTargets.includes(name),
-        ) &&
-        settings.autoEqConfig === requestConfig &&
-        settings.autoEqSmooth === requestSmooth &&
-        settings.autoEqSteps === requestSteps &&
-        settings.autoEqFilterCount === requestFilterCount &&
-        settings.peqBands === requestBands &&
-        settings.eqPreamp === requestPreamp
-      );
+
+    setSelectedMeasurements([measurementCurve.name]);
+    setSelectedTargets([targetCurve.name]);
+    const request = useSettingsStore.getState();
+    const pending = {
+      isCurrent: () => {
+        const now = useSettingsStore.getState();
+        return (
+          pendingMatchRef.current === pending &&
+          now.selectedMeasurements === request.selectedMeasurements &&
+          now.selectedTargets === request.selectedTargets &&
+          now.autoEqConfig === request.autoEqConfig &&
+          now.autoEqSmooth === request.autoEqSmooth &&
+          now.autoEqSteps === request.autoEqSteps &&
+          now.autoEqFilterCount === request.autoEqFilterCount &&
+          now.eqMode === request.eqMode &&
+          now.peqBands === request.peqBands &&
+          now.eqPreamp === request.eqPreamp
+        );
+      },
     };
+    pendingMatchRef.current = pending;
     setAutoEqRunning(true);
+    setMatchError(null);
 
     try {
       const result = await runAutoEqBackend(
         measurementCurve,
         targetCurve,
-        Array.from({ length: requestFilterCount }, () => ({
+        Array.from({ length: request.autoEqFilterCount }, () => ({
           enabled: true,
           filterType: 0 as const,
           freq: 1000,
@@ -415,59 +404,115 @@ export function useEqualizerEngine() {
           q: 1,
         })),
         {
-          config: requestConfig,
-          smooth: requestSmooth,
-          steps: requestSteps,
+          config: request.autoEqConfig,
+          smooth: request.autoEqSmooth,
+          steps: request.autoEqSteps,
         },
       );
+      if (!pending.isCurrent()) return "stale";
 
-      if (!isCurrent()) return;
-
-      // AutoEQ bands and their compensating preamp must stay together.
-      // Graphic shares the preamp, so discard both if it is active now.
-      const latest = useSettingsStore.getState();
-      if (latest.eqMode !== "parametric") return;
+      // Trying another sound keeps the first snapshot, so Undo always goes
+      // back to what was playing before any match.
+      const previous =
+        request.headphoneMatch && isHeadphoneMatchActive(request)
+          ? request.headphoneMatch.previous
+          : {
+              eqMode: request.eqMode,
+              eqPreamp: request.eqPreamp,
+              peqBands: request.peqBands,
+            };
+      // The filters and the preamp that stops them clipping stay together.
       const bands = setPeqBands(result.bands);
-      setEqPreamp(result.preamp);
+      useSettingsStore.setState({
+        eqMode: "parametric",
+        eqPreamp: result.preamp,
+        headphoneMatch: {
+          measurement: measurementCurve.name,
+          target: targetCurve.name,
+          preamp: result.preamp,
+          bands,
+          previous,
+        },
+      });
+      // From here on the store holds the result, so the run is settled.
+      cancelPendingMatch();
       try {
         await pushPeq({
           bands,
           preamp: result.preamp,
-          enabled: latest.eqEnabled,
+          enabled: useSettingsStore.getState().eqEnabled,
         });
       } catch {
-        // A8: roll back to the pre-run bands/preamp (the last confirmed
-        // settings; isCurrent already verified nothing else changed them)
-        // if the store still holds this run's values. pushPeq already
-        // reported the apply failure; don't claim success.
+        // A8: roll back to the settings the backend still plays, unless
+        // something newer replaced this result. pushPeq already reported it.
         const current = useSettingsStore.getState();
         if (current.peqBands === bands && current.eqPreamp === result.preamp) {
           useSettingsStore.setState({
-            peqBands: requestBands,
-            eqPreamp: requestPreamp,
+            eqMode: request.eqMode,
+            peqBands: request.peqBands,
+            eqPreamp: request.eqPreamp,
+            headphoneMatch: request.headphoneMatch,
           });
         }
-        return;
+        setMatchError("Viby couldn't apply the result. Try again.");
+        return "failed";
       }
-
-      useToastStore
-        .getState()
-        .addToast(
-          `AutoEQ: Matched ${measurementCurve.name} to ${targetCurve.name}!`,
-          "success",
-        );
+      return "matched";
     } catch (err) {
-      if (!isCurrent()) return;
+      if (!pending.isCurrent()) return "stale";
       console.error(err);
-      notifyActionFailure(err, "AutoEQ optimization failed.");
+      setMatchError("The match didn't work. Try again, or pick another sound.");
+      return "failed";
     } finally {
-      if (requestId === autoEqRequestIdRef.current) {
-        autoEqPendingRef.current = false;
-        autoEqPendingKeyRef.current = null;
-        setAutoEqRunning(false);
-      }
+      if (pendingMatchRef.current === pending) cancelPendingMatch();
     }
   };
+
+  /** Go back to the equalizer that was playing before the match. */
+  const undoMatch = () => {
+    const match = useSettingsStore.getState().headphoneMatch;
+    if (!match) return;
+    const { eqMode: mode, eqPreamp: preamp, peqBands: bands } = match.previous;
+    useSettingsStore.setState({
+      eqMode: mode,
+      eqPreamp: preamp,
+      peqBands: bands,
+      headphoneMatch: null,
+    });
+    if (mode === "parametric") void pushPeq({ preamp, bands });
+    else void pushGeq({ preamp });
+  };
+
+  const listenTo = (value: "before" | "after") => {
+    if (value === listeningRef.current) return;
+    if (value === "after") {
+      void pushPeq();
+      return;
+    }
+    if (!eqEnabled || eqMode !== "parametric") return;
+    markListening("before");
+    setPeq(
+      true,
+      eqPreamp,
+      toBackendBands(peqBands.map((band) => ({ ...band, enabled: false }))),
+    ).catch((err) => {
+      markListening("after");
+      notifyActionFailure(err, "Couldn't play the original sound.");
+    });
+  };
+
+  // Leaving the equalizer while "Before" plays must bring the filters back.
+  useEffect(() => {
+    return () => {
+      if (listeningRef.current !== "before") return;
+      const state = useSettingsStore.getState();
+      setPeq(
+        state.eqEnabled,
+        state.eqPreamp,
+        toBackendBands(state.peqBands),
+      ).catch((err) => notifyActionFailure(err, "Couldn't apply EQ settings."));
+    };
+  }, []);
 
   const handleImportEq = async () => {
     try {
@@ -475,7 +520,13 @@ export function useEqualizerEngine() {
       if (!selected) return;
       const parsed = parseAutoEqFilters(selected.content);
 
+      const unsupported = [...new Set(parsed.unsupportedTypes)].join(", ");
       if (parsed.bands.length === 0) {
+        if (unsupported) {
+          throw new Error(
+            `Viby can't play these filter types: ${unsupported}.`,
+          );
+        }
         throw new Error("No valid filters found in the file.");
       }
 
@@ -489,6 +540,7 @@ export function useEqualizerEngine() {
       const confirmed = useSettingsStore.getState();
       const confirmedBands = confirmed.peqBands;
       const confirmedPreamp = confirmed.eqPreamp;
+      const confirmedMode = confirmed.eqMode;
       const bands = setPeqBands(parsed.bands);
       setEqPreamp(parsed.preamp);
       try {
@@ -506,11 +558,22 @@ export function useEqualizerEngine() {
           useSettingsStore.setState({
             peqBands: confirmedBands,
             eqPreamp: confirmedPreamp,
+            eqMode: confirmedMode,
           });
         }
         return;
       }
 
+      const skipped = parsed.unsupportedTypes.length;
+      if (skipped > 0) {
+        notifyActionFailure(
+          new Error(
+            `Imported ${parsed.bands.length} from ${selected.name}, but left out ${skipped} that Viby can't play: ${unsupported}. The result won't match the file.`,
+          ),
+          "Some EQ filters weren't imported.",
+        );
+        return;
+      }
       useToastStore
         .getState()
         .addToast(
@@ -525,6 +588,7 @@ export function useEqualizerEngine() {
 
   const pushGeq = useCallback(
     (o?: Partial<{ enabled: boolean; preamp: number; gains: number[] }>) => {
+      markListening("after");
       const result = Promise.resolve(
         setEq(
           o?.enabled ?? eqEnabled,
@@ -539,23 +603,22 @@ export function useEqualizerEngine() {
       );
       return result;
     },
-    [eqEnabled, eqPreamp, eqGains],
+    [eqEnabled, eqPreamp, eqGains, markListening],
   );
 
   const pushPeq = useCallback(
     (o?: Partial<{ enabled: boolean; preamp: number; bands: PeqBand[] }>) => {
-      const bands = o?.bands ?? peqBands;
+      markListening("after");
+      // The backend plays whichever equalizer was sent last, so editing the
+      // filters while the graphic one plays switches the mode with it.
+      if (useSettingsStore.getState().eqMode !== "parametric") {
+        setEqMode("parametric");
+      }
       const result = Promise.resolve(
         setPeq(
           o?.enabled ?? eqEnabled,
           o?.preamp ?? eqPreamp,
-          bands.map((b) => ({
-            enabled: b.enabled,
-            filter_type: b.filterType,
-            freq: b.freq,
-            gain: b.gain,
-            q: b.q,
-          })),
+          toBackendBands(o?.bands ?? peqBands),
         ),
       );
       result.catch((err) =>
@@ -563,7 +626,7 @@ export function useEqualizerEngine() {
       );
       return result;
     },
-    [eqEnabled, eqPreamp, peqBands],
+    [eqEnabled, eqPreamp, peqBands, markListening, setEqMode],
   );
 
   const handleModeChange = (mode: "graphic" | "parametric") => {
@@ -581,10 +644,10 @@ export function useEqualizerEngine() {
     else pushGeq({ enabled: v });
   };
 
-  const handlePreamp = (v: number) => {
+  const handlePreamp = (v: number, mode = eqMode) => {
     const r = round2(v);
     setEqPreamp(r);
-    if (eqMode === "parametric") pushPeq({ preamp: r });
+    if (mode === "parametric") pushPeq({ preamp: r });
     else pushGeq({ preamp: r });
   };
 
@@ -615,8 +678,8 @@ export function useEqualizerEngine() {
     pushPeq({ bands: next });
   };
 
-  const resetFlat = () => {
-    if (eqMode === "parametric") {
+  const resetFlat = (mode = eqMode) => {
+    if (mode === "parametric") {
       const next = setPeqBands(peqBands.map((b) => ({ ...b, gain: 0 })));
       setEqPreamp(0);
       pushPeq({ preamp: 0, bands: next });
@@ -627,11 +690,6 @@ export function useEqualizerEngine() {
       pushGeq({ gains, preamp: 0 });
     }
   };
-
-  const isFlat =
-    eqMode === "parametric"
-      ? eqPreamp === 0 && peqBands.every((b) => b.gain === 0)
-      : eqPreamp === 0 && eqGains.every((g) => g === 0);
 
   const applyUserPreset = (p: EqPreset) => {
     setEqPreamp(p.preamp);
@@ -661,9 +719,12 @@ export function useEqualizerEngine() {
     setDraftName("");
   };
 
-  const disabled = !eqEnabled;
-  const isPeq = eqMode === "parametric";
-  const geqDisabled = !eqEnabled || isPeq;
+  const isMatched = isHeadphoneMatchActive({
+    eqMode,
+    eqPreamp,
+    peqBands,
+    headphoneMatch,
+  });
 
   return {
     eqEnabled,
@@ -673,8 +734,6 @@ export function useEqualizerEngine() {
     eqPresets,
     removeEqPreset,
     peqBands,
-    selectedMeasurements,
-    selectedTargets,
     autoEqConfig,
     setAutoEqConfig,
     autoEqSmooth,
@@ -689,19 +748,26 @@ export function useEqualizerEngine() {
     loadTargetCurves,
     curveLoadError,
     reloadCurves,
-    selectedTargetCurves,
-    selectedMeasurementCurves,
+    selectedTargetCurve,
+    selectedMeasurementCurve,
     missingMeasurementNames,
     missingTargetNames,
     canAutoEq,
     autoEqRunning,
-    toggleTarget,
-    toggleMeasurement,
+    selectTarget,
+    selectMeasurement,
+    addMeasurement,
     handleImportMeasurement,
     handleDeleteMeasurement,
     handleImportTarget,
     handleDeleteTarget,
-    handleAutoEq,
+    matchHeadphones,
+    undoMatch,
+    matchError,
+    headphoneMatch,
+    isMatched,
+    listening,
+    listenTo,
     handleImportEq,
     handleModeChange,
     handleEnabled,
@@ -712,7 +778,6 @@ export function useEqualizerEngine() {
     handlePeqAdd,
     handlePeqRemove,
     resetFlat,
-    isFlat,
     applyUserPreset,
     isActiveUserPreset,
     saving,
@@ -721,8 +786,5 @@ export function useEqualizerEngine() {
     startSave,
     cancelSave,
     confirmSave,
-    disabled,
-    isPeq,
-    geqDisabled,
   };
 }

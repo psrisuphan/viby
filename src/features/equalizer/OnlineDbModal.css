@@ -19,6 +19,13 @@
   max-width: 440px;
 }
 
+.online-db-more {
+  padding: var(--space-md);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
 .online-db-download-btn {
   display: flex;
   align-items: center;

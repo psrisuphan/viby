@@ -1,14 +1,12 @@
 import { getName, getVersion } from "@tauri-apps/api/app";
 import {
   CheckCircle2,
-  ChevronLeft,
   ChevronRight,
   CircleHelp,
   Copy,
   Cpu,
   Database,
   Download,
-  FlaskConical,
   HardDrive,
   Image,
   Info,
@@ -40,8 +38,7 @@ import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore
 import { useToastStore } from "../../shared/state/toastStore";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getPlatform } from "../../shared/utils/platform";
-import EqualizerTab from "../equalizer/EqualizerTab";
-import PeqPresetControls from "../equalizer/PeqPresetControls";
+import EqualizerTab, { type EqualizerView } from "../equalizer/EqualizerTab";
 import { usePlayerStore } from "../playback/playerStore";
 import { useSettingsStore } from "./settingsStore";
 import ThemePicker from "./ThemePicker";
@@ -78,7 +75,7 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   initialTab?: SettingsTab;
-  initialPeqExpanded?: boolean;
+  initialEqualizerView?: EqualizerView;
 }
 
 interface SettingsSwitchProps {
@@ -117,7 +114,7 @@ export default function SettingsModal({
   isOpen,
   onClose,
   initialTab = "general",
-  initialPeqExpanded = false,
+  initialEqualizerView = "page",
 }: Props) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [artworkCacheSize, setArtworkCacheSize] = useState(0);
@@ -126,12 +123,10 @@ export default function SettingsModal({
   const [pendingStorageClear, setPendingStorageClear] = useState<
     "history" | "all" | null
   >(null);
-  const [isPeqExpanded, setIsPeqExpanded] = useState(false);
-  const skipNextPeqResetRef = useRef(false);
+  const [equalizerView, setEqualizerView] = useState<EqualizerView>("page");
+  const skipNextViewResetRef = useRef(false);
   const addToast = useToastStore((s) => s.addToast);
-  const eqMode = useSettingsStore((s) => s.eqMode);
   const settingsBodyRef = useRef<HTMLDivElement>(null);
-  const isPeq = eqMode === "parametric";
 
   const refreshStats = useCallback(() => {
     setArtworkCacheSize(getArtworkCacheSize());
@@ -142,18 +137,18 @@ export default function SettingsModal({
       refreshStats();
       setClearedHistory(false);
       setClearedArtwork(false);
-      skipNextPeqResetRef.current = true;
+      skipNextViewResetRef.current = true;
       setActiveTab(initialTab);
-      setIsPeqExpanded(initialPeqExpanded);
+      setEqualizerView(initialEqualizerView);
     }
-  }, [initialPeqExpanded, initialTab, isOpen, refreshStats]);
+  }, [initialEqualizerView, initialTab, isOpen, refreshStats]);
 
   useEffect(() => {
-    if (skipNextPeqResetRef.current) {
-      skipNextPeqResetRef.current = false;
+    if (skipNextViewResetRef.current) {
+      skipNextViewResetRef.current = false;
       return;
     }
-    setIsPeqExpanded(false);
+    setEqualizerView("page");
   }, [activeTab]);
 
   if (!isOpen) return null;
@@ -214,17 +209,16 @@ export default function SettingsModal({
     if (action === "all") void performClearAll();
   };
 
-  const isPeqPage = activeTab === "equalizer" && isPeq && isPeqExpanded;
+  const isMatchPage = activeTab === "equalizer" && equalizerView !== "page";
 
   return createPortal(
     <AccessibleDialog
-      ariaLabel={isPeqPage ? "Parametric equalizer settings" : "Settings"}
+      ariaLabel={isMatchPage ? "Match my headphones" : "Settings"}
       overlayClassName="modal-overlay"
-      contentClassName={`settings-modal glass-panel-heavy${isPeqPage ? " settings-modal--peq-page" : ""}`}
+      contentClassName={`settings-modal glass-panel-heavy${isMatchPage ? " settings-modal--match" : activeTab === "equalizer" ? " settings-modal--equalizer" : ""}`}
       onClose={onClose}
     >
-      {/* Sidebar — hidden when PEQ full-page */}
-      {!isPeqPage && (
+      {!isMatchPage && (
         <aside className="settings-sidebar">
           <div className="settings-sidebar-title">Settings</div>
           <nav className="settings-nav">
@@ -245,56 +239,23 @@ export default function SettingsModal({
 
       {/* Content */}
       <div className="settings-content">
-        <div
-          className={`settings-content-header${isPeqPage ? " settings-content-header--peq" : ""}`}
-        >
-          {isPeqPage ? (
-            /* PEQ full-page header: back + title + close */
-            <>
-              <div className="settings-content-header-left">
-                <button
-                  type="button"
-                  className="peq-back-btn"
-                  onClick={() => setIsPeqExpanded(false)}
-                  title="Back to Equalizer"
-                >
-                  <ChevronLeft size={16} />
-                  <span>Equalizer</span>
-                </button>
-                <div className="peq-page-title">
-                  <FlaskConical size={14} />
-                  Parametric EQ
-                </div>
-                <PeqPresetControls />
-              </div>
-              <button
-                type="button"
-                className="icon-btn settings-close"
-                aria-label="Close settings"
-                onClick={onClose}
-                title="Close"
-              >
-                <X size={18} />
-              </button>
-            </>
-          ) : (
-            /* Normal header */
-            <>
-              <div className="settings-content-header-left">
-                <h2>{NAV_ITEMS.find((i) => i.id === activeTab)?.label}</h2>
-              </div>
-              <button
-                type="button"
-                className="icon-btn settings-close"
-                aria-label="Close settings"
-                onClick={onClose}
-                title="Close"
-              >
-                <X size={18} />
-              </button>
-            </>
-          )}
-        </div>
+        {/* The matching views bring their own header. */}
+        {!isMatchPage && (
+          <div className="settings-content-header">
+            <div className="settings-content-header-left">
+              <h2>{NAV_ITEMS.find((i) => i.id === activeTab)?.label}</h2>
+            </div>
+            <button
+              type="button"
+              className="icon-btn settings-close"
+              aria-label="Close settings"
+              onClick={onClose}
+              title="Close"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        )}
 
         <div className="settings-body-wrapper scrollbar-host">
           <div className="settings-body" ref={settingsBodyRef}>
@@ -304,8 +265,9 @@ export default function SettingsModal({
             {activeTab === "appearance" && <AppearanceTab />}
             {activeTab === "equalizer" && (
               <EqualizerTab
-                isExpanded={isPeqExpanded}
-                onToggleExpand={() => setIsPeqExpanded(true)}
+                view={equalizerView}
+                onViewChange={setEqualizerView}
+                onClose={onClose}
               />
             )}
             {activeTab === "storage" && (
@@ -322,7 +284,7 @@ export default function SettingsModal({
             {activeTab === "advanced" && <AdvancedTab />}
             {activeTab === "about" && <AboutTab />}
           </div>
-          {!isPeqPage && <CustomScrollbar scrollRef={settingsBodyRef} />}
+          {!isMatchPage && <CustomScrollbar scrollRef={settingsBodyRef} />}
         </div>
       </div>
       {pendingStorageClear && (

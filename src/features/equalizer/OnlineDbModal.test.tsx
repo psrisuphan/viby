@@ -205,3 +205,68 @@ it("retries the manifest on reopen without downloading again", async () => {
   expect(mocks.fetchManifest).toHaveBeenCalledTimes(2);
   expect(mocks.downloadDatabase).toHaveBeenCalledTimes(1);
 });
+
+async function openWithDevices(
+  devices: { name: string; source: string }[],
+  onMeasurementAdded = vi.fn(),
+) {
+  mocks.isDatabaseDownloaded.mockResolvedValue(true);
+  mocks.fetchManifest.mockResolvedValue(
+    devices.map(({ name, source }) => ({
+      id: `${source}::Brand ${name}`,
+      brand: "Brand",
+      name,
+      price: null,
+      source,
+    })),
+  );
+  render(
+    <OnlineDbModal
+      isOpen
+      onClose={vi.fn()}
+      onMeasurementAdded={onMeasurementAdded}
+    />,
+  );
+  const input = await screen.findByPlaceholderText(
+    "Search brand, model, or source...",
+  );
+  return (value: string) => fireEvent.change(input, { target: { value } });
+}
+
+it("searches by source, alone or with a model", async () => {
+  const search = await openWithDevices([
+    { name: "One", source: "crinacle" },
+    { name: "One", source: "oratory" },
+  ]);
+  search("oratory");
+  expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1);
+  search("brand crinacle");
+  expect(screen.getByText("crinacle")).toBeTruthy();
+  expect(screen.queryByText("oratory")).toBeNull();
+});
+
+it("says when more than 50 results match", async () => {
+  const devices = Array.from({ length: 51 }, (_, i) => ({
+    name: `Model ${i}`,
+    source: i < 50 ? "first" : "second",
+  }));
+  const search = await openWithDevices(devices);
+  search("model");
+  expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(50);
+  expect(screen.getByRole("status").textContent).toContain("50 of 51");
+  search("first");
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("hands the saved measurement back so it can be selected", async () => {
+  const saved = { name: "Brand One _s_", points: [[1000, 0]] };
+  mocks.loadDeviceCurvePoints.mockResolvedValue([[1000, 0]]);
+  mocks.addHeadphoneMeasurement.mockResolvedValue(saved);
+  const onAdded = vi.fn();
+  const search = await openWithDevices([{ name: "One", source: "s" }], onAdded);
+  search("one");
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  });
+  expect(onAdded).toHaveBeenCalledWith(saved);
+});
