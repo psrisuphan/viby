@@ -140,9 +140,8 @@ fn standard_specs(n_bands: usize) -> Vec<AutoEqSpec> {
         .collect()
 }
 
-/// Loudest boost of the finished bands, as playback and the graph compute it.
-fn max_response_db(bands: &[AutoEqBand], fs: f32) -> f32 {
-    let configs: Vec<BandConfig> = bands
+fn band_configs(bands: &[AutoEqBand]) -> Vec<BandConfig> {
+    bands
         .iter()
         .map(|band| BandConfig {
             enabled: band.enabled,
@@ -151,8 +150,12 @@ fn max_response_db(bands: &[AutoEqBand], fs: f32) -> f32 {
             gain_db: band.gain as f64,
             q: band.q as f64,
         })
-        .collect();
-    EqResponse::new(&configs, fs as f64).peak_db() as f32
+        .collect()
+}
+
+/// Loudest boost of the finished bands, as playback and the graph compute it.
+fn max_response_db(bands: &[AutoEqBand], fs: f32) -> f32 {
+    EqResponse::new(&band_configs(bands), fs as f64).peak_db() as f32
 }
 
 #[tauri::command]

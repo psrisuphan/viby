@@ -316,18 +316,7 @@ fn autoeq_gets_closer_to_the_target() {
             (f, target - gain)
         })
         .collect();
-    let configs: Vec<BandConfig> = result
-        .bands
-        .iter()
-        .map(|band| BandConfig {
-            enabled: true,
-            filter_type: band.filter_type,
-            freq: band.freq as f64,
-            gain_db: band.gain as f64,
-            q: band.q as f64,
-        })
-        .collect();
-    let response = EqResponse::new(&configs, 48_000.0);
+    let response = EqResponse::new(&band_configs(&result.bands), 48_000.0);
     // Overall level is the preamp's job, so compare the shapes.
     let spread = |errors: Vec<f64>| {
         let mean = errors.iter().sum::<f64>() / errors.len() as f64;
@@ -344,4 +333,34 @@ fn autoeq_gets_closer_to_the_target() {
         after < before * 0.2,
         "error went from {before} to {after} dB"
     );
+}
+
+/// Largest difference from the 48 kHz curve that a complete result may have at
+/// another sample rate, including 2x and 4x oversampling. The top octave is
+/// hardest: a 48 kHz filter bends most there.
+fn max_rate_difference_db(freq: f64) -> f64 {
+    if freq <= 16_000.0 { 1.5 } else { 2.0 }
+}
+
+#[test]
+fn results_sound_the_same_at_every_sample_rate() {
+    for depth in [4.0, 8.0, -4.0, -8.0] {
+        let result = fit_curves(
+            extreme_measurement(depth),
+            vec![(20.0, 4.0), (200.0, 0.0), (3000.0, 6.0), (20_000.0, -8.0)],
+        );
+        let configs = band_configs(&result.bands);
+        let reference = EqResponse::new(&configs, 48_000.0);
+        for rate in [44_100.0, 96_000.0, 192_000.0, 384_000.0, 768_000.0] {
+            let response = EqResponse::new(&configs, rate);
+            for i in 0..300 {
+                let freq = 20.0 * 1000f64.powf(f64::from(i) / 299.0);
+                let difference = (response.db_at(freq) - reference.db_at(freq)).abs();
+                assert!(
+                    difference < max_rate_difference_db(freq),
+                    "depth {depth}: {difference} dB at {freq} Hz, {rate} Hz playback"
+                );
+            }
+        }
+    }
 }
