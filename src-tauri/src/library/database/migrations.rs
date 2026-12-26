@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Result as SqlResult};
 use std::path::{Path, PathBuf};
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 pub(super) fn schema_version(conn: &Connection) -> SqlResult<u32> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -525,6 +525,35 @@ where
             }),
             8,
             9,
+            backup_path.as_deref(),
+        )?;
+    }
+
+    if version < 10 {
+        // Opus files were analyzed without the output gain in their header,
+        // and packets over 1500 bytes were analyzed as silence. Which files
+        // that affects isn't recorded, so clear the analysis of every file
+        // whose extension can hold Opus; the next analysis round recomputes
+        // it. Tag-sourced gains are file data and stay untouched. Files named
+        // .m4a or .m4b are left alone: they hold AAC or ALAC in practice, and
+        // analyzing all of them again would cost a lot for nothing.
+        with_migration_context(
+            apply_migration(conn, 10, |tx| {
+                tx.execute_batch(
+                    "
+                UPDATE tracks
+                SET replaygain_track_gain = NULL,
+                    replaygain_track_peak = NULL,
+                    normalization_source = NULL
+                WHERE normalization_source = 'analysis'
+                  AND (file_path LIKE '%.opus'
+                       OR file_path LIKE '%.ogg'
+                       OR file_path LIKE '%.mp4');
+                ",
+                )
+            }),
+            9,
+            10,
             backup_path.as_deref(),
         )?;
     }

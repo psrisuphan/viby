@@ -1,7 +1,8 @@
 > This copy is vendored in viby from upstream commit `ecb22cf`, which has the faster
 > FFT that is not in the published 0.1.1. The debug logging that opened files while
 > decoding is removed, and upstream pull requests 5 and 6 (packets that panic) are
-> applied.
+> applied. The 1500-byte limit on a whole packet is replaced by the RFC 6716 limit
+> of 1275 bytes per frame, so valid large multi-frame packets decode.
 
 # opus-decoder
 

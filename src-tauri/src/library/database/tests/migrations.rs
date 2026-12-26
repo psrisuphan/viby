@@ -678,7 +678,7 @@ fn v8_migration_converts_second_precision_mtimes_to_nanoseconds() {
         schema_version(&reopened.writer()).unwrap(),
         CURRENT_SCHEMA_VERSION
     );
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
     assert_eq!(
         reopened
             .get_track("dated")
@@ -751,6 +751,50 @@ fn v9_migration_clears_stale_analysis_gains_only() {
     assert_eq!(tagged.replaygain_track_gain, Some(-2.0));
     assert_eq!(tagged.replaygain_track_peak, Some(0.8));
     assert_eq!(tagged.normalization_source.as_deref(), Some("tag"));
+
+    drop(reopened);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn v10_migration_clears_analysis_of_files_that_can_hold_opus() {
+    let directory = test_database_dir();
+    let database_path = directory.join("library.db");
+    // (id, path, source before, whether the gain survives)
+    let tracks = [
+        ("opus", "/music/a.opus", "analysis", false),
+        ("upper", "/music/b.OPUS", "analysis", false),
+        ("ogg", "/music/c.ogg", "analysis", false),
+        ("mp4", "/music/d.mp4", "analysis", false),
+        ("tagged", "/music/e.opus", "tag", true),
+        ("mp3", "/music/f.mp3", "analysis", true),
+        ("m4a", "/music/g.m4a", "analysis", true),
+        ("folder", "/music/live.opus/h.flac", "analysis", true),
+    ];
+    {
+        let db = Database::open(&database_path).unwrap();
+        for (id, path, source, _) in tracks {
+            let mut track = sample_track(id, path);
+            track.replaygain_track_gain = Some(-2.0);
+            track.replaygain_track_peak = Some(0.8);
+            track.normalization_source = Some(source.to_string());
+            db.upsert_track(&track).unwrap();
+        }
+        db.writer().execute_batch("PRAGMA user_version=9;").unwrap();
+    }
+
+    let reopened = Database::open(&database_path).unwrap();
+    assert_eq!(
+        schema_version(&reopened.writer()).unwrap(),
+        CURRENT_SCHEMA_VERSION
+    );
+    for (id, _, source, survives) in tracks {
+        let track = reopened.get_track(id).unwrap().unwrap();
+        let expected = survives.then_some(source);
+        assert_eq!(track.normalization_source.as_deref(), expected, "{id}");
+        assert_eq!(track.replaygain_track_gain.is_some(), survives, "{id}");
+        assert_eq!(track.replaygain_track_peak.is_some(), survives, "{id}");
+    }
 
     drop(reopened);
     std::fs::remove_dir_all(directory).unwrap();
