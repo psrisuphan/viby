@@ -28,11 +28,7 @@ pub(super) fn initialize(app: &tauri::App) -> tauri::Result<(TrayIcon<Wry>, Menu
         ],
     )?;
 
-    let mut tray = TrayIconBuilder::with_id("main").menu(&menu);
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    let tray = tray
+    let tray = with_icon(TrayIconBuilder::with_id("main").menu(&menu), app)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| match event {
             TrayIconEvent::Click {
@@ -67,6 +63,26 @@ pub(super) fn initialize(app: &tauri::App) -> tauri::Result<(TrayIcon<Wry>, Menu
         })
         .build(app)?;
     Ok((tray, play_pause))
+}
+
+/// The Viby record as a macOS template image: only its transparency is used, and
+/// macOS picks the colour. At 44 pixels tall it is drawn 22 points high, so it
+/// has two pixels per point on Retina screens.
+#[cfg(target_os = "macos")]
+const MENU_BAR_ICON: tauri::image::Image<'_> =
+    tauri::include_image!("icons/tray-macos-template.png");
+
+#[cfg(target_os = "macos")]
+fn with_icon(tray: TrayIconBuilder<Wry>, _app: &tauri::App) -> TrayIconBuilder<Wry> {
+    tray.icon_templated(MENU_BAR_ICON)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_icon(tray: TrayIconBuilder<Wry>, app: &tauri::App) -> TrayIconBuilder<Wry> {
+    match app.default_window_icon() {
+        Some(icon) => tray.icon(icon.clone()),
+        None => tray,
+    }
 }
 
 type MainThreadTask = Box<dyn FnOnce() + Send>;
