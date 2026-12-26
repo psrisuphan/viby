@@ -80,6 +80,10 @@ Windows and Linux, and notes made from the changelog by
 `scripts/release-draft.mjs`. The files are the tag run's CI artifacts, byte for
 byte.
 
+Below those notes, GitHub lists every pull request merged since the last
+published release, grouped by label as set in `.github/release.yml`. Use the list
+to check that the changelog covers every change users will notice.
+
 The job stops if a release or draft for the tag already exists, so it never
 overwrites edited notes. To recreate a draft, delete it and re-run the job
 within seven days, before the artifacts expire.

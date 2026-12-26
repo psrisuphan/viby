@@ -643,6 +643,11 @@ assert.match(
   draft,
   /gh release create "\$GITHUB_REF_NAME" --draft --verify-tag/,
 );
+assert.match(
+  draft,
+  /gh release create [^\n]*--notes-file notes\.md --generate-notes /,
+  "drafts must combine the changelog notes with the merged pull requests",
+);
 assert.doesNotMatch(
   workflow,
   /--draft=false|gh release edit/,
