@@ -127,7 +127,8 @@ fn crash_child() {
     let Some(mode) = std::env::var_os(CRASH_ENV) else {
         return;
     };
-    // Crashing on purpose should not leave core files behind.
+    // Crashing on purpose should not leave core files behind. macOS still adds a
+    // `viby_lib` report per crash to ~/Library/Logs/DiagnosticReports.
     let no_core = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

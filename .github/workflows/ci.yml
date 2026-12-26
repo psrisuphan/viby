@@ -87,6 +87,7 @@ jobs:
       - run: npm run check:rust-format
       - run: npm run check:rust-lints
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
+      - run: npm run test:opus-decoder
       - run: npm run check:ipc-bindings
 
   package:

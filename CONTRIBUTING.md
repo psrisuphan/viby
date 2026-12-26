@@ -42,6 +42,7 @@ npm run build
 npm run check:rust-format
 npm run check:rust-lints
 cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
+npm run test:opus-decoder
 npm run check:ipc-bindings
 ```
 
