@@ -14,6 +14,20 @@ follow the [installed-app benchmark protocol](native-benchmark.md).
 | Windows  | Run the MSI and NSIS installers separately on clean snapshots. Launch Viby from the Start menu and check that the WebView loads.                                               | Verify Authenticode signatures and timestamps on both installers and the installed executable; confirm the expected publisher.                                                             |
 | Linux    | Install the DEB and RPM with the package manager on their respective supported distributions. Launch from the app menu. Make the AppImage executable and launch it separately. | Check package metadata and dependencies, verify checksums and any published signatures, and confirm the AppImage runs without a development environment.                                   |
 
+For a release approved as unsigned under the
+[signing policy](releasing.md#signing-policy), replace the signature checks
+above with these, and record the artifact as unsigned:
+
+- [ ] **All systems:** Download the file through a browser so the system marks
+      it as downloaded, verify its checksum, then follow the
+      [install guide](installing.md) exactly. Every step must match what the
+      system shows.
+- [ ] **macOS:** `codesign --verify --deep --strict` passes on the installed
+      app and `codesign -dv` reports `Signature=adhoc`. The app opens through
+      **Open Anyway** and is never reported as damaged.
+- [ ] **Windows:** SmartScreen offers **Run anyway** for both the MSI and the
+      setup EXE.
+
 ## Install, upgrade, and library
 
 ### Required offline startup, IPC, and shutdown gate
@@ -130,7 +144,7 @@ installed app and does not satisfy this gate.
       `mpris-artwork/` files present on this platform are bounded by the
       documented pruning limits.
 
-Before publishing, recheck signatures and checksums against the exact files
+Before publishing, recheck any signatures and the checksums against the exact files
 being uploaded. Record any failure with reproduction steps and relevant logs;
 hold the release if a required check fails or has not been run. See the
 [release guide](releasing.md) for the publishing procedure.

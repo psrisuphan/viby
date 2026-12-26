@@ -2,12 +2,52 @@
 
 ## Unreleased
 
-- Library: safer scans, overlapping-folder handling and migration recovery.
-- Playback: ordered track transitions, shared volume interactions and
-  improved handling of commands received while a track loads.
-- Interface: keyboard navigation and focus handling for dialogs and menus.
-- Privacy: clearer disclosure of optional network requests and reduced
-  playback metadata in diagnostics.
+## [0.1.0] - 2026-12-26
+
+The first packaged release of Viby, a desktop player for the music files
+already on your computer.
+
+### Installers
+
+- DMG for Macs with Apple silicon, MSI and setup EXE for Windows, and DEB, RPM
+  and AppImage for Linux.
+- The installers are not signed, so your system will warn you the first time.
+  See the [install guide](docs/installing.md).
+
+### Library
+
+- Scan your music folders into a local library, then browse songs, albums and
+  artists, or filter songs by genre. Viby does not watch folders between scans.
+- Search titles, artists, albums, album artists and genres from the sidebar or
+  with Cmd/Ctrl+K.
+- Select, sort and play songs straight from the list, and build playlists you
+  can rename and reorder.
+
+### Playback
+
+- Play MP3, FLAC, WAV, AIFF, Ogg Vorbis, Ogg Opus, AAC and M4A (AAC or ALAC).
+- Gapless handoff when the next track has preloaded and matches the current
+  sample rate and channel count.
+- A queue with shuffle, repeat and drag to reorder.
+- Sound Check evens out loud and quiet tracks, using ReplayGain track tags or
+  Viby's own analysis.
+
+### Equalizer
+
+- A 10-band graphic equalizer, a parametric equalizer and per-song graphic EQ.
+- AutoEQ computes filters on your machine from a headphone measurement and a
+  target curve.
+
+### Interface
+
+- A mini player, a full-screen theater mode and 26 themes.
+- Keyboard shortcuts, and system media controls on macOS, Windows and Linux.
+
+### Privacy
+
+- No account and no analytics. Discord status is off by default, and the
+  headphone measurement database is downloaded only when you ask for it. See
+  the [privacy notice](PRIVACY.md).
 
 See [GitHub Releases](https://github.com/psrisuphan/viby/releases) for
 published versions and downloads.

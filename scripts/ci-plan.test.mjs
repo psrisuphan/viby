@@ -167,6 +167,7 @@ describe("CI plan selection", () => {
     for (const file of [
       "src-tauri/src/main.rs",
       "src-tauri/src/error.rs",
+      "src-tauri/examples/export_ipc_bindings.rs",
       "src/generated/bindings.ts",
       "scripts/ci-plan.mjs",
     ]) {
