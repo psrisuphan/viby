@@ -119,10 +119,14 @@ jobs:
           cache-on-failure: true
           workspaces: |
             src-tauri -> target
+            src-tauri/vendor/souvlaki -> target
       - name: Install Tauri Linux dependencies
         if: runner.os == 'Linux'
         uses: ./.github/actions/install-linux-deps
       - run: npm ci
+      - name: Test Windows media controls
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path src-tauri/vendor/souvlaki/Cargo.toml --lib --locked
       - name: Build release bundles
         run: npm run tauri build -- --ci
       - name: Verify installers and generate SHA-256 checksums

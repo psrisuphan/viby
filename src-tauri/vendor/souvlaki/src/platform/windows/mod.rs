@@ -6,9 +6,10 @@ use windows::core::{Error as WindowsError, HSTRING};
 use windows::Foundation::{EventRegistrationToken, TimeSpan, TypedEventHandler, Uri};
 use windows::Media::*;
 use windows::Storage::Streams::RandomAccessStreamReference;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{E_INVALIDARG, HWND};
 use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
 
+use crate::file_url::windows_path_from_file_url;
 use crate::{
     MediaControlEvent, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
 };
@@ -175,8 +176,15 @@ impl MediaControls {
         Ok(())
     }
 
-    /// Set the metadata of the currently playing media item.
+    /// Set the metadata of the currently playing media item, replacing all of
+    /// the previous item's. If the cover cannot be loaded, everything else is
+    /// still published before the error is returned.
     pub fn set_metadata(&mut self, metadata: MediaMetadata) -> Result<(), Error> {
+        let cover = metadata.cover_url.map(load_cover).transpose();
+
+        // Otherwise an item without a cover keeps the previous one's.
+        self.display_updater.ClearAll()?;
+        self.display_updater.SetType(MediaPlaybackType::Music)?;
         let properties = self.display_updater.MusicProperties()?;
 
         if let Some(title) = metadata.title {
@@ -188,20 +196,8 @@ impl MediaControls {
         if let Some(album) = metadata.album {
             properties.SetAlbumTitle(&HSTRING::from(album))?;
         }
-        if let Some(url) = metadata.cover_url {
-            let stream = if url.starts_with("file://") {
-                // url is a file, load it manually
-                let path = url.trim_start_matches("file://");
-                let loader =
-                    windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?;
-                let results = loader.get()?;
-                loader.Close()?;
-
-                RandomAccessStreamReference::CreateFromFile(&results)?
-            } else {
-                RandomAccessStreamReference::CreateFromUri(&Uri::CreateUri(&HSTRING::from(url))?)?
-            };
-            self.display_updater.SetThumbnail(&stream)?;
+        if let Ok(Some(cover)) = &cover {
+            self.display_updater.SetThumbnail(cover)?;
         }
         let duration = metadata.duration.unwrap_or_default();
         self.timeline_properties.SetStartTime(TimeSpan::default())?;
@@ -215,6 +211,23 @@ impl MediaControls {
         self.controls
             .UpdateTimelineProperties(&self.timeline_properties)?;
         self.display_updater.Update()?;
+        cover?;
         Ok(())
     }
 }
+
+fn load_cover(url: &str) -> Result<RandomAccessStreamReference, WindowsError> {
+    if !url.starts_with("file://") {
+        return RandomAccessStreamReference::CreateFromUri(&Uri::CreateUri(&HSTRING::from(url))?);
+    }
+    // Only a native path is accepted here: no URL and no forward slashes.
+    let path = windows_path_from_file_url(url)
+        .ok_or_else(|| WindowsError::new(E_INVALIDARG, "Unsupported cover file URL".into()))?;
+    let loader = windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?;
+    let file = loader.get()?;
+    loader.Close()?;
+    RandomAccessStreamReference::CreateFromFile(&file)
+}
+
+#[cfg(test)]
+mod tests;
