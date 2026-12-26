@@ -38,7 +38,8 @@ function isDetailsOpen(list: ListName) {
 
 /**
  * Restores a list's scroll position when returning from the details it opened.
- * Call it after useVirtualizer, which scrolls to the top when it mounts.
+ * Call after useVirtualizer with initialOffset: 0 so a newly mounted list
+ * starts at the top instead of inheriting the shared scroller's position.
  */
 export function useListScrollMemory({
   list,

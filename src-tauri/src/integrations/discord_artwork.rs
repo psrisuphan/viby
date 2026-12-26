@@ -12,9 +12,8 @@ const MAX_CACHE_FILE_BYTES: u64 = 2 * 1024 * 1024;
 // the iTunes API on every play of a track with no album art on iTunes.
 const NOT_FOUND_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const TRANSIENT_FAILURE_TTL_SECS: u64 = 60;
-// Bump this when negative entries need one-time invalidation. Positive hits
-// remain valid indefinitely.
-const NEGATIVE_CACHE_VERSION: u8 = 1;
+// Version every entry. Legacy searches could permanently cache an unrelated song.
+const CACHE_VERSION: u8 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ArtworkInfo {
@@ -33,7 +32,7 @@ pub struct CacheEntry {
     pub info: Option<ArtworkInfo>,
     pub fetched_at: u64,
     #[serde(default)]
-    pub negative_cache_version: u8,
+    pub cache_version: u8,
     #[serde(default)]
     pub transient_failure: bool,
 }
@@ -72,14 +71,9 @@ impl Inner {
         let mut entries = read_cache_file(&cache_file)
             .and_then(|s| serde_json::from_str::<HashMap<String, CacheEntry>>(&s).ok())
             .unwrap_or_default();
-        // Retry negatives written before failures were distinguished from
-        // confirmed empty results. Keep positive artwork hits intact.
-        let has_stale_negatives = entries.values().any(|entry| {
-            entry.info.is_none() && entry.negative_cache_version != NEGATIVE_CACHE_VERSION
-        });
-        entries.retain(|_, entry| {
-            entry.info.is_some() || entry.negative_cache_version == NEGATIVE_CACHE_VERSION
-        });
+        // Entries from the song-first lookup lack cache_version and default to zero.
+        let loaded_count = entries.len();
+        entries.retain(|_, entry| entry.cache_version == CACHE_VERSION);
         if entries.len() > MAX_ENTRIES {
             entries = entries.into_iter().take(MAX_ENTRIES).collect();
         }
@@ -89,7 +83,7 @@ impl Inner {
             order,
             cache_file,
         };
-        if has_stale_negatives {
+        if inner.entries.len() != loaded_count {
             inner.save();
         }
         inner
@@ -113,7 +107,7 @@ impl Inner {
             CacheEntry {
                 info,
                 fetched_at: unix_now(),
-                negative_cache_version: NEGATIVE_CACHE_VERSION,
+                cache_version: CACHE_VERSION,
                 transient_failure: false,
             },
         );
@@ -125,7 +119,7 @@ impl Inner {
             CacheEntry {
                 info: None,
                 fetched_at: unix_now(),
-                negative_cache_version: NEGATIVE_CACHE_VERSION,
+                cache_version: CACHE_VERSION,
                 transient_failure: true,
             },
         );
@@ -234,18 +228,18 @@ fn escape_cache_key_field(value: &str) -> String {
     escaped
 }
 
-/// Normalised cache key: lowercase, trimmed artist + album separated by "||".
-/// `%` and `|` are escaped so tag text cannot forge the separator.
-pub fn cache_key(artist: &str, album: &str) -> String {
-    format!(
-        "{}||{}",
-        escape_cache_key_field(&artist.trim().to_lowercase()),
-        escape_cache_key_field(&album.trim().to_lowercase())
-    )
+/// Keep results specific to both artist credits and the requested storefront.
+/// Escape separators so arbitrary tag text cannot collide with another album.
+fn cache_key(artist: &str, album_artist: &str, album: &str, country: &str) -> String {
+    [artist, album_artist, album, country]
+        .map(|field| escape_cache_key_field(&field.trim().to_lowercase()))
+        .join("||")
 }
 
 #[cfg(test)]
 mod tests;
+
+mod region;
 
 #[derive(Deserialize)]
 struct ItunesResponse {
@@ -253,65 +247,109 @@ struct ItunesResponse {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ItunesResult {
-    #[serde(rename = "artworkUrl100")]
-    artwork_url_100: Option<String>,
-    #[serde(rename = "trackViewUrl")]
-    track_view_url: Option<String>,
-    #[serde(rename = "collectionViewUrl")]
+    artist_name: Option<String>,
+    collection_name: Option<String>,
+    artwork_url100: Option<String>,
     collection_view_url: Option<String>,
-    #[serde(rename = "artistViewUrl")]
     artist_view_url: Option<String>,
 }
 
-fn normalize_artwork_url(url: Option<String>) -> Option<String> {
-    url.map(|url| url.replace("100x100bb", "1024x1024bb"))
+fn normalized(value: &str) -> String {
+    use icu_normalizer::ComposingNormalizer;
+    use icu_properties::{
+        CodePointMapData,
+        props::{GeneralCategory, GeneralCategoryGroup},
+    };
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    // Preserve combining marks, including Thai vowels and tones.
+    ComposingNormalizer::new_nfc()
+        .normalize(&value.to_lowercase())
+        .chars()
+        .filter(|&c| {
+            !c.is_whitespace() && !GeneralCategoryGroup::Punctuation.contains(categories.get(c))
+        })
+        .collect()
 }
 
-fn merge_itunes_results(
-    song: Option<ItunesResult>,
-    album: Option<ItunesResult>,
-) -> Option<ArtworkInfo> {
-    let art_url = song
-        .as_ref()
-        .and_then(|result| result.artwork_url_100.clone())
-        .or_else(|| {
-            album
-                .as_ref()
-                .and_then(|result| result.artwork_url_100.clone())
-        });
-    let track_url = song
-        .as_ref()
-        .and_then(|result| result.track_view_url.clone())
-        .or_else(|| {
-            album
-                .as_ref()
-                .and_then(|result| result.track_view_url.clone())
-        });
-    let collection_url = song
-        .as_ref()
-        .and_then(|result| result.collection_view_url.clone())
-        .or_else(|| {
-            album
-                .as_ref()
-                .and_then(|result| result.collection_view_url.clone())
-        });
-    let artist_url = song
-        .as_ref()
-        .and_then(|result| result.artist_view_url.clone())
-        .or_else(|| {
-            album
-                .as_ref()
-                .and_then(|result| result.artist_view_url.clone())
-        });
+fn album_name(value: &str) -> String {
+    let value = value.trim();
+    let base = value.rsplit_once(" -").and_then(|(name, suffix)| {
+        let suffix = suffix.trim();
+        (suffix.eq_ignore_ascii_case("single") || suffix.eq_ignore_ascii_case("ep")).then_some(name)
+    });
+    normalized(base.unwrap_or(value))
+}
 
-    let info = ArtworkInfo {
-        art_url: normalize_artwork_url(art_url),
-        track_url,
-        collection_url,
-        artist_url,
-    };
-    info.art_url.is_some().then_some(info)
+pub struct AlbumLookup {
+    country: String,
+    term: String,
+    artists: [Option<String>; 2],
+    album: String,
+    pub key: String,
+}
+
+impl AlbumLookup {
+    pub fn for_track(track: &crate::models::Track) -> Option<Self> {
+        Self::new(
+            &track.artist,
+            &track.album_artist,
+            &track.album,
+            region::storefront(),
+        )
+    }
+
+    fn new(artist: &str, album_artist: &str, album: &str, country: String) -> Option<Self> {
+        let credits = [album_artist, artist];
+        let artists = credits.map(|credit| {
+            let name = normalized(credit);
+            (!matches!(name.as_str(), "" | "unknown" | "unknownartist")).then_some(name)
+        });
+        let index = artists.iter().position(Option::is_some)?;
+        let title = album_name(album);
+        if matches!(title.as_str(), "" | "unknown" | "unknownalbum") {
+            return None;
+        }
+        let credit = credits[index].trim();
+        Some(Self {
+            key: cache_key(artist, album_artist, album, &country),
+            term: format!("{credit} {}", album.trim()),
+            artists,
+            album: title,
+            country,
+        })
+    }
+
+    fn select(&self, response: ItunesResponse) -> Option<ArtworkInfo> {
+        // A compilation may share its title with a track artist's own release.
+        // Prefer the album credit, preserving Apple's ordering within each credit.
+        let (_, art, result) = response
+            .results
+            .into_iter()
+            .filter_map(|mut result| {
+                let artist = normalized(result.artist_name.as_deref()?);
+                let rank = self
+                    .artists
+                    .iter()
+                    .position(|name| name.as_ref() == Some(&artist))?;
+                if album_name(result.collection_name.as_deref()?) != self.album {
+                    return None;
+                }
+                let art = result
+                    .artwork_url100
+                    .take()
+                    .filter(|url| !url.trim().is_empty())?;
+                Some((rank, art, result))
+            })
+            .min_by_key(|(rank, _, _)| *rank)?;
+        Some(ArtworkInfo {
+            art_url: Some(art.replace("100x100bb", "1024x1024bb")),
+            track_url: None,
+            collection_url: result.collection_view_url,
+            artist_url: result.artist_view_url,
+        })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -322,81 +360,71 @@ pub enum ArtworkFetchError {
     Cancelled,
 }
 
-async fn search_itunes(
-    client: &reqwest::Client,
-    term: &str,
-    entity: &str,
-) -> Result<Option<ItunesResult>, ArtworkFetchError> {
-    let resp = client
-        .get("https://itunes.apple.com/search")
-        .query(&[("term", term), ("entity", entity), ("limit", "1")])
-        .send()
-        .await
-        .map_err(|_| ArtworkFetchError::Failed)?;
-
-    if !resp.status().is_success() {
-        return Err(ArtworkFetchError::Failed);
-    }
-
-    Ok(resp
-        .json::<ItunesResponse>()
-        .await
-        .map_err(|_| ArtworkFetchError::Failed)?
-        .results
-        .into_iter()
-        .next())
+fn album_request(client: &reqwest::Client, term: &str, country: &str) -> reqwest::RequestBuilder {
+    client.get("https://itunes.apple.com/search").query(&[
+        ("term", term),
+        ("entity", "album"),
+        ("limit", "25"),
+        ("country", country),
+    ])
 }
 
-/// Queries the iTunes Search API for the track, then the album if needed.
-/// `Ok(None)` is a confirmed no-artwork result; `Err` is transient and
-/// must not be persisted as a negative cache hit.
 pub async fn fetch_itunes_info(
-    artist: &str,
-    album: &str,
+    lookup: &AlbumLookup,
     is_authorized: impl Fn() -> bool,
 ) -> Result<Option<ArtworkInfo>, ArtworkFetchError> {
-    if artist.is_empty() && album.is_empty() {
-        return Ok(None);
-    }
-
-    let term = format!("{} {}", artist.trim(), album.trim());
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .map_err(|_| ArtworkFetchError::Failed)?;
 
-    fetch_itunes_attempts(!album.trim().is_empty(), is_authorized, |entity| {
-        search_itunes(&client, &term, entity)
+    fetch_itunes_attempts(lookup, is_authorized, |country| {
+        let request = album_request(&client, &lookup.term, country);
+        async move {
+            request
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|_| ArtworkFetchError::Failed)?
+                .json::<ItunesResponse>()
+                .await
+                .map_err(|_| ArtworkFetchError::Failed)
+        }
     })
     .await
 }
 
-async fn fetch_itunes_attempts<F>(
-    has_album: bool,
+async fn fetch_itunes_attempts<'a, F>(
+    lookup: &'a AlbumLookup,
     is_authorized: impl Fn() -> bool,
-    mut search: impl FnMut(&'static str) -> F,
+    mut search: impl FnMut(&'a str) -> F,
 ) -> Result<Option<ArtworkInfo>, ArtworkFetchError>
 where
-    F: Future<Output = Result<Option<ItunesResult>, ArtworkFetchError>>,
+    F: Future<Output = Result<ItunesResponse, ArtworkFetchError>>,
 {
-    if !is_authorized() {
-        return Err(ArtworkFetchError::Cancelled);
-    }
-    let song = search("song").await?;
-    let song_has_artwork = song
-        .as_ref()
-        .and_then(|result| result.artwork_url_100.as_ref())
-        .is_some();
-    let album_result = if song_has_artwork || !has_album {
-        None
-    } else {
+    let local = lookup.country.as_str();
+    let fallback = (local != "US").then_some("US");
+    let mut failed = false;
+    for country in std::iter::once(local).chain(fallback) {
         if !is_authorized() {
             return Err(ArtworkFetchError::Cancelled);
         }
-        search("album").await?
-    };
-
-    Ok(merge_itunes_results(song, album_result))
+        match search(country).await {
+            Ok(response) => {
+                if let Some(info) = lookup.select(response) {
+                    return Ok(Some(info));
+                }
+            }
+            Err(ArtworkFetchError::Failed) => failed = true,
+            Err(ArtworkFetchError::Cancelled) => return Err(ArtworkFetchError::Cancelled),
+        }
+    }
+    // Only a complete search can justify caching a miss for 30 days.
+    if failed {
+        Err(ArtworkFetchError::Failed)
+    } else {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

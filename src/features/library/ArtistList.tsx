@@ -105,6 +105,7 @@ export default function ArtistList({ artists, scrollRef }: ArtistListProps) {
   }, [scrollRef, isEmpty]);
 
   const rowVirtualizer = useVirtualizer({
+    initialOffset: 0,
     count: artists.length,
     getScrollElement: () => scrollRef?.current ?? listRef.current,
     estimateSize: () => ITEM_HEIGHT,

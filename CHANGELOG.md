@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- Discord status now checks both the artist and album before showing a
+  cover or Apple Music links. Viby searches your regional store first,
+  then the US store if needed. It clears old artwork lookups automatically
+  and no longer links song titles to the wrong track.
+
 ## [0.1.0] - 2026-12-26
 
 The first packaged release of Viby, a desktop player for the music files

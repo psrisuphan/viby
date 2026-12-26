@@ -85,6 +85,8 @@ thiserror = "1"
 
 # Discord Rich Presence — shows current track in Discord status
 discord-rich-presence = "1"
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.2", default-features = false, features = ["compiled_data"] }
 libc = "0.2.191"
 
 # HTTP client for iTunes artwork lookups (Discord CDN can't reach localhost)
@@ -113,6 +115,10 @@ souvlaki = { path = "vendor/souvlaki" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.24.1"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSString"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"

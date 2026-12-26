@@ -221,6 +221,7 @@ export default function AlbumList({ albums, scrollRef }: AlbumListProps) {
   }, [scrollRef, isEmpty]);
 
   const rowVirtualizer = useVirtualizer({
+    initialOffset: 0,
     count: albums.length,
     getScrollElement: () => scrollRef?.current ?? listRef.current,
     estimateSize: () => ROW_HEIGHT,
