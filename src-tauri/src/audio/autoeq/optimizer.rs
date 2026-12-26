@@ -7,6 +7,9 @@ use super::biquad::{bw_to_q, hsc, lsc, pk, q_to_bw, sq};
 use super::filters::Lim;
 use super::{K, MAX_N};
 
+/// Weight of the penalty for boosting past the limit, against the squared error.
+const BOOST_PENALTY: f32 = 20.0;
+
 fn grad(
     n_bands: usize,
     types: &[u8],
@@ -15,6 +18,7 @@ fn grad(
     r: &[f32],
     phi: &[f32; K],
     opt_amp: bool,
+    max_boost_db: f32,
     fs: f32,
 ) -> f32 {
     let r_k = 1.0 / K as f32;
@@ -26,11 +30,8 @@ fn grad(
 
     let mut pred = [0.0f32; K];
     let amp_idx = 3 * n_bands;
-    let pred_init = if opt_amp {
-        10.0f32.powf(x[amp_idx] / 10.0)
-    } else {
-        1.0
-    };
+    let amp = if opt_amp { x[amp_idx] } else { 0.0 };
+    let pred_init = 10.0f32.powf(amp / 10.0);
     pred.fill(pred_init);
 
     for n in 0..n_bands {
@@ -123,10 +124,17 @@ fn grad(
     let mut dl_dy_sum = 0.0;
 
     for k in 0..K {
-        let d = 10.0 * pred[k].log10() - r[k];
+        let level = 10.0 * pred[k].log10();
+        let d = level - r[k];
         loss += d * d;
         dl_dy[k] = 2.0 * d;
         dl_dy_sum += dl_dy[k];
+
+        // Stacked bands can boost more than the preamp can make room for. Only
+        // the bands can fix that, so the overall gain gets no gradient from it.
+        let excess = (level - amp - max_boost_db).max(0.0);
+        loss += BOOST_PENALTY * excess * excess;
+        dl_dy[k] += 2.0 * BOOST_PENALTY * excess;
     }
 
     loss *= r_k;
@@ -209,6 +217,7 @@ pub(super) fn fit(
     q_lim: &[Lim],
     r: &[f32],
     phi: &[f32; K],
+    max_boost_db: f32,
     fs: f32,
 ) -> f32 {
     let lf_lim: Vec<Lim> = f0_lim
@@ -242,7 +251,17 @@ pub(super) fn fit(
     let mut opt = AdaBelief::new(3 * n_bands + 1);
 
     for _step in 0..steps {
-        let loss = grad(n_bands, types, &x, &mut g, r, phi, opt_amp, fs);
+        let loss = grad(
+            n_bands,
+            types,
+            &x,
+            &mut g,
+            r,
+            phi,
+            opt_amp,
+            max_boost_db,
+            fs,
+        );
 
         opt.step(&mut x, &g);
 

@@ -11,12 +11,17 @@ const MAX_N: usize = 32;
 const MAX_CURVE_POINTS: usize = 100_000;
 const F_MIN: f32 = 20.0;
 const F_MAX: f32 = 20000.0;
+/// Largest band gain and preamp, up or down, that the EQ accepts.
+const MAX_GAIN_DB: f32 = 12.0;
+/// Combined boost the fit aims to stay under, leaving room for rounding.
+const FIT_MAX_BOOST_DB: f32 = MAX_GAIN_DB - 0.2;
 
 mod biquad;
 mod optimizer;
 use optimizer::fit;
 
 mod target_processing;
+use crate::audio::eq::{BandConfig, EqResponse};
 use target_processing::{IE_SMOOTH, OE_SMOOTH, preprocess};
 
 mod filters;
@@ -102,8 +107,8 @@ fn standard_specs(n_bands: usize) -> Vec<AutoEqSpec> {
                     hi: 500.0,
                 },
                 gain: Lim {
-                    lo: -16.0,
-                    hi: 16.0,
+                    lo: -MAX_GAIN_DB,
+                    hi: MAX_GAIN_DB,
                 },
                 q: Lim { lo: 0.4, hi: 3.0 },
             },
@@ -114,8 +119,8 @@ fn standard_specs(n_bands: usize) -> Vec<AutoEqSpec> {
                     hi: F_MAX,
                 },
                 gain: Lim {
-                    lo: -16.0,
-                    hi: 16.0,
+                    lo: -MAX_GAIN_DB,
+                    hi: MAX_GAIN_DB,
                 },
                 q: Lim { lo: 0.4, hi: 3.0 },
             },
@@ -126,8 +131,8 @@ fn standard_specs(n_bands: usize) -> Vec<AutoEqSpec> {
                     hi: 16000.0,
                 },
                 gain: Lim {
-                    lo: -16.0,
-                    hi: 16.0,
+                    lo: -MAX_GAIN_DB,
+                    hi: MAX_GAIN_DB,
                 },
                 q: Lim { lo: 0.4, hi: 4.0 },
             },
@@ -135,19 +140,19 @@ fn standard_specs(n_bands: usize) -> Vec<AutoEqSpec> {
         .collect()
 }
 
-fn max_response_db(
-    types: &[u8],
-    f0: &[f32],
-    gain: &[f32],
-    q: &[f32],
-    freqs: &[f32; K],
-    fs: f32,
-) -> f32 {
-    let mut response = [0.0f32; K];
-    for n in 0..types.len() {
-        spectrum(types[n], f0[n], gain[n], q[n], &mut response, freqs, fs);
-    }
-    response.into_iter().fold(f32::NEG_INFINITY, f32::max)
+/// Loudest boost of the finished bands, as playback and the graph compute it.
+fn max_response_db(bands: &[AutoEqBand], fs: f32) -> f32 {
+    let configs: Vec<BandConfig> = bands
+        .iter()
+        .map(|band| BandConfig {
+            enabled: band.enabled,
+            filter_type: band.filter_type,
+            freq: band.freq as f64,
+            gain_db: band.gain as f64,
+            q: band.q as f64,
+        })
+        .collect();
+    EqResponse::new(&configs, fs as f64).peak_db() as f32
 }
 
 #[tauri::command]
@@ -339,8 +344,21 @@ fn run_autoeq_inner(
     // including the fitted overall gain offset from autoeq-c.
     let mut amp = 0.0f32;
     let loss = fit(
-        steps, n_bands, &types, &mut f0, &mut gain, &mut q, &mut amp, true, &f0_lims, &gain_lims,
-        &q_lims, &r, &phi, fs,
+        steps,
+        n_bands,
+        &types,
+        &mut f0,
+        &mut gain,
+        &mut q,
+        &mut amp,
+        true,
+        &f0_lims,
+        &gain_lims,
+        &q_lims,
+        &r,
+        &phi,
+        FIT_MAX_BOOST_DB,
+        fs,
     );
 
     // Create clean rounded PEQ bands
@@ -354,15 +372,21 @@ fn run_autoeq_inner(
             q: (q[n].clamp(q_lims[n].lo, q_lims[n].hi) * 100.0).round() / 100.0,
         });
     }
-    let max_response_db =
-        (max_response_db(&types, &f0, &gain, &q, &freqs, fs) * 10.0).round() / 10.0;
-    let total_preamp = _mean + amp;
-    let preamp_val = if total_preamp + max_response_db > 0.0 {
-        -max_response_db
-    } else {
-        total_preamp
-    };
-    let preamp = (preamp_val * 10.0).round() / 10.0;
+    // The fit keeps the combined boost under the limit; this only catches what a
+    // very short run or rounding leaves over.
+    let mut peak = max_response_db(&bands, fs);
+    while peak > MAX_GAIN_DB {
+        for band in &mut bands {
+            band.gain = (band.gain * 0.98 * 10.0).trunc() / 10.0;
+        }
+        peak = max_response_db(&bands, fs);
+    }
+    // Measured on the rounded bands, and rounded so that it never clips.
+    let loudest_safe_preamp = (-peak * 10.0 + 1e-3).floor() / 10.0;
+    let preamp = (((_mean + amp) * 10.0).round() / 10.0)
+        .min(loudest_safe_preamp)
+        .clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+    let max_response_db = (peak * 10.0).round() / 10.0;
     bands.sort_by(|a, b| {
         a.freq
             .partial_cmp(&b.freq)
