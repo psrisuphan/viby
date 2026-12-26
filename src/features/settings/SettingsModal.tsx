@@ -418,8 +418,9 @@ function GeneralTab({ onOpenEqualizer }: GeneralTabProps) {
               </label>
               <div className="settings-control-desc" id="discord-privacy">
                 Shares your track, artist, album and playback status with
-                Discord. For artwork and links, Viby sends artist and album
-                names to Apple’s iTunes Search API when needed.
+                Discord. For artwork and links, Viby sends the album name, track
+                or album artist, and store country code to Apple’s iTunes Search
+                API when needed.
               </div>
             </div>
             <SettingsSwitch
@@ -785,7 +786,7 @@ function AboutTab() {
             <span>
               Playback and library searches work offline. Enabling Discord Rich
               Presence shares listening activity with Discord and uses Apple’s
-              iTunes Search API for artwork and links. If you download EQ
+              iTunes Search API for album covers and links. If you download EQ
               measurements, Viby gets the PEQHUB database from GitHub and stores
               it on this device for offline use.
             </span>

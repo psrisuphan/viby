@@ -1,6 +1,6 @@
 use super::{
-    ArtworkInfo, CacheEntry, DiscordArtworkCache, Inner, MAX_CACHE_FILE_BYTES,
-    NEGATIVE_CACHE_VERSION, cache_key,
+    ArtworkInfo, CACHE_VERSION, CacheEntry, DiscordArtworkCache, Inner, MAX_CACHE_FILE_BYTES,
+    cache_key,
 };
 use std::collections::HashMap;
 
@@ -19,16 +19,24 @@ fn cache_roundtrips_artwork_info() {
     let mut inner = Inner::load(path.clone());
     let info = ArtworkInfo {
         art_url: Some("https://example.com/art.jpg".into()),
-        track_url: Some("https://example.com/track".into()),
+        track_url: None,
         collection_url: Some("https://example.com/album".into()),
         artist_url: None,
     };
-    inner.insert("artist||album".into(), Some(info.clone()));
-    assert_eq!(inner.get("artist||album"), Some(Some(info)));
-    // Negative hits are cached as None until the TTL expires.
-    inner.insert("nope||nope".into(), None);
-    assert_eq!(inner.get("nope||nope"), Some(None));
-    let _ = std::fs::remove_file(path);
+    let hit = cache_key("artist", "artist", "album", "TH");
+    let miss = cache_key("artist", "artist", "missing", "TH");
+    inner.insert(hit.clone(), Some(info.clone()));
+    inner.insert(miss.clone(), None);
+    inner.save();
+
+    let loaded = Inner::load(path.clone());
+    assert_eq!(loaded.get(&hit), Some(Some(info)));
+    assert_eq!(loaded.get(&miss), Some(None));
+    assert_eq!(
+        loaded.get(&cache_key("artist", "artist", "missing", "US")),
+        None
+    );
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -37,13 +45,13 @@ fn transient_failures_expire_before_confirmed_misses() {
     let transient = CacheEntry {
         info: None,
         fetched_at: now.saturating_sub(super::TRANSIENT_FAILURE_TTL_SECS),
-        negative_cache_version: NEGATIVE_CACHE_VERSION,
+        cache_version: CACHE_VERSION,
         transient_failure: true,
     };
     let not_found = CacheEntry {
         info: None,
         fetched_at: now.saturating_sub(super::TRANSIENT_FAILURE_TTL_SECS),
-        negative_cache_version: NEGATIVE_CACHE_VERSION,
+        cache_version: CACHE_VERSION,
         transient_failure: false,
     };
 
@@ -52,58 +60,37 @@ fn transient_failures_expire_before_confirmed_misses() {
 }
 
 #[test]
-fn load_discards_old_negative_entries_but_keeps_positive_hits() {
+fn load_discards_legacy_matches_misses_and_failures_from_disk() {
     let path = std::env::temp_dir().join(format!("viby-art-cache-{}.json", uuid::Uuid::new_v4()));
-    let info = ArtworkInfo {
-        art_url: Some("https://example.com/art.jpg".into()),
-        track_url: None,
-        collection_url: None,
-        artist_url: None,
-    };
-    let entries: HashMap<String, CacheEntry> = HashMap::from([
-        (
-            "old-negative".into(),
-            CacheEntry {
-                info: None,
-                fetched_at: super::unix_now(),
-                negative_cache_version: 0,
-                transient_failure: false,
-            },
-        ),
-        (
-            "current-negative".into(),
-            CacheEntry {
-                info: None,
-                fetched_at: super::unix_now(),
-                negative_cache_version: NEGATIVE_CACHE_VERSION,
-                transient_failure: false,
-            },
-        ),
-        (
-            "positive".into(),
-            CacheEntry {
-                info: Some(info),
-                fetched_at: super::unix_now(),
-                negative_cache_version: 0,
-                transient_failure: false,
-            },
-        ),
-    ]);
-    std::fs::write(&path, serde_json::to_string(&entries).unwrap()).unwrap();
+    let now = super::unix_now();
+    let legacy = serde_json::json!({
+        "artist||album": {
+            "info": {"art_url": "https://example.com/wrong.jpg", "track_url": "https://example.com/song"},
+            "fetched_at": now,
+            "negative_cache_version": 1
+        },
+        "artist||missing": {"info": null, "fetched_at": now, "negative_cache_version": 1},
+        "artist||failed": {"info": null, "fetched_at": now, "negative_cache_version": 1, "transient_failure": true}
+    });
+    std::fs::write(&path, legacy.to_string()).unwrap();
 
-    let inner = Inner::load(path.clone());
-    assert!(inner.get("old-negative").is_none());
-    assert_eq!(inner.get("current-negative"), Some(None));
-    assert!(inner.get("positive").unwrap().is_some());
-    let _ = std::fs::remove_file(path);
+    assert!(Inner::load(path.clone()).entries.is_empty());
+    let saved: HashMap<String, CacheEntry> =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(saved.is_empty());
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
-fn cache_key_does_not_collide_when_tags_contain_delimiters_or_escapes() {
-    assert_ne!(cache_key("a||b", "c"), cache_key("a", "b||c"));
-    assert_ne!(cache_key("a%7Cb", "c"), cache_key("a|b", "c"));
-    // Ordinary tags keep the historical key format so existing cache files stay usable.
-    assert_eq!(cache_key(" Artist ", " Album "), "artist||album");
+fn cache_key_distinguishes_credits_and_escapes_tag_delimiters() {
+    let key = |artist, album_artist, album| cache_key(artist, album_artist, album, "US");
+    assert_ne!(key("a", "b", "c"), key("a", "d", "c"));
+    assert_ne!(key("a||b", "c", "d"), key("a", "b||c", "d"));
+    assert_ne!(key("a%7Cb", "c", "d"), key("a|b", "c", "d"));
+    assert_eq!(
+        key(" Artist ", " Band ", " Album "),
+        key("artist", "band", "album")
+    );
 }
 
 #[test]
@@ -119,14 +106,22 @@ fn cache_writes_release_state_lock_before_filesystem_io() {
     };
     let mut observed_unlocked = false;
     cache.update_and_save(
-        |inner| inner.insert(cache_key("artist", "album"), Some(info.clone())),
+        |inner| {
+            inner.insert(
+                cache_key("artist", "artist", "album", "TH"),
+                Some(info.clone()),
+            )
+        },
         |_, json| {
             observed_unlocked = cache.inner.try_read().is_ok();
             assert!(json.contains("artist||album"));
         },
     );
     assert!(observed_unlocked);
-    assert_eq!(cache.get(&cache_key("artist", "album")), Some(Some(info)));
+    assert_eq!(
+        cache.get(&cache_key("artist", "artist", "album", "TH")),
+        Some(Some(info))
+    );
     let _ = std::fs::remove_file(path);
 }
 
@@ -152,16 +147,22 @@ fn cache_updates_recover_from_poisoned_locks() {
         collection_url: None,
         artist_url: None,
     };
-    cache.insert_and_save(cache_key("artist", "album"), Some(info.clone()));
-    assert_eq!(cache.get(&cache_key("artist", "album")), Some(Some(info)));
-    cache.record_failure(cache_key("artist", "missing"));
+    cache.insert_and_save(
+        cache_key("artist", "artist", "album", "TH"),
+        Some(info.clone()),
+    );
+    assert_eq!(
+        cache.get(&cache_key("artist", "artist", "album", "TH")),
+        Some(Some(info))
+    );
+    cache.record_failure(cache_key("artist", "artist", "missing", "TH"));
 
     let loaded = Inner::load(path.clone());
     assert!(
         loaded
-            .get(&cache_key("artist", "album"))
+            .get(&cache_key("artist", "artist", "album", "TH"))
             .is_some_and(|entry| entry.is_some())
     );
-    assert!(loaded.get(&cache_key("artist", "missing")) == Some(None));
+    assert!(loaded.get(&cache_key("artist", "artist", "missing", "TH")) == Some(None));
     let _ = std::fs::remove_file(path);
 }

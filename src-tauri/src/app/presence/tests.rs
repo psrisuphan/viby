@@ -244,3 +244,16 @@ fn pending_disable_clear_is_superseded_by_reenable() {
     assert!(guard.last_track_id.is_none());
     assert!(!guard.last_is_playing);
 }
+
+#[test]
+fn changed_album_artist_invalidates_in_flight_lookup() {
+    let mut lifecycle = PresenceLifecycle::default();
+    lifecycle.set_enabled(true, None);
+    let old = lifecycle.observe(Arc::new(playback_state(1))).unwrap();
+    assert!(lifecycle.claim_fetch(old));
+    let mut updated = playback_state(2);
+    updated.current_track.as_mut().unwrap().album_artist = "Corrected".into();
+    let new = lifecycle.observe(Arc::new(updated)).unwrap();
+    assert!(!lifecycle.allows(old.generation));
+    assert!(lifecycle.claim_fetch(new));
+}
