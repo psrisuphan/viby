@@ -358,6 +358,12 @@ export default function OnlineDbModal({
                   style={{ marginTop: "var(--space-sm)" }}
                 >
                   <h3>Devices</h3>
+                  {filteredDevices.length > MAX_RESULTS && (
+                    <p className="online-db-more" role="status">
+                      Showing {MAX_RESULTS} of {filteredDevices.length} matches.
+                      Type more to narrow the list.
+                    </p>
+                  )}
                   <div className="search-list">
                     {displayDevices.map((dev) => (
                       <div
@@ -390,12 +396,6 @@ export default function OnlineDbModal({
                       </div>
                     ))}
                   </div>
-                  {filteredDevices.length > MAX_RESULTS && (
-                    <p className="online-db-more" role="status">
-                      Showing {MAX_RESULTS} of {filteredDevices.length} matches.
-                      Type more to narrow the list.
-                    </p>
-                  )}
                 </div>
               </div>
             )}
