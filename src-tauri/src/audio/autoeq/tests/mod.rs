@@ -335,8 +335,9 @@ fn autoeq_gets_closer_to_the_target() {
     );
 }
 
-/// Largest difference from the 48 kHz curve that a complete result may have at
-/// another sample rate, including 2x and 4x oversampling. The top octave is
+/// Agreed limit (#370): the largest difference from the 48 kHz curve that a
+/// complete result may have at another sample rate, including 2x and 4x
+/// oversampling. The top octave is
 /// hardest: a 48 kHz filter bends most there.
 fn max_rate_difference_db(freq: f64) -> f64 {
     if freq <= 16_000.0 { 1.5 } else { 2.0 }
