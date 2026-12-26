@@ -11,6 +11,7 @@ describe("playbackProgressStore", () => {
       durationSecs: 0,
       generation: 0,
       sequence: 0,
+      jumpId: 0,
       seekPercent: null,
     }),
   );
@@ -56,9 +57,31 @@ describe("playbackProgressStore", () => {
     });
   });
 
-  it("ignores stale updates across seeks and track changes", () => {
+  it("keeps the same jump ID for stationary and forward steps up to half a second", () => {
+    const { setProgress } = usePlaybackProgressStore.getState();
+    setProgress(0.1, 180, 0, 1);
+    setProgress(0.1, 180, 0, 2);
+    setProgress(0.6, 180, 0, 3);
+    expect(usePlaybackProgressStore.getState().jumpId).toBe(0);
+  });
+
+  it("counts generation changes, backward steps and larger forward jumps once each", () => {
+    const { setProgress } = usePlaybackProgressStore.getState();
+    setProgress(0, 180, 1, 1);
+    expect(usePlaybackProgressStore.getState().jumpId).toBe(1);
+    setProgress(0.501, 180, 1, 2);
+    expect(usePlaybackProgressStore.getState().jumpId).toBe(2);
+    setProgress(0.5, 180, 1, 3);
+    expect(usePlaybackProgressStore.getState().jumpId).toBe(3);
+    setProgress(0, 180, 2, 1);
+    setProgress(0.1, 180, 2, 2);
+    expect(usePlaybackProgressStore.getState().jumpId).toBe(4);
+  });
+
+  it("ignores duplicate and stale updates across seeks and track changes", () => {
     const store = usePlaybackProgressStore.getState();
     store.setProgress(62, 180, 3, 1);
+    store.setProgress(0, 180, 3, 1);
     store.setProgress(61, 180, 3, 0);
     store.setProgress(179, 240, 2, 99);
 
@@ -67,6 +90,7 @@ describe("playbackProgressStore", () => {
       durationSecs: 180,
       generation: 3,
       sequence: 1,
+      jumpId: 1,
     });
   });
 

@@ -41,6 +41,9 @@
 }
 
 .progress-bar-bg {
+  /* Match PLAYBACK_PROGRESS_INTERVAL in src-tauri/src/audio/player.rs and
+     the 0.1 second look-ahead in PlayerBar.tsx. */
+  --progress-interval: 100ms;
   width: 100%;
   height: 2px;
   background: var(--border-hover);
@@ -61,12 +64,11 @@
   pointer-events: none;
   transform: scaleX(0);
   transform-origin: left center;
-  transition: transform 0.1s linear;
   will-change: transform;
 }
 
 .progress-bar-fill.is-smoothing {
-  transition-duration: 950ms;
+  transition: transform var(--progress-interval) linear;
 }
 
 .progress-bar-fill.is-seeking {
@@ -90,7 +92,7 @@
 
 .progress-bar-thumb.is-smoothing {
   transition:
-    left 950ms linear,
+    left var(--progress-interval) linear,
     transform var(--transition-fast);
 }
 

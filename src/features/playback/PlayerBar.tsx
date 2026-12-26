@@ -52,6 +52,7 @@ function PlayerProgressBar({
   const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
   const durationSecs = usePlaybackProgressStore((s) => s.durationSecs);
   const generation = usePlaybackProgressStore((s) => s.generation);
+  const jumpId = usePlaybackProgressStore((s) => s.jumpId);
   const seekPercent = usePlaybackProgressStore((s) => s.seekPercent);
   const setSeekPercent = usePlaybackProgressStore((s) => s.setSeekPercent);
   const smoothProgress =
@@ -108,11 +109,14 @@ function PlayerProgressBar({
       onValueCancel={handleSeekCancel}
     >
       <div className="progress-bar-bg">
+        {/* Reset only the moving parts on a jump, preserving slider focus and capture. */}
         <div
+          key={`fill-${jumpId}`}
           className={`progress-bar-fill${smoothProgress ? " is-smoothing" : ""}${seekPercent !== null ? " is-seeking" : ""}`}
           style={{ transform: `scaleX(${displayProgressPercent / 100})` }}
         />
         <div
+          key={`thumb-${jumpId}`}
           className={`progress-bar-thumb${smoothProgress ? " is-smoothing" : ""}${seekPercent !== null ? " is-seeking" : ""}`}
           style={{ left: `${displayProgressPercent}%` }}
         />
