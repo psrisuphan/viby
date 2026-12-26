@@ -85,3 +85,10 @@ fn seek_offsets_follow_the_time_base() {
     assert_eq!(frames(500, 1000), 22_050);
     assert_eq!(frames(2048, 88_200), 1024);
 }
+
+/// Under 16 KB of audio, Symphonia seeks to the first frame without clearing its
+/// parser. Longer files are affected if their seek table has such a section.
+#[test]
+fn short_flac_seeks_match_playback() {
+    assert_seeks_match_playback("seek_short.flac", ROUNDING);
+}

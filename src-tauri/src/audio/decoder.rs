@@ -10,8 +10,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, Signal, SignalSpec};
 use symphonia::core::codecs::{
-    CODEC_TYPE_AAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CODEC_TYPE_VORBIS,
-    CodecParameters, CodecType, Decoder, DecoderOptions,
+    CODEC_TYPE_AAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, CODEC_TYPE_OPUS,
+    CODEC_TYPE_VORBIS, CodecParameters, CodecType, Decoder, DecoderOptions,
 };
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -749,6 +749,22 @@ fn seek_and_refine(context: &mut DecoderContext, time: Time) -> Result<Vec<f32>,
         }
         None => target.saturating_sub(preroll).max(start_ts),
     };
+
+    // Symphonia keeps old FLAC parser state, and then drops packets, if a seek
+    // starts its search right at the target frame. Going to a later frame first
+    // clears it. Remove this once Symphonia issue 564 is fixed.
+    if params.codec == CODEC_TYPE_FLAC {
+        let later = seek_ts.saturating_add(params.max_frames_per_packet.unwrap_or(65_535));
+        // The real seek below reports any error that matters.
+        let _ = context.format.seek(
+            SeekMode::Accurate,
+            SeekTo::TimeStamp {
+                ts: params.n_frames.map_or(later, |end| later.min(end)),
+                track_id: context.track_id,
+            },
+        );
+    }
+
     context
         .format
         .seek(
