@@ -15,7 +15,8 @@
 
 use math_audio_iir_fir::{Biquad, BiquadFilterType, SvfFilter, SvfFilterType};
 use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction, audioadapter_buffers::direct::SequentialSlice,
 };
 
 // ── Block size for oversampled processing (input frames per channel) ─────────
@@ -342,6 +343,34 @@ impl GainRamp {
 
 // ── DspEngine ────────────────────────────────────────────────────────────────
 
+/// Borrow the existing mono buffers and trim startup frames before the next stage.
+fn resample_channels(
+    resamplers: &mut [Async<f64>],
+    input: &[Vec<f64>],
+    frames: usize,
+    output: &mut [Vec<f64>],
+    delay: &mut usize,
+) -> Option<usize> {
+    let written = resamplers.first()?.output_frames_next();
+    let skip = written.min(*delay);
+    for (ch, resampler) in resamplers.iter_mut().enumerate() {
+        let source = SequentialSlice::new(input.get(ch)?, 1, frames).ok()?;
+        let samples = output.get_mut(ch)?;
+        let mut target = SequentialSlice::new_mut(samples, 1, written).ok()?;
+        let processed = resampler
+            .process_into_buffer(&source, &mut target, None)
+            .ok()?;
+        if processed != (frames, written) {
+            return None;
+        }
+        if skip > 0 {
+            samples.copy_within(skip..written, 0);
+        }
+    }
+    *delay -= skip;
+    Some(written - skip)
+}
+
 /// The core DSP engine for equalization.
 ///
 /// Manages per-channel filter banks, oversampling via rubato, and topology
@@ -365,9 +394,12 @@ pub struct DspEngine {
 
     // ── Oversampling pipeline (only used when oversampling > 1) ──
     /// Upsamplers, one per channel.
-    upsamplers: Vec<SincFixedIn<f64>>,
+    upsamplers: Vec<Async<f64>>,
     /// Downsamplers, one per channel.
-    downsamplers: Vec<SincFixedIn<f64>>,
+    downsamplers: Vec<Async<f64>>,
+    /// Startup frames still to discard, in each stage's output units.
+    up_delay: usize,
+    down_delay: usize,
     /// Input accumulation block: `[channel][frame]` at the source rate.
     block_input: Vec<Vec<f64>>,
     /// Current write position in `block_input` (in frames).
@@ -404,6 +436,8 @@ impl DspEngine {
             filters: Vec::new(),
             preamp: GainRamp::new(1.0),
             pending_bands: None,
+            up_delay: 0,
+            down_delay: 0,
             upsamplers: Vec::new(),
             downsamplers: Vec::new(),
             block_input: Vec::new(),
@@ -630,39 +664,15 @@ impl DspEngine {
         let channels = self.channels;
 
         // 1. Upsample each channel into the scratch buffer.
-        let mut up_n = 0;
-        {
-            let Self {
-                upsamplers,
-                block_input,
-                up_scratch,
-                ..
-            } = self;
-            for ch in 0..channels {
-                let Some(upsampler) = upsamplers.get_mut(ch) else {
-                    return false;
-                };
-                let Some(input) = block_input.get(ch) else {
-                    return false;
-                };
-                let Some(output) = up_scratch.get_mut(ch) else {
-                    return false;
-                };
-                match upsampler.process_into_buffer(
-                    &[&input[..n]],
-                    &mut [output.as_mut_slice()],
-                    None,
-                ) {
-                    Ok((_, written)) => {
-                        if ch == 0 {
-                            up_n = written;
-                        }
-                    }
-                    Err(_) => return false,
-                }
-            }
-        }
-        up_n = up_n.min(self.up_scratch.first().map_or(0, Vec::len));
+        let Some(up_n) = resample_channels(
+            &mut self.upsamplers,
+            &self.block_input,
+            n,
+            &mut self.up_scratch,
+            &mut self.up_delay,
+        ) else {
+            return false;
+        };
 
         // 2. Apply preamp + filters at the oversampled rate.
         for sample_idx in 0..up_n {
@@ -691,40 +701,15 @@ impl DspEngine {
         // 4. Downsample in fixed-size chunks and enqueue latency-compensated output.
         let down_chunk = self.down_chunk;
         while self.up_fifo_len >= down_chunk && down_chunk > 0 {
-            let mut down_n = 0;
-            {
-                let Self {
-                    downsamplers,
-                    up_fifo,
-                    down_scratch,
-                    ..
-                } = self;
-                for ch in 0..channels {
-                    let Some(downsampler) = downsamplers.get_mut(ch) else {
-                        return false;
-                    };
-                    let Some(input) = up_fifo.get(ch) else {
-                        return false;
-                    };
-                    let Some(output) = down_scratch.get_mut(ch) else {
-                        return false;
-                    };
-                    let max_out = downsampler.output_frames_next().min(output.len());
-                    match downsampler.process_into_buffer(
-                        &[&input[..down_chunk]],
-                        &mut [&mut output[..max_out]],
-                        None,
-                    ) {
-                        Ok((_, written)) => {
-                            if ch == 0 {
-                                down_n = written;
-                            }
-                        }
-                        Err(_) => return false,
-                    }
-                }
-            }
-            down_n = down_n.min(self.down_scratch.first().map_or(0, Vec::len));
+            let Some(down_n) = resample_channels(
+                &mut self.downsamplers,
+                &self.up_fifo,
+                down_chunk,
+                &mut self.down_scratch,
+                &mut self.down_delay,
+            ) else {
+                return false;
+            };
 
             let up_len = self.up_fifo_len;
             for buf in &mut self.up_fifo {
@@ -808,6 +793,15 @@ impl DspEngine {
     }
 
     fn reset_pipeline_state(&mut self) {
+        // Rubato 5 advances one output step before writing sample zero at
+        // each stage. Keep both steps in the upsampled stream (one high-rate
+        // frame plus one source frame) so the downsampler has the history
+        // it needs for the first sample. Trim its full delay at source rate.
+        self.up_delay = self.upsamplers.first().map_or(0, |r| {
+            r.output_delay()
+                .saturating_sub(1 + self.oversampling as usize)
+        });
+        self.down_delay = self.downsamplers.first().map_or(0, Resampler::output_delay);
         self.block_input_pos = 0;
         for buf in &mut self.block_input {
             buf.fill(0.0);
@@ -896,9 +890,9 @@ impl DspEngine {
         }
 
         let ratio = self.oversampling as f64;
-        let mk_params = || SincInterpolationParameters {
+        let params = SincInterpolationParameters {
             sinc_len: 128,
-            f_cutoff: 0.95,
+            f_cutoff: Some(0.95),
             interpolation: SincInterpolationType::Cubic,
             oversampling_factor: 256,
             window: WindowFunction::BlackmanHarris2,
@@ -907,7 +901,14 @@ impl DspEngine {
         let mut built = true;
 
         for _ in 0..self.channels {
-            match SincFixedIn::<f64>::new(ratio, 1.0, mk_params(), OVERSAMPLED_BLOCK_SIZE, 1) {
+            match Async::new_sinc(
+                ratio,
+                1.0,
+                &params,
+                OVERSAMPLED_BLOCK_SIZE,
+                1,
+                FixedAsync::Input,
+            ) {
                 Ok(resampler) => self.upsamplers.push(resampler),
                 Err(error) => {
                     eprintln!("[DspEngine] Failed to create upsampler: {error:?}");
@@ -918,7 +919,7 @@ impl DspEngine {
         }
         if built {
             for _ in 0..self.channels {
-                match SincFixedIn::<f64>::new(1.0 / ratio, 1.0, mk_params(), down_chunk, 1) {
+                match Async::new_sinc(1.0 / ratio, 1.0, &params, down_chunk, 1, FixedAsync::Input) {
                     Ok(resampler) => self.downsamplers.push(resampler),
                     Err(error) => {
                         eprintln!("[DspEngine] Failed to create downsampler: {error:?}");
@@ -939,14 +940,14 @@ impl DspEngine {
         let n = OVERSAMPLED_BLOCK_SIZE;
         let up_capacity = down_chunk * 2 + 64;
         let output_capacity = n * 3 + 64;
-        let up_scratch_capacity = (n as f64 * ratio).ceil() as usize + 32;
         self.down_chunk = down_chunk;
         self.block_input = (0..ch).map(|_| vec![0.0; n]).collect();
         self.last_frame = vec![0.0; ch];
         self.up_fifo = (0..ch).map(|_| vec![0.0; up_capacity]).collect();
         self.output_fifo = (0..ch).map(|_| vec![0.0; output_capacity]).collect();
-        self.up_scratch = (0..ch).map(|_| vec![0.0; up_scratch_capacity]).collect();
-        self.down_scratch = (0..ch).map(|_| vec![0.0; n + 64]).collect();
+        let scratch = |r: &Async<f64>| vec![0.0; r.output_frames_max()];
+        self.up_scratch = self.upsamplers.iter().map(scratch).collect();
+        self.down_scratch = self.downsamplers.iter().map(scratch).collect();
         self.reset_pipeline_state();
         true
     }
