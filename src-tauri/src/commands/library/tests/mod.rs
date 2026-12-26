@@ -1,7 +1,7 @@
 use super::{
-    build_reveal_command, normalize_windows_explorer_path, register_library_folders,
-    resolve_track_path_to_reveal, run_clear_play_history_blocking, unregister_library_folder,
-    windows_explorer_raw_arg,
+    build_reveal_command, normalize_windows_explorer_path, refresh_artwork_after_scan,
+    register_library_folders, resolve_track_path_to_reveal, run_clear_play_history_blocking,
+    unregister_library_folder, windows_explorer_raw_arg,
 };
 use crate::error::AppError;
 use crate::library::artwork::resize::resize_artwork;

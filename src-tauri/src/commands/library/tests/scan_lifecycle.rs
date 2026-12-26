@@ -1,4 +1,6 @@
 use super::*;
+use crate::audio::player::AudioPlayer;
+use crate::integrations::media::submit_current_track;
 
 #[test]
 fn cancelling_scan_caller_stops_events_and_holds_guard_until_worker_finishes() {
@@ -93,6 +95,71 @@ fn scan_guard_stays_held_through_terminal_events() {
         assert_eq!(result.status, ScanStatus::Complete);
         register_library_folders(&db, &lock, &["/unblocked".into()]).unwrap();
     });
+}
+
+#[test]
+fn completed_scan_refreshes_only_a_loaded_track_even_if_just_its_cover_changed() {
+    let dir = TestTempDir::new("viby-scan-cover-refresh");
+    let song = dir.join("song.wav");
+    let cover = dir.join("cover.png");
+    write_valid_wav(&song);
+    std::fs::write(&cover, artwork_png(8, 8)).unwrap();
+    let db = Database::open(":memory:").unwrap();
+    add_library_root(&db, dir.path());
+    scan_registered_roots(&db);
+    let loaded = db
+        .get_track_by_path(&song.to_string_lossy())
+        .unwrap()
+        .unwrap();
+
+    let cache = Mutex::new(ArtworkCache::new(8, 4 * 1024 * 1024));
+    let current_cover = || {
+        fetch_raw_artwork(&loaded.id, &db, &cache)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let (player, _commands) = AudioPlayer::new_for_test();
+    let scan = || {
+        let mut notified = 0;
+        let mut submitted = Vec::new();
+        let result = tauri::async_runtime::block_on(run_guarded_library_scan_with(
+            &db,
+            OwnedScanGuard::from_release(|| {}),
+            Arc::new(|_, _| Ok(AliasRemap::noop())),
+            |_, _| {},
+            |_| {
+                refresh_artwork_after_scan(
+                    &cache,
+                    |_| notified += 1,
+                    || {
+                        submit_current_track(
+                            &Mutex::new(()),
+                            || player.get_state().current_track,
+                            |track| submitted.push((track.id, current_cover())),
+                        );
+                    },
+                );
+            },
+            |_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(result.status, ScanStatus::Complete);
+        assert_eq!((result.new_tracks, result.changed_tracks), (0, 0));
+        assert_eq!(notified, 1);
+        submitted
+    };
+
+    assert!(scan().is_empty(), "nothing is loaded");
+
+    // Cache the old cover, as publishing the track when it started does.
+    let old_cover = current_cover();
+    let new_cover = artwork_png(16, 16);
+    std::fs::write(&cover, &new_cover).unwrap();
+    assert_eq!(current_cover(), old_cover);
+
+    player.seed_current_track_for_tests(loaded.clone(), 0.0);
+    assert_eq!(scan(), [(loaded.id.clone(), new_cover)]);
 }
 
 #[test]

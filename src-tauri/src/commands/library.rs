@@ -417,17 +417,13 @@ async fn run_guarded_library_scan(
         alias_hook,
         |summary, status| emit_scan_progress(&app, summary, status),
         |_summary| {
-            // A folder cover may have changed without changing a track
-            // fingerprint. Invalidate before notifying WebViews, including
-            // after partial scans.
-            let artwork_revision = app
-                .state::<Mutex<ArtworkCache>>()
-                .lock()
-                .ok()
-                .map(|mut cache| cache.invalidate());
-            if let Some(revision) = artwork_revision {
-                let _ = ArtworkCacheInvalidated(revision).emit(&app);
-            }
+            refresh_artwork_after_scan(
+                &app.state::<Mutex<ArtworkCache>>(),
+                |revision| {
+                    let _ = ArtworkCacheInvalidated(revision).emit(&app);
+                },
+                || crate::integrations::media::refresh_current_metadata(&app),
+            );
         },
         |event, payload| {
             let result = match event {
@@ -448,6 +444,24 @@ async fn run_guarded_library_scan(
         maybe_start_normalization_analysis_after_scan(&app);
     }
     result
+}
+
+/// A folder cover may have changed without changing a track fingerprint, so
+/// this runs after every scan, including partial ones. The cache is invalidated
+/// first so that WebViews and the system media controls read the new cover.
+fn refresh_artwork_after_scan(
+    artwork_cache: &Mutex<ArtworkCache>,
+    notify_webviews: impl FnOnce(u64),
+    refresh_media_controls: impl FnOnce(),
+) {
+    let revision = artwork_cache
+        .lock()
+        .ok()
+        .map(|mut cache| cache.invalidate());
+    if let Some(revision) = revision {
+        notify_webviews(revision);
+    }
+    refresh_media_controls();
 }
 
 #[tauri::command]
