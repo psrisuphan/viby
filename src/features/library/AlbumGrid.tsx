@@ -284,6 +284,7 @@ export default function AlbumGrid({
   }, [scrollRef, horizontal, isEmpty]);
 
   const rowVirtualizer = useVirtualizer({
+    initialOffset: 0,
     count: rows.length,
     getScrollElement: () =>
       horizontal ? null : (scrollRef?.current ?? containerRef.current),
