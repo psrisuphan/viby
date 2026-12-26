@@ -193,6 +193,8 @@ describe("positions that must not come back", () => {
     await step(() => scrollTo(900));
     await openAlbum();
     await step(() => ui().setActiveLibraryView("artists"));
+    expect(scroller().scrollTop).toBe(0);
+    await step(() => scrollTo(450));
     await step(() => ui().setActiveLibraryView("albums"));
     expect(scroller().scrollTop).toBe(0);
   });
@@ -203,6 +205,8 @@ describe("positions that must not come back", () => {
     await openAlbum();
     await closeAlbum();
     await step(() => ui().setAlbumViewMode("list"));
+    expect(scroller().scrollTop).toBe(0);
+    await step(() => scrollTo(450));
     await step(() => ui().setAlbumViewMode("grid"));
     expect(scroller().scrollTop).toBe(0);
   });
