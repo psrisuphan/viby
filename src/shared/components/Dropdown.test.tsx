@@ -99,3 +99,25 @@ describe("Dropdown keyboard navigation", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+describe("Dropdown groups", () => {
+  it("shows one heading per group and still moves between groups by keyboard", () => {
+    render(
+      <Dropdown
+        options={[
+          { value: "a", label: "Alpha", group: "First" },
+          { value: "b", label: "Bravo", group: "First" },
+          { value: "c", label: "Charlie", group: "Second" },
+        ]}
+        value="b"
+        onChange={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Bravo" }));
+    expect(screen.getAllByText("First")).toHaveLength(1);
+    expect(screen.getAllByText("Second")).toHaveLength(1);
+    const [, second, third] = screen.getAllByRole("option");
+    fireEvent.keyDown(second, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(third);
+  });
+});
