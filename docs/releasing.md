@@ -1,11 +1,31 @@
 # Releasing Viby
 
-CI builds candidates. It does not sign, notarize, or publish them.
+CI builds candidates. It does not publish them, or sign them with a publisher
+certificate.
 Release Drafter prepares notes, not approval to distribute.
 
 No step below may be skipped because a build "looks right": a release is
-publishable only after the approval gate, tag CI, signing, hashing, and smoke
-checks have all passed on the exact files that will be attached.
+publishable only after the approval gate, tag CI, signing (or an approved
+unsigned release), hashing, and smoke checks have all passed on the exact files
+that will be attached.
+
+## Signing policy
+
+The project has no Apple Developer ID or Windows code-signing certificate. The
+release owner approved shipping 0.1.x **unsigned** on 2026-12-26. For an
+unsigned release:
+
+- Publish the tag run's CI artifacts byte for byte. Do not rebuild or modify
+  them, and publish the `SHA256SUMS` CI made for them.
+- Keep `bundle.macOS.signingIdentity` set to `-` in `tauri.conf.json`. This
+  ad-hoc signature identifies no publisher and does not satisfy Gatekeeper, but
+  without it a downloaded app can be reported as damaged on Apple silicon.
+- Say in the release notes that the installers are unsigned and that the macOS
+  build is for Apple silicon, and link to [the install guide](installing.md).
+- Never tell users to turn off Gatekeeper, SmartScreen or Smart App Control.
+
+All other gates still apply. A later minor version needs a new decision. If
+certificates become available, use the signed path below.
 
 ## Prepare the release
 
@@ -71,14 +91,16 @@ on macOS or `sha256sum --check SHA256SUMS` on Linux. On Windows compare
 `Get-FileHash -Algorithm SHA256 *.exe,*.msi` with the manifest.
 Checksums detect changed bytes; they do not prove publisher identity.
 
-## Sign, test and publish manually
+## Sign if required, test and publish manually
 
-- Keep signing credentials off PR runners. Use a trusted release environment,
-  separate from PR/CI runners, holding the credentials only there. Sign from
-  the same reviewed tag and SHA: sign binaries before packaging, sign
+- **Unsigned release:** skip signing and re-hashing, and follow the
+  [signing policy](#signing-policy).
+- **Signed release:** keep signing credentials off PR runners. Use a trusted
+  release environment, separate from PR/CI runners, holding the credentials
+  only there. Sign from the same reviewed tag and SHA: sign binaries before packaging, sign
   installers as required, and notarize and staple the macOS distribution.
   Hold publication if credentials or platform verification are missing.
-- Stage the final files from a fresh bundle tree with
+- For a signed release, stage the final files from a fresh bundle tree with
   `node scripts/release-bundles.mjs <runner> <bundleRoot> <emptyOutputDir> --expected-version X.Y.Z`
   (or set `VIBY_EXPECTED_VERSION=X.Y.Z`) using the runner names above. With
   an expected version set, every staged installer's filename must contain
@@ -86,8 +108,8 @@ Checksums detect changed bytes; they do not prove publisher identity.
   `_x64` suffix — so a stale bundle from an earlier build cannot slip into
   the release. Without an expected version the script only warns; do not
   rely on that for a release.
-- Hash **after** signing. Signing, notarization, and stapling change file
-  bytes, so any `SHA256SUMS` made before signing is void. Regenerate the
+- For a signed release, hash **after** signing. Signing, notarization, and
+  stapling change file bytes, so any `SHA256SUMS` made before signing is void. Regenerate the
   manifest with the staging step above on the signed files, verify it, and
   attach only the post-signing hashes. Never reuse a pre-signing manifest.
 - Smoke the exact final artifacts, per format, before publishing: run
@@ -113,8 +135,9 @@ Record:
 - target runner/platform for each artifact;
 - toolchain: the pinned `rust-toolchain.toml` channel and the `rustc`/`cargo`
   versions actually used in the trusted signing/staging environment;
-- installer filenames and their `SHA256SUMS` hashes (post-signing);
-- signature and notarization results per artifact;
+- installer filenames and their `SHA256SUMS` hashes (post-signing if signed);
+- signature and notarization results per artifact, or "unsigned" with the
+  approval date;
 - smoke result per artifact format (pass/fail/not-run, with a reason);
 - who checked the release ("checker") and the date of the check.
 

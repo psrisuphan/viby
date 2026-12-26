@@ -7,6 +7,13 @@
 The first packaged release of Viby, a desktop player for the music files
 already on your computer.
 
+### Installers
+
+- DMG for Macs with Apple silicon, MSI and setup EXE for Windows, and DEB, RPM
+  and AppImage for Linux.
+- The installers are not signed, so your system will warn you the first time.
+  See the [install guide](docs/installing.md).
+
 ### Library
 
 - Scan your music folders into a local library, then browse songs, albums and
