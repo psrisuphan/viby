@@ -19,7 +19,7 @@ copy of your audio files.
 | Library and search         | The local SQLite database, `viby.db`, stores folder and file paths, track IDs, tags (such as title, artist, album, genre and year), duration, file size and modification time, date added, artwork hashes, and loudness data when available. A local full-text index covers searchable tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Playlists and play history | The same database stores playlist names, track membership and order, and playlist timestamps. It also records track IDs and play timestamps for features such as Recently Played and Top Artists. As plays are recorded, history is trimmed to the most recent 5,000 entries, not to a fixed age.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Settings and EQ            | The database stores per-track EQ overrides. The embedded webview's local storage holds preferences such as theme, interface settings, EQ presets, Discord options, and the last automatic scan timestamp. Native files hold playback preferences (volume, mute, shuffle and repeat), GPU settings, and window state. Imported headphone measurements and target curves are stored as local files.                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Artwork and lookup caches  | Viby keeps raw and resized library artwork in a bounded in-memory session cache. When system media controls are active, Viby may save local cover images under `mpris-artwork/` on macOS, Windows, or Linux. Files are named by image content: a changed cover adds a new file, and the old one stays until it is pruned. New writes trigger best-effort pruning toward 96 files and 64 MiB, not a time-based expiry. Discord lookup results are stored separately in `discord_artwork_cache.json` as artist/album keys, URLs or no-result entries, and timestamps. The cache is bounded to 1,000 entries. Successful results have no time-based expiry; confirmed misses can be retried after 30 days and transient failures after 60 seconds. Expiry controls reuse, not when an entry is erased from disk. |
+| Artwork and lookup caches  | Viby keeps raw and resized library artwork in a bounded in-memory session cache. When system media controls are active, Viby may save local cover images under `mpris-artwork/` on macOS, Windows, or Linux. Files are named by image content: a changed cover adds a new file, and the old one stays until it is pruned. New writes trigger best-effort pruning toward 96 files and 64 MiB, not a time-based expiry. Discord lookup results are stored separately in `discord_artwork_cache.json` with artist, album, country, timestamp and any matched URLs. The cache is bounded to 1,000 entries. Successful results have no time-based expiry; confirmed misses can be retried after 30 days and transient failures after 60 seconds. Expiry controls reuse, not when an entry is erased from disk.     |
 | Online EQ database         | Downloaded PEQHUB Squig-Rank curves and their manifest are stored in the webview's IndexedDB until cleared. Measurements imported from that database are stored separately from the download cache.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The native application data directory is normally:
@@ -42,19 +42,20 @@ not clear them.
   display that information to others according to your Discord settings.
   **Show playback quality** is separately off by default; enabling it can
   add audio quality details such as bit depth and sample rate.
-- **Apple artwork and links.** When Rich Presence is enabled and Viby
-  needs a lookup, it sends an artist-and-album search term to Apple's
-  iTunes Search API (`itunes.apple.com`). This can happen even if the
-  Discord client is not connected. The search uses only the artist and
-  album fields as its search term, not the track title field. It does not
-  send local file paths, audio files, or embedded artwork.
-  Returned artwork URLs and track, album or artist links may be included
-  in Discord activity. Discord may load the artwork, and following a link
-  opens a third-party page. Turning off Rich Presence prevents further
-  lookup attempts, including the album fallback after a song lookup, and
-  asks the Discord client to clear the activity. It cannot recall a
-  request already started or data already shared, and it does not erase
-  local lookup results.
+- **Apple artwork and links.** With Rich Presence enabled, Viby can search
+  Apple's iTunes Search API (`itunes.apple.com`) for an album even if
+  Discord is disconnected. Each request includes the album name, the
+  track or album artist, and the store country code. Viby makes at most
+  two requests per uncached lookup. It uses your system region to select
+  a store and tries the US store if the region is unknown or unsupported
+  or the regional search finds no match. Viby does not send Apple the
+  track title, local file paths, audio files, or embedded artwork.
+  Discord activity may include the matched album's artwork URL and links
+  to the album and artist. Discord may load the artwork, and following a
+  link opens a third-party page. Turning off Rich Presence prevents
+  further requests, including a pending US search, and asks Discord to
+  clear the activity. It cannot recall a request already started or data
+  already shared, and it does not erase local lookup results.
 - **Online EQ measurements.** Only when you choose **Download Database**
   does Viby fetch the public curves and manifest from
   `raw.githubusercontent.com`. The requests do not include your music

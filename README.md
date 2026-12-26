@@ -248,7 +248,7 @@ Depending on the features you use:
 ### Optional network requests
 
 - **Discord Rich Presence** is off by default. When it's on, Viby sends the track title, artist, album, playing or paused status, and timing to the Discord app on your computer. You can choose to include audio quality. Discord may show this on your profile.
-- **Discord artwork and links:** with Rich Presence on, a lookup that isn't cached can send artist and album names to Apple's iTunes Search API, even if Discord isn't connected. The returned artwork and music links can appear in your status. Audio files and embedded artwork are never sent for this.
+- **Discord artwork and links:** with Rich Presence on, Viby can send the album name, track or album artist, and store country code to Apple's iTunes Search API, even if Discord isn't connected. Viby checks your regional store first and tries the US store if needed. Your status shows the matched cover and any album and artist links, or the Viby logo without links if there's no match. Viby never sends audio files or embedded artwork to Apple.
 - **Online EQ measurements:** if you choose to download the database, Viby fetches the PEQHUB Squig-Rank measurements from GitHub (`raw.githubusercontent.com`). Searching and EQ calculations then run locally, and your library and headphone searches aren't sent.
 
 ## Contributing
