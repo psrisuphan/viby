@@ -93,7 +93,12 @@ impl PresenceLifecycle {
             .and_then(|state| state.current_track.as_ref());
         let next = state.current_track.as_ref();
         let same_track = match (previous, next) {
-            (Some(a), Some(b)) => a.id == b.id && a.artist == b.artist && a.album == b.album,
+            (Some(a), Some(b)) => {
+                a.id == b.id
+                    && a.artist == b.artist
+                    && a.album_artist == b.album_artist
+                    && a.album == b.album
+            }
             (None, None) => true,
             _ => false,
         };
@@ -253,12 +258,17 @@ fn observe_playback(
     let app = app.clone();
     let scheduled = scheduled.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(track) = state.current_track.as_ref() else {
+        let Some(lookup) = state
+            .current_track
+            .as_ref()
+            .and_then(artwork_cache::AlbumLookup::for_track)
+        else {
             publish(&app, &scheduled, publication, &state, None);
             return;
         };
-        let key = artwork_cache::cache_key(&track.artist, &track.album);
-        let cached = app.state::<artwork_cache::DiscordArtworkCache>().get(&key);
+        let cached = app
+            .state::<artwork_cache::DiscordArtworkCache>()
+            .get(&lookup.key);
         publish(
             &app,
             &scheduled,
@@ -266,16 +276,12 @@ fn observe_playback(
             &state,
             cached.as_ref().and_then(Option::as_ref),
         );
-        if cached.is_some()
-            || (track.artist.trim().is_empty() && track.album.trim().is_empty())
-            || !presence_state(&app).claim_fetch(publication)
-        {
+        if cached.is_some() || !presence_state(&app).claim_fetch(publication) {
             return;
         }
-        let (artist, album) = (track.artist.clone(), track.album.clone());
         tauri::async_runtime::spawn(async move {
             let generation = publication.generation;
-            let result = artwork_cache::fetch_itunes_info(&artist, &album, || {
+            let result = artwork_cache::fetch_itunes_info(&lookup, || {
                 presence_state(&app).allows(generation)
             })
             .await;
@@ -286,8 +292,10 @@ fn observe_playback(
                 }
                 let cache = app.state::<artwork_cache::DiscordArtworkCache>();
                 match &result {
-                    Ok(info) => cache.insert_and_save(key, info.clone()),
-                    Err(artwork_cache::ArtworkFetchError::Failed) => cache.record_failure(key),
+                    Ok(info) => cache.insert_and_save(lookup.key, info.clone()),
+                    Err(artwork_cache::ArtworkFetchError::Failed) => {
+                        cache.record_failure(lookup.key)
+                    }
                     Err(artwork_cache::ArtworkFetchError::Cancelled) => return,
                 }
                 let Some(latest) = presence_state(&app).finish_fetch(generation) else {

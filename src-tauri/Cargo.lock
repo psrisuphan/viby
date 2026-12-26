@@ -5132,10 +5132,13 @@ dependencies = [
  "discord-rich-presence",
  "ebur128-stream",
  "gtk",
+ "icu_normalizer",
+ "icu_properties",
  "image",
  "libc",
  "lofty",
  "math-iir-fir",
+ "objc2-foundation",
  "opus-decoder",
  "reqwest 0.12.28",
  "rodio",
@@ -5158,6 +5161,7 @@ dependencies = [
  "walkdir",
  "webkit2gtk",
  "window-vibrancy 0.6.0",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
