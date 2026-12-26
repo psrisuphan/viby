@@ -25,7 +25,7 @@ pub use super::curves::{
 };
 use crate::audio::dsp::BandConfig;
 use crate::audio::eq::{
-    BAND_COUNT, PEQ_BAND_COUNT, TrackEqProfile, graphic_band_configs, response_db_at,
+    BAND_COUNT, EqResponse, PEQ_BAND_COUNT, TrackEqProfile, graphic_band_configs,
 };
 use crate::audio::player::AudioPlayer;
 use crate::error::AppError;
@@ -743,17 +743,13 @@ pub fn calculate_eq_response(request: EqResponseRequest) -> Result<Vec<f32>, Str
         other => return Err(format!("Unsupported EQ response mode: {other}")),
     };
 
+    let response = EqResponse::new(&bands, sample_rate as f64);
     Ok(request
         .frequencies
         .into_iter()
         .map(|freq| {
             if freq.is_finite() && freq > 0.0 {
-                response_db_at(
-                    &bands,
-                    freq as f64,
-                    request.preamp as f64,
-                    sample_rate as f64,
-                ) as f32
+                response.db_at(freq as f64) as f32 + request.preamp
             } else {
                 0.0
             }

@@ -64,8 +64,8 @@ fn oversampled_filters_are_built_for_upsampled_rate() {
     let mut engine = DspEngine::new(1, 48_000.0, 4, Topology::Tdf2);
     engine.recompute(&bands);
     match &engine.filters[0][0] {
-        Some(FilterState::Biquad(biquad)) => assert_eq!(biquad.srate, 192_000.0),
-        _ => panic!("expected TDF2 biquad filter"),
+        Some(filter) => assert_eq!(filter.sample_rate, 192_000.0),
+        None => panic!("band must stay enabled"),
     }
     assert_eq!(engine.filter_sample_rate(), 192_000.0);
 }
@@ -150,6 +150,8 @@ fn band(filter_type: u8, freq: f64, gain_db: f64, q: f64) -> BandConfig {
 const TOPOLOGIES: [Topology; 2] = [Topology::Tdf2, Topology::Svf];
 const CHANGE_FRAME: usize = OVERSAMPLED_BLOCK_SIZE * 40;
 const SINE_PEAK: f64 = 0.1;
+/// Only 48 kHz uses the plain filter formulas, so clicks are checked elsewhere too.
+const CLICK_RATES: [f64; 3] = [44_100.0, 48_000.0, 96_000.0];
 
 /// Feed a quiet sine through the engine, calling `change` at `CHANGE_FRAME`.
 fn run_sine(engine: &mut DspEngine, freq: f64, change: impl Fn(&mut DspEngine)) -> Vec<f64> {
@@ -161,7 +163,7 @@ fn run_sine(engine: &mut DspEngine, freq: f64, change: impl Fn(&mut DspEngine)) 
         }
         // Cosine around the change: it lands on a peak, where a dropout is worst.
         let offset = i as f64 - CHANGE_FRAME as f64;
-        let input = SINE_PEAK * (std::f64::consts::TAU * freq * offset / 48_000.0).cos();
+        let input = SINE_PEAK * (std::f64::consts::TAU * freq * offset / engine.sample_rate).cos();
         if engine.is_oversampling() {
             engine.push_frame(&[input]);
             while engine.next_output_frame(&mut frame) {
@@ -184,23 +186,25 @@ fn max_curvature(output: &[f64]) -> f64 {
 
 #[test]
 fn small_gain_change_during_playback_does_not_click() {
-    for topology in TOPOLOGIES {
-        for ratio in [1u8, 2, 4] {
-            for freq in [100.0, 1000.0] {
-                let mut engine = DspEngine::new(1, 48_000.0, ratio, topology);
-                engine.recompute(&[band(0, freq, 6.0, 1.41)]);
-                let output = run_sine(&mut engine, freq, |engine| {
-                    engine.recompute(&[band(0, freq, 6.1, 1.41)]);
-                });
-                // A pure sine's own curvature is peak * w^2. Allow a 3% step on
-                // top; resetting the filter steps by about 100% of the input.
-                let w = std::f64::consts::TAU * freq / 48_000.0;
-                let limit = SINE_PEAK * (2.1 * w * w + 0.03);
-                let curvature = max_curvature(&output);
-                assert!(
-                    curvature < limit,
-                    "{topology:?} {ratio}x {freq} Hz clicked: {curvature} >= {limit}"
-                );
+    for rate in CLICK_RATES {
+        for topology in TOPOLOGIES {
+            for ratio in [1u8, 2, 4] {
+                for freq in [100.0, 1000.0] {
+                    let mut engine = DspEngine::new(1, rate, ratio, topology);
+                    engine.recompute(&[band(0, freq, 6.0, 1.41)]);
+                    let output = run_sine(&mut engine, freq, |engine| {
+                        engine.recompute(&[band(0, freq, 6.1, 1.41)]);
+                    });
+                    // A pure sine's own curvature is peak * w^2. Allow a 3% step on
+                    // top; resetting the filter steps by about 100% of the input.
+                    let w = std::f64::consts::TAU * freq / rate;
+                    let limit = SINE_PEAK * (2.1 * w * w + 0.03);
+                    let curvature = max_curvature(&output);
+                    assert!(
+                        curvature < limit,
+                        "{topology:?} {ratio}x {freq} Hz clicked: {curvature} >= {limit}"
+                    );
+                }
             }
         }
     }
@@ -255,36 +259,40 @@ fn large_q_changes_ring_no_louder_than_a_clean_start() {
 
 #[test]
 fn svf_high_shelf_leaving_zero_gain_does_not_click() {
-    for gain_db in [12.0, -12.0] {
-        let mut engine = DspEngine::new(1, 48_000.0, 1, Topology::Svf);
-        engine.recompute(&[band(2, 4000.0, 0.0, 0.7)]);
-        let output = run_sine(&mut engine, 100.0, |engine| {
-            engine.recompute(&[band(2, 4000.0, gain_db, 0.7)]);
-        });
-        // The shelf leaves a 100 Hz tone alone, so nothing may step.
-        let curvature = max_curvature(&output);
-        assert!(
-            curvature < SINE_PEAK * 0.03,
-            "{gain_db} dB shelf clicked: {curvature}"
-        );
+    for rate in CLICK_RATES {
+        for gain_db in [12.0, -12.0] {
+            let mut engine = DspEngine::new(1, rate, 1, Topology::Svf);
+            engine.recompute(&[band(2, 4000.0, 0.0, 0.7)]);
+            let output = run_sine(&mut engine, 100.0, |engine| {
+                engine.recompute(&[band(2, 4000.0, gain_db, 0.7)]);
+            });
+            // The shelf leaves a 100 Hz tone alone, so nothing may step.
+            let curvature = max_curvature(&output);
+            assert!(
+                curvature < SINE_PEAK * 0.03,
+                "{gain_db} dB shelf clicked: {curvature}"
+            );
+        }
     }
 }
 
 #[test]
 fn small_q_decrease_during_playback_does_not_click() {
-    for topology in TOPOLOGIES {
-        for filter_type in [0, 2, 4] {
-            let mut engine = DspEngine::new(1, 48_000.0, 1, topology);
-            engine.recompute(&[band(filter_type, 1000.0, 6.0, 1.41)]);
-            let output = run_sine(&mut engine, 1000.0, |engine| {
-                engine.recompute(&[band(filter_type, 1000.0, 6.0, 1.35)]);
-            });
-            // Restarting the filter instead measures about 0.1.
-            let curvature = max_curvature(&output);
-            assert!(
-                curvature < 0.02,
-                "{topology:?} type {filter_type} clicked: {curvature}"
-            );
+    for rate in CLICK_RATES {
+        for topology in TOPOLOGIES {
+            for filter_type in [0, 1, 2, 4] {
+                let mut engine = DspEngine::new(1, rate, 1, topology);
+                engine.recompute(&[band(filter_type, 1000.0, 6.0, 1.41)]);
+                let output = run_sine(&mut engine, 1000.0, |engine| {
+                    engine.recompute(&[band(filter_type, 1000.0, 6.0, 1.35)]);
+                });
+                // Restarting the filter instead measures about 0.1.
+                let curvature = max_curvature(&output);
+                assert!(
+                    curvature < 0.02,
+                    "{topology:?} type {filter_type} clicked: {curvature}"
+                );
+            }
         }
     }
 }
@@ -292,7 +300,10 @@ fn small_q_decrease_during_playback_does_not_click() {
 #[test]
 fn retuned_filters_match_new_filters() {
     let types = 0u8..=4;
-    for topology in TOPOLOGIES {
+    for (topology, rate) in TOPOLOGIES
+        .into_iter()
+        .flat_map(|topology| [(topology, 48_000.0), (topology, 96_000.0)])
+    {
         // Only TDF2 may lower Q in place, so SVF starts at the q clamp.
         let high_q = match topology {
             Topology::Tdf2 => 1.0,
@@ -311,13 +322,14 @@ fn retuned_filters_match_new_filters() {
                     band(filter_type, 30_000.0, -7.0, 0.0),
                 ),
             ] {
-                let mut retuned = FilterState::new(topology, &from, 48_000.0);
+                let design = |band| FilterDesign::new(band, rate);
+                let mut retuned = FilterState::new(topology, &from, &design(&from), rate);
                 for i in 0..64 {
                     retuned.process((i as f64).sin());
                 }
-                assert!(retuned.retune(topology, &to, 48_000.0));
+                assert!(retuned.retune(topology, &to, &design(&to), rate));
                 retuned.reset();
-                let mut fresh = FilterState::new(topology, &to, 48_000.0);
+                let mut fresh = FilterState::new(topology, &to, &design(&to), rate);
                 // Identical impulse responses imply identical coefficients.
                 for i in 0..256 {
                     let input = if i == 0 { 1.0 } else { 0.0 };
@@ -404,8 +416,8 @@ fn incompatible_changes_start_from_clean_filters() {
             e.set_topology(other);
             e.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
             assert_eq!(
-                matches!(e.filters[0][0], Some(FilterState::Svf(_))),
-                other == Topology::Svf
+                e.filters[0][0].as_ref().map(|f| f.core.topology()),
+                Some(other)
             );
         }),
         ("sample rate", |e| {
@@ -416,8 +428,7 @@ fn incompatible_changes_start_from_clean_filters() {
             e.set_oversampling(2);
             e.recompute(&[band(0, 1000.0, 6.0, 1.0)]);
             let rate = match &e.filters[0][0] {
-                Some(FilterState::Biquad(b)) => b.srate,
-                Some(FilterState::Svf(s)) => s.sample_rate,
+                Some(filter) => filter.sample_rate,
                 None => panic!("band must stay enabled"),
             };
             assert_eq!(rate, 96_000.0);
@@ -476,8 +487,7 @@ fn assert_final_bands(engine: &DspEngine, freq: f64) {
     assert!(engine.pending_bands.is_none());
     for bank in &engine.filters {
         let actual = match bank.first() {
-            Some(Some(FilterState::Biquad(filter))) => filter.freq,
-            Some(Some(FilterState::Svf(filter))) => filter.freq,
+            Some(Some(filter)) => filter.band.freq,
             _ => panic!("band must be active"),
         };
         assert_eq!(actual, freq);
@@ -560,10 +570,10 @@ fn resets_put_pending_bands_in_force() {
         assert_eq!(engine.filters.len(), engine.channels, "{name}");
         assert_eq!(engine.preamp.current, engine.preamp.target, "{name}");
         match &engine.filters[0][0] {
-            Some(FilterState::Biquad(b)) => {
-                assert_eq!(b.srate, engine.filter_sample_rate(), "{name}")
+            Some(filter) => {
+                assert_eq!(filter.sample_rate, engine.filter_sample_rate(), "{name}")
             }
-            _ => panic!("expected TDF2 biquad filter"),
+            None => panic!("band must stay enabled"),
         }
     }
 }
@@ -574,8 +584,9 @@ fn pending_bands_use_the_latest_topology() {
     engine.recompute(&[band(0, 500.0, 0.0, 1.0)]);
     engine.set_topology(Topology::Svf);
     boost_and_cut(&mut engine);
-    assert!(matches!(engine.filters[0][0], Some(FilterState::Biquad(_))));
+    let topology = |e: &DspEngine| e.filters[0][0].as_ref().map(|f| f.core.topology());
+    assert_eq!(topology(&engine), Some(Topology::Tdf2));
     engine.flush_buffers();
-    assert!(matches!(engine.filters[0][0], Some(FilterState::Svf(_))));
+    assert_eq!(topology(&engine), Some(Topology::Svf));
     assert_final_bands(&engine, 2000.0);
 }
