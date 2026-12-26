@@ -49,7 +49,7 @@ pub fn get_diagnostics_snapshot(state: State<'_, DiagnosticsState>) -> Diagnosti
 #[tauri::command]
 #[specta::specta]
 pub fn set_frontend_visible(app: AppHandle, visible: bool) {
-    crate::app::set_frontend_visibility(&app, visible);
+    crate::app::record_frontend_visibility(&app, visible);
 }
 
 #[tauri::command]

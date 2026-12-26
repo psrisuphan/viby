@@ -129,6 +129,12 @@ installed app and does not satisfy this gate.
       **Settings → Storage → Artwork cache**). Confirm mounted covers refresh in
       every webview, including a visible unfocused window, and that a failed
       backend clear is reported as a failure rather than success.
+- [ ] **Returning to the window:** With a library loaded, cover Viby with another
+      window and uncover it. Confirm the interface is still there without
+      reloading. On macOS, switch to another desktop and back, once directly and
+      once after clicking another app there. Confirm Viby is still in front. Then
+      close Viby to the tray, switch desktops and reopen it; confirm it opens on
+      the current desktop.
 - [ ] **Discord consent and metadata worker:** With Rich Presence enabled and a
       playback artwork lookup pending (including an album fallback), disable
       Rich Presence. Confirm no further lookup or activity publication occurs,

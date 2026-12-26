@@ -4,6 +4,12 @@ import { refreshPlaylistList } from "../../features/playlist/playlistList";
 import { setFrontendVisible as setFrontendVisibleBackend } from "../../infrastructure/ipc/tauri";
 import { clearArtworkCache } from "../../shared/hooks/useArtwork";
 
+/**
+ * Tracks whether the interface should be loaded. It unloads only when the backend
+ * hides the window (tray, mini or theater mode). A page that is merely covered,
+ * minimized or on another desktop is also `document.hidden`, but stays loaded so
+ * returning to it is instant.
+ */
 export function useFrontendVisibility() {
   const [frontendVisible, setFrontendVisible] = useState(
     () => !document.hidden,
@@ -33,7 +39,7 @@ export function useFrontendVisibility() {
     };
     const syncVisibility = () => {
       const visible = !document.hidden;
-      setVisibility(visible);
+      if (visible) setVisibility(true);
       setFrontendVisibleBackend(visible).catch((err) =>
         console.error("Failed to sync frontend visibility:", err),
       );

@@ -129,11 +129,13 @@ pub fn run() {
 
             presence::initialize(app, &app_data_dir);
             let (_tray, play_pause) = tray::initialize(app)?;
+            let update_play_pause = tray::play_pause_updater(app, play_pause);
             let update_presence = presence::playback_listener(app);
+            // This runs on the emitting thread, usually the audio thread. It must not
+            // wait for the main thread, which may be waiting for the audio thread.
             PlaybackState::listen(app, move |event| {
                 let state = event.payload;
-                let label = if state.is_playing { "Pause" } else { "Play" };
-                let _ = play_pause.set_text(label);
+                update_play_pause(state.is_playing);
 
                 if std::env::var("VIBY_PLAYBACK_DEBUG").is_ok_and(|value| {
                     matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on")

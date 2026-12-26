@@ -1,6 +1,7 @@
 use super::native_transport::{self, Direction};
 use crate::audio::player::AudioPlayer;
 use crate::platform::window_modes::{show_main_window, show_mini_player};
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, Wry};
@@ -67,3 +68,57 @@ pub(super) fn initialize(app: &tauri::App) -> tauri::Result<(TrayIcon<Wry>, Menu
         .build(app)?;
     Ok((tray, play_pause))
 }
+
+type MainThreadTask = Box<dyn FnOnce() + Send>;
+
+/// Returns a callback that keeps the Play/Pause item in step with playback.
+pub(super) fn play_pause_updater(
+    app: &tauri::App,
+    play_pause: MenuItem<Wry>,
+) -> impl Fn(bool) + Send + 'static {
+    let app = app.handle().clone();
+    label_updater(
+        move |task| {
+            let _ = app.run_on_main_thread(task);
+        },
+        move |label| {
+            let _ = play_pause.set_text(label);
+        },
+    )
+}
+
+/// `MenuItem::set_text` waits for the main thread. Playback events come from the
+/// audio thread, which the main thread may itself be waiting for, so calling it
+/// there deadlocks. Queue the change instead of waiting for it.
+///
+/// Each task reads the latest state when it runs, so a task that was queued
+/// earlier cannot put back an old label.
+fn label_updater(
+    run_on_main_thread: impl Fn(MainThreadTask) + Send + 'static,
+    set_label: impl Fn(&'static str) + Send + Sync + 'static,
+) -> impl Fn(bool) + Send + 'static {
+    let latest = Arc::new(Mutex::new(None));
+    let set_label = Arc::new(set_label);
+    move |is_playing| {
+        let previous = latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(is_playing);
+        if previous == Some(is_playing) {
+            return;
+        }
+        let latest = Arc::clone(&latest);
+        let set_label = Arc::clone(&set_label);
+        run_on_main_thread(Box::new(move || {
+            let is_playing = *latest.lock().unwrap_or_else(PoisonError::into_inner);
+            set_label(if is_playing == Some(true) {
+                "Pause"
+            } else {
+                "Play"
+            });
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests;
