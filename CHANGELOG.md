@@ -2,8 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- Shelf filters in the parametric EQ now follow their Q setting. Before,
+  playback treated every shelf as Q 0.71 whatever you set, so an existing EQ
+  or preset with a shelf at another Q will sound different. It now matches
+  the graph.
+- An EQ now sounds nearly the same at every sample rate. Treble bands change
+  the most on 88.2 kHz and higher files and with oversampling on.
+
 ### Fixed
 
+- AutoEQ no longer suggests settings that Viby then refuses to apply.
 - The main seek bar now follows playback smoothly and jumps straight to
   the current position when you change songs, skip or return to the window.
 - Discord status now checks both the artist and album before showing a

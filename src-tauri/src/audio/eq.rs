@@ -30,6 +30,7 @@ use rodio::Source;
 
 pub use crate::audio::dsp::{BandConfig, BandType, DspEngine, Topology};
 use crate::audio::dsp::{MAX_BANDS, quantize_db_f64};
+use crate::audio::filter_design::FilterDesign;
 
 /// Number of GEQ bands (fixed 10-band layout).
 pub const BAND_COUNT: usize = 10;
@@ -296,145 +297,6 @@ pub struct EqSnapshot {
     pub topology: u8,
 }
 
-#[derive(Clone, Copy)]
-struct ResponseCoeffs {
-    b0: f64,
-    b1: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
-}
-
-fn normalize_coeffs(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> ResponseCoeffs {
-    ResponseCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
-    }
-}
-
-fn peaking_response_coeffs(
-    freq: f64,
-    gain_db: f64,
-    q: f64,
-    sample_rate: f64,
-) -> Option<ResponseCoeffs> {
-    if gain_db.abs() < 0.005 {
-        return None;
-    }
-    let a = 10f64.powf(gain_db / 40.0);
-    let w = 2.0 * std::f64::consts::PI * freq / sample_rate;
-    let c = w.cos();
-    let s = w.sin();
-    let alpha = s / (2.0 * q);
-    Some(normalize_coeffs(
-        1.0 + alpha * a,
-        -2.0 * c,
-        1.0 - alpha * a,
-        1.0 + alpha / a,
-        -2.0 * c,
-        1.0 - alpha / a,
-    ))
-}
-
-fn low_shelf_response_coeffs(
-    freq: f64,
-    gain_db: f64,
-    q: f64,
-    sample_rate: f64,
-) -> Option<ResponseCoeffs> {
-    if gain_db.abs() < 0.005 {
-        return None;
-    }
-    let a = 10f64.powf(gain_db / 40.0);
-    let w = 2.0 * std::f64::consts::PI * freq / sample_rate;
-    let c = w.cos();
-    let s = w.sin();
-    let alpha = s / (2.0 * q);
-    let t = 2.0 * a.sqrt() * alpha;
-    Some(normalize_coeffs(
-        a * ((a + 1.0) - (a - 1.0) * c + t),
-        2.0 * a * ((a - 1.0) - (a + 1.0) * c),
-        a * ((a + 1.0) - (a - 1.0) * c - t),
-        (a + 1.0) + (a - 1.0) * c + t,
-        -2.0 * ((a - 1.0) + (a + 1.0) * c),
-        (a + 1.0) + (a - 1.0) * c - t,
-    ))
-}
-
-fn high_shelf_response_coeffs(
-    freq: f64,
-    gain_db: f64,
-    q: f64,
-    sample_rate: f64,
-) -> Option<ResponseCoeffs> {
-    if gain_db.abs() < 0.005 {
-        return None;
-    }
-    let a = 10f64.powf(gain_db / 40.0);
-    let w = 2.0 * std::f64::consts::PI * freq / sample_rate;
-    let c = w.cos();
-    let s = w.sin();
-    let alpha = s / (2.0 * q);
-    let t = 2.0 * a.sqrt() * alpha;
-    Some(normalize_coeffs(
-        a * ((a + 1.0) + (a - 1.0) * c + t),
-        -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
-        a * ((a + 1.0) + (a - 1.0) * c - t),
-        (a + 1.0) - (a - 1.0) * c + t,
-        2.0 * ((a - 1.0) - (a + 1.0) * c),
-        (a + 1.0) - (a - 1.0) * c - t,
-    ))
-}
-
-fn low_pass_response_coeffs(freq: f64, q: f64, sample_rate: f64) -> ResponseCoeffs {
-    let w = 2.0 * std::f64::consts::PI * freq / sample_rate;
-    let c = w.cos();
-    let s = w.sin();
-    let alpha = s / (2.0 * q);
-    let a0 = 1.0 + alpha;
-    ResponseCoeffs {
-        b0: (1.0 - c) / 2.0 / a0,
-        b1: (1.0 - c) / a0,
-        b2: (1.0 - c) / 2.0 / a0,
-        a1: -2.0 * c / a0,
-        a2: (1.0 - alpha) / a0,
-    }
-}
-
-fn high_pass_response_coeffs(freq: f64, q: f64, sample_rate: f64) -> ResponseCoeffs {
-    let w = 2.0 * std::f64::consts::PI * freq / sample_rate;
-    let c = w.cos();
-    let s = w.sin();
-    let alpha = s / (2.0 * q);
-    let a0 = 1.0 + alpha;
-    ResponseCoeffs {
-        b0: (1.0 + c) / 2.0 / a0,
-        b1: -(1.0 + c) / a0,
-        b2: (1.0 + c) / 2.0 / a0,
-        a1: -2.0 * c / a0,
-        a2: (1.0 - alpha) / a0,
-    }
-}
-
-fn response_coeffs_for_band(band: &BandConfig, sample_rate: f64) -> Option<ResponseCoeffs> {
-    if !band.enabled {
-        return None;
-    }
-    let nyquist = sample_rate * 0.5;
-    let freq = band.freq.clamp(1.0, nyquist - 1.0);
-    let q = band.q.max(0.01);
-    match BandType::from_u8(band.filter_type) {
-        BandType::LowShelf => low_shelf_response_coeffs(freq, band.gain_db, q, sample_rate),
-        BandType::HighShelf => high_shelf_response_coeffs(freq, band.gain_db, q, sample_rate),
-        BandType::LowPass => Some(low_pass_response_coeffs(freq, q, sample_rate)),
-        BandType::HighPass => Some(high_pass_response_coeffs(freq, q, sample_rate)),
-        BandType::Peaking => peaking_response_coeffs(freq, band.gain_db, q, sample_rate),
-    }
-}
-
 pub fn graphic_band_configs(gains_db: &[f32; BAND_COUNT]) -> [BandConfig; BAND_COUNT] {
     std::array::from_fn(|i| {
         let kind = geq_band_type(i);
@@ -452,30 +314,44 @@ pub fn graphic_band_configs(gains_db: &[f32; BAND_COUNT]) -> [BandConfig; BAND_C
     })
 }
 
-pub fn response_db_at(bands: &[BandConfig], freq_hz: f64, preamp_db: f64, sample_rate: f64) -> f64 {
-    let sample_rate = sample_rate.max(1.0);
-    let freq_hz = freq_hz.clamp(1.0, sample_rate * 0.5 - 1.0);
-    let wf = 2.0 * std::f64::consts::PI * freq_hz / sample_rate;
-    let cos1 = wf.cos();
-    let cos2 = (2.0 * wf).cos();
-    let sin1 = wf.sin();
-    let sin2 = (2.0 * wf).sin();
-    let mut db = preamp_db;
+/// Frequency response of the filters playback runs at one sample rate.
+pub struct EqResponse {
+    filters: Vec<FilterDesign>,
+    sample_rate: f64,
+}
 
-    for band in bands {
-        let Some(coeffs) = response_coeffs_for_band(band, sample_rate) else {
-            continue;
-        };
-        let nr = coeffs.b0 + coeffs.b1 * cos1 + coeffs.b2 * cos2;
-        let ni = -(coeffs.b1 * sin1 + coeffs.b2 * sin2);
-        let dr = 1.0 + coeffs.a1 * cos1 + coeffs.a2 * cos2;
-        let di = -(coeffs.a1 * sin1 + coeffs.a2 * sin2);
-        let mag2 = (nr * nr + ni * ni) / (dr * dr + di * di).max(1e-30);
-        db += 10.0 * mag2.max(1e-30).log10();
+impl EqResponse {
+    pub fn new(bands: &[BandConfig], sample_rate: f64) -> Self {
+        let sample_rate = sample_rate.max(1.0);
+        Self {
+            filters: bands
+                .iter()
+                .filter(|band| band.enabled)
+                .map(|band| FilterDesign::new(band, sample_rate))
+                .collect(),
+            sample_rate,
+        }
     }
 
-    db
+    /// Combined gain of all bands in dB, without the preamp.
+    pub fn db_at(&self, freq_hz: f64) -> f64 {
+        let freq_hz = freq_hz.clamp(1.0, (self.sample_rate * 0.5 - 1.0).max(1.0));
+        self.filters
+            .iter()
+            .map(|filter| filter.response_db(freq_hz, self.sample_rate))
+            .sum()
+    }
+
+    /// Loudest gain in dB between 20 Hz and 20 kHz.
+    pub fn peak_db(&self) -> f64 {
+        (0..PEAK_POINTS)
+            .map(|i| self.db_at(20.0 * 1000f64.powf(i as f64 / (PEAK_POINTS - 1) as f64)))
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
 }
+
+/// Fine enough to find the top of a Q 10 band to within 0.01 dB.
+const PEAK_POINTS: usize = 2000;
 
 // =============================================================================
 // EqSource — rodio Source adapter that applies the EQ via DspEngine
@@ -699,28 +575,9 @@ where
 // Helper: pre-compute `recommended_preamp_db` from current bands
 // =============================================================================
 
-/// Compute the recommended preamp gain (in dB) to avoid post-EQ clipping.
-/// Delegates to math-iir-fir's `peq_preamp_gain` if available, otherwise
-/// falls back to a simple heuristic.
+/// Preamp gain (in dB) that keeps the loudest EQ boost from clipping.
 pub fn recommended_preamp_gain(bands: &[BandConfig], sample_rate: f64) -> f64 {
-    // Use the crate's built-in preamp gain computation.
-    // It analyzes the combined frequency response and suggests a safe
-    // negative gain to prevent clipping.
-    let peq: math_audio_iir_fir::Peq<f64> = bands
-        .iter()
-        .filter(|b| b.enabled)
-        .map(|b| {
-            let bq = math_audio_iir_fir::Biquad::new(
-                BandType::from_u8(b.filter_type).to_biquad_filter_type(),
-                b.freq,
-                sample_rate.max(1.0),
-                b.q.max(0.01),
-                b.gain_db,
-            );
-            (1.0f64, bq)
-        })
-        .collect();
-    math_audio_iir_fir::peq_preamp_gain(&peq)
+    -EqResponse::new(bands, sample_rate).peak_db().max(0.0)
 }
 
 #[cfg(test)]

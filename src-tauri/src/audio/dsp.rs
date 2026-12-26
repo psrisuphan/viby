@@ -5,15 +5,16 @@
 // This module replaces the hand-rolled BiquadFilter in eq.rs with a proper
 // DSP engine using:
 //
-//   - `math_audio_iir_fir::Biquad` — TDF2 biquads with f64 precision
-//   - `math_audio_iir_fir::SvfFilter` — ZDF (TPT) state-variable filter
+//   - TDF2 biquads or ZDF (TPT) state-variable filters with f64 precision,
+//     both running the coefficients from `filter_design`
 //   - `rubato` — high-quality sinc resampler for oversampling
 //
 // The engine supports sample-by-sample processing when oversampling is off,
 // and block-based processing when oversampling is active.
 // =============================================================================
 
-use math_audio_iir_fir::{Biquad, BiquadFilterType, SvfFilter, SvfFilterType};
+use super::filter_design::FilterDesign;
+use math_audio_iir_fir::BiquadFilterType;
 use rubato::{
     Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
     WindowFunction, audioadapter_buffers::direct::SequentialSlice,
@@ -124,47 +125,85 @@ impl BandType {
             BandType::Peaking => BiquadFilterType::Peak,
         }
     }
-
-    fn to_svf_filter_type(self) -> SvfFilterType {
-        match self {
-            BandType::LowShelf => SvfFilterType::Lowshelf,
-            BandType::HighShelf => SvfFilterType::Highshelf,
-            BandType::LowPass => SvfFilterType::Lowpass,
-            BandType::HighPass => SvfFilterType::Highpass,
-            BandType::Peaking => SvfFilterType::Peak,
-        }
-    }
 }
 
 // ── Per-band filter state ────────────────────────────────────────────────────
 
-/// Holds one filter's runtime state per band per channel.
-enum FilterState {
-    /// TDF2 biquad.
-    Biquad(Biquad<f64>),
+/// Coefficients in the form each topology runs.
+enum FilterCore {
+    /// Transposed Direct Form 2 biquad.
+    Tdf2 {
+        b0: f64,
+        b1: f64,
+        b2: f64,
+        a1: f64,
+        a2: f64,
+    },
     /// ZDF state-variable filter.
-    Svf(SvfFilter<f64>),
+    Svf {
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        m0: f64,
+        m1: f64,
+        m2: f64,
+    },
+}
+
+impl FilterCore {
+    fn new(topology: Topology, design: &FilterDesign) -> Self {
+        let FilterDesign { g, k, n0, n1, n2 } = *design;
+        match topology {
+            Topology::Tdf2 => {
+                let a0 = 1.0 + k * g + g * g;
+                FilterCore::Tdf2 {
+                    b0: (n2 + n1 * g + n0 * g * g) / a0,
+                    b1: 2.0 * (n0 * g * g - n2) / a0,
+                    b2: (n2 - n1 * g + n0 * g * g) / a0,
+                    a1: 2.0 * (g * g - 1.0) / a0,
+                    a2: (1.0 - k * g + g * g) / a0,
+                }
+            }
+            Topology::Svf => {
+                let a1 = 1.0 / (1.0 + g * (g + k));
+                FilterCore::Svf {
+                    a1,
+                    a2: g * a1,
+                    a3: g * g * a1,
+                    m0: n2,
+                    m1: n1 - k * n2,
+                    m2: n0 - n2,
+                }
+            }
+        }
+    }
+
+    fn topology(&self) -> Topology {
+        match self {
+            FilterCore::Tdf2 { .. } => Topology::Tdf2,
+            FilterCore::Svf { .. } => Topology::Svf,
+        }
+    }
+}
+
+/// One filter's runtime state per band per channel.
+struct FilterState {
+    core: FilterCore,
+    band: BandConfig,
+    sample_rate: f64,
+    s1: f64,
+    s2: f64,
 }
 
 impl FilterState {
-    /// Create a new filter state based on topology.
-    fn new(topology: Topology, band: &BandConfig, sample_rate: f64) -> Self {
-        let kind = BandType::from_u8(band.filter_type);
-        let (freq, gain_db, q) = (band.freq, band.gain_db, band.q.max(0.01));
-        match topology {
-            Topology::Tdf2 => {
-                let mut bq =
-                    Biquad::new(kind.to_biquad_filter_type(), freq, sample_rate, q, gain_db);
-                bq.use_tdf2 = true;
-                FilterState::Biquad(bq)
-            }
-            Topology::Svf => FilterState::Svf(SvfFilter::new(
-                kind.to_svf_filter_type(),
-                freq,
-                sample_rate,
-                q,
-                gain_db,
-            )),
+    /// Create a clean filter. `design` is `band` designed for `sample_rate`.
+    fn new(topology: Topology, band: &BandConfig, design: &FilterDesign, sample_rate: f64) -> Self {
+        FilterState {
+            core: FilterCore::new(topology, design),
+            band: band.clone(),
+            sample_rate,
+            s1: 0.0,
+            s2: 0.0,
         }
     }
 
@@ -173,30 +212,31 @@ impl FilterState {
     /// must be replaced by a clean one instead: the topology, filter type or
     /// sample rate differs, or the change would make the old state louder than a
     /// clean start.
-    fn retune(&mut self, topology: Topology, band: &BandConfig, sample_rate: f64) -> bool {
+    fn retune(
+        &mut self,
+        topology: Topology,
+        band: &BandConfig,
+        design: &FilterDesign,
+        sample_rate: f64,
+    ) -> bool {
         let kind = BandType::from_u8(band.filter_type);
-        let (freq, gain_db, q) = (band.freq, band.gain_db, band.q.max(0.01));
+        let old = &self.band;
+        let (q, old_q) = (band.q.max(0.01), old.q.max(0.01));
         // Stale TDF2 state overshoots by up to 20 dB on multi-octave jumps
         // (presets, GEQ/PEQ switches).
-        let within_octave = |old: f64| freq >= old * 0.5 && freq <= old * 2.0;
-        match (self, topology) {
-            (FilterState::Biquad(b), Topology::Tdf2) => {
-                let filter_type = kind.to_biquad_filter_type();
-                // A narrower band rings longer on the same state, so a large Q
-                // increase turns it into a thump.
-                let q_jump = q > b.q * 2.0;
-                if b.filter_type != filter_type
-                    || b.srate != sample_rate
-                    || !within_octave(b.freq)
-                    || q_jump
-                {
-                    return false;
-                }
-                b.update_params(filter_type, freq, sample_rate, q, gain_db);
-                true
-            }
-            (FilterState::Svf(s), Topology::Svf) => {
-                let filter_type = kind.to_svf_filter_type();
+        let within_octave = band.freq >= old.freq * 0.5 && band.freq <= old.freq * 2.0;
+        if self.core.topology() != topology
+            || BandType::from_u8(old.filter_type) != kind
+            || self.sample_rate != sample_rate
+            || !within_octave
+        {
+            return false;
+        }
+        let too_loud = match topology {
+            // A narrower band rings longer on the same state, so a large Q
+            // increase turns it into a thump.
+            Topology::Tdf2 => q > old_q * 2.0,
+            Topology::Svf => {
                 // Peak and low-shelf gain scales the output mix directly, so it
                 // steps by the gain delta. A clean start passes the input
                 // through and steps by the old gain: use it when that is
@@ -205,43 +245,57 @@ impl FilterState {
                 // clicks even when leaving 0 dB and must keep its state.
                 let clean_start_passes_input =
                     matches!(kind, BandType::Peaking | BandType::LowShelf);
-                let clean_start_steps_less =
-                    clean_start_passes_input && (gain_db - s.gain_db).abs() > s.gain_db.abs();
+                let clean_start_steps_less = clean_start_passes_input
+                    && (band.gain_db - old.gain_db).abs() > old.gain_db.abs();
                 // The mix scales the stored band-pass state by 1/Q, so lowering
                 // Q amplifies it by old Q / new Q. Up to 2x that still steps
                 // less than a clean start.
-                let q_drop = q < s.q * 0.5;
-                if s.filter_type != filter_type
-                    || s.sample_rate != sample_rate
-                    || !within_octave(s.freq)
-                    || clean_start_steps_less
-                    || q_drop
-                {
-                    return false;
-                }
-                s.update_params(filter_type, freq, sample_rate, q, gain_db);
-                true
+                clean_start_steps_less || q < old_q * 0.5
             }
-            _ => false,
+        };
+        if too_loud {
+            return false;
         }
+        self.core = FilterCore::new(topology, design);
+        self.band = band.clone();
+        true
     }
 
     /// Process one sample (f64).
     #[inline]
     fn process(&mut self, x: f64) -> f64 {
-        match self {
-            FilterState::Biquad(b) => b.process(x),
-            FilterState::Svf(s) => s.process(x),
+        // One bad sample must not poison the delay state for good.
+        let x = if x.is_finite() { x } else { 0.0 };
+        match self.core {
+            FilterCore::Tdf2 { b0, b1, b2, a1, a2 } => {
+                let y = b0 * x + self.s1;
+                self.s1 = b1 * x - a1 * y + self.s2;
+                self.s2 = b2 * x - a2 * y;
+                y
+            }
+            FilterCore::Svf {
+                a1,
+                a2,
+                a3,
+                m0,
+                m1,
+                m2,
+            } => {
+                let v3 = x - self.s2;
+                let v1 = a1 * self.s1 + a2 * v3;
+                let v2 = self.s2 + a2 * self.s1 + a3 * v3;
+                self.s1 = 2.0 * v1 - self.s1;
+                self.s2 = 2.0 * v2 - self.s2;
+                m0 * x + m1 * v1 + m2 * v2
+            }
         }
     }
 
     /// Clear filter delay state so a seek cannot leak pre-seek ringing.
     #[inline]
     fn reset(&mut self) {
-        match self {
-            FilterState::Biquad(b) => b.reset(),
-            FilterState::Svf(s) => s.reset(),
-        }
+        self.s1 = 0.0;
+        self.s2 = 0.0;
     }
 }
 
@@ -849,14 +903,23 @@ impl DspEngine {
             .resize_with(channels, || Vec::with_capacity(MAX_BANDS));
         for bank in &mut self.filters {
             bank.resize_with(bands.len(), || None);
-            for (slot, band) in bank.iter_mut().zip(bands) {
-                if !band.enabled {
-                    *slot = None;
-                } else if !slot
+        }
+        for (index, band) in bands.iter().enumerate() {
+            let slots = self
+                .filters
+                .iter_mut()
+                .filter_map(|bank| bank.get_mut(index));
+            if !band.enabled {
+                slots.for_each(|slot| *slot = None);
+                continue;
+            }
+            let design = FilterDesign::new(band, fs);
+            for slot in slots {
+                if !slot
                     .as_mut()
-                    .is_some_and(|filter| filter.retune(topology, band, fs))
+                    .is_some_and(|filter| filter.retune(topology, band, &design, fs))
                 {
-                    *slot = Some(FilterState::new(topology, band, fs));
+                    *slot = Some(FilterState::new(topology, band, &design, fs));
                 }
             }
         }

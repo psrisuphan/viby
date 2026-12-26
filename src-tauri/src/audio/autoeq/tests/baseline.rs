@@ -1,5 +1,5 @@
 use super::super::{AutoEqBand, AutoEqOptions, AutoEqTargetCurve, run_autoeq_inner};
-use crate::audio::eq::{BandConfig, response_db_at};
+use crate::audio::eq::EqResponse;
 use serde::Deserialize;
 
 const FIXTURE: &str = include_str!("../../../../tests/fixtures/autoeq_baseline.json");
@@ -69,26 +69,12 @@ fn maximum_response_difference(
     {
         return f64::INFINITY;
     }
-    let configs = |bands: &[AutoEqBand]| {
-        bands
-            .iter()
-            .map(|band| BandConfig {
-                enabled: band.enabled,
-                filter_type: band.filter_type,
-                freq: band.freq as f64,
-                gain_db: band.gain as f64,
-                q: band.q as f64,
-            })
-            .collect::<Vec<_>>()
-    };
-    let actual = configs(actual);
-    let expected = configs(expected);
+    let actual = EqResponse::new(&super::band_configs(actual), sample_rate);
+    let expected = EqResponse::new(&super::band_configs(expected), sample_rate);
     let mut maximum = 0.0_f64;
     for index in 0..super::K {
         let frequency = 20.0 * 1000.0_f64.powf(index as f64 / (super::K - 1) as f64);
-        let difference = (response_db_at(&actual, frequency, 0.0, sample_rate)
-            - response_db_at(&expected, frequency, 0.0, sample_rate))
-        .abs();
+        let difference = (actual.db_at(frequency) - expected.db_at(frequency)).abs();
         if !difference.is_finite() {
             return f64::INFINITY;
         }

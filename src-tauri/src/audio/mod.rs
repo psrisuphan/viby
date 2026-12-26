@@ -24,6 +24,9 @@ pub(crate) mod eq_export;
 /// Audiophile-grade DSP engine (TDF2 biquads, SVF, oversampling)
 pub mod dsp;
 
+/// EQ filter coefficients shared by playback and the graph
+pub(crate) mod filter_design;
+
 /// Custom Symphonia decoder that supports seeking FLAC and MP3 files
 pub mod decoder;
 
