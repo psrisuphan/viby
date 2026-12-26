@@ -15,7 +15,8 @@
 <p align="center">
   <a href="https://psrisuphan.github.io/viby/"><b>See it in action</b></a>
   &nbsp;·&nbsp;
-  <a href="#install">Install</a> ·
+  <a href="#install">Install</a>
+  &nbsp;·&nbsp;
   <a href="#getting-started">Build it</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/psrisuphan/viby/issues/new?labels=bug&template=bug-report.md">Report a bug</a>
