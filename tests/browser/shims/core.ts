@@ -108,7 +108,15 @@ const noopResults = {
     artists: mockArtists,
   } as SearchResults,
   get_track_artwork: null,
-  import_target_curve: { name: "", points: [] as [number, number][] },
+  import_target_curve: {
+    name: "My OE Target",
+    points: [
+      [20, 6],
+      [200, 0],
+      [3000, 8],
+      [20_000, -4],
+    ] as [number, number][],
+  },
   import_headphone_measurement: { name: "", points: [] as [number, number][] },
   create_playlist: {
     id: "browser-test",

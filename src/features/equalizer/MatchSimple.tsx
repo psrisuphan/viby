@@ -260,8 +260,8 @@ function PickSound({
   onMatch: () => void;
 }) {
   const names = engine.targets.map(({ name }) => name);
-  const sounds = kind ? getSoundsFor(kind, names) : [];
   const selected = engine.selectedTargetCurve?.name;
+  const sounds = kind ? getSoundsFor(kind, names, selected) : [];
   const ready = !!kind && !!selected && sounds.includes(selected);
 
   let title = "One thing left";
@@ -272,7 +272,7 @@ function PickSound({
   } else if (ready) {
     title = "Ready";
     hint =
-      sounds.length > 1
+      sounds.length > 1 && getSoundStyle(selected)
         ? "Not sure? Balanced suits most music, and you can switch later."
         : "You can change this later.";
   } else if (kind) {
@@ -292,7 +292,12 @@ function PickSound({
                 checked={kind === value}
                 onChange={() => {
                   onKind(value);
-                  engine.selectTarget(getDefaultSound(value, names) ?? null);
+                  // Keep the user's own target unless it is for the other kind.
+                  if (
+                    !selected ||
+                    !getSoundsFor(value, names).includes(selected)
+                  )
+                    engine.selectTarget(getDefaultSound(value, names) ?? null);
                 }}
               />
               {icon}
@@ -302,7 +307,21 @@ function PickSound({
         </div>
         {kind && (
           <>
-            <h2 className="hm-second">How should they sound?</h2>
+            <div className="hm-second">
+              <h2>How should they sound?</h2>
+              <button
+                type="button"
+                className="hm-quiet"
+                title="A .txt or .csv file"
+                disabled={engine.autoEqRunning}
+                onClick={async () => {
+                  if (await engine.handleImportTarget()) onKind(kind);
+                }}
+              >
+                <FileUp size={16} />
+                Use your own target
+              </button>
+            </div>
             <div className="hm-cards" role="radiogroup" aria-label="Sound">
               {sounds.map((name) => {
                 const style = getSoundStyle(name);
@@ -312,7 +331,11 @@ function PickSound({
                       type="radio"
                       name="headphone-sound"
                       checked={selected === name}
-                      onChange={() => engine.selectTarget(name)}
+                      onChange={() => {
+                        // A custom target may not say which kind it is for.
+                        onKind(kind);
+                        engine.selectTarget(name);
+                      }}
                     />
                     <b>{getSoundLabel(name)}</b>
                     <small>{style?.description ?? "Your own target."}</small>
@@ -332,12 +355,6 @@ function PickSound({
                 >
                   Retry
                 </button>
-              </p>
-            )}
-            {kind === "oe" && sounds.length === 1 && (
-              <p className="hm-dim">
-                This is the one over-ear sound that comes with Viby. You can add
-                more in Advanced.
               </p>
             )}
           </>
@@ -389,6 +406,7 @@ function Listen({
     ? getSoundsFor(
         kind,
         engine.targets.map(({ name }) => name),
+        match.target,
       )
     : [];
   const isBefore = engine.listening === "before";
@@ -430,7 +448,11 @@ function Listen({
         </fieldset>
         <MatchLegend
           curves={curves}
-          targetLabel={`${getSoundLabel(match.target)} target`}
+          targetLabel={
+            getSoundStyle(match.target)
+              ? `${getSoundLabel(match.target)} target`
+              : match.target
+          }
         />
         <span className="hm-dim hm-push">
           Closer to the dashed line is better.
