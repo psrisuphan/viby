@@ -17,8 +17,11 @@ thread_local! {
 
 pub(crate) fn show_window_now(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        // A visible window stays on its own Space.
         #[cfg(target_os = "macos")]
-        move_window_to_active_space(&window);
+        if !window.is_visible().unwrap_or(true) {
+            set_moves_to_active_space(window.ns_window(), true);
+        }
         if window.show().is_ok() {
             set_frontend_visibility(app, true);
         }
@@ -27,21 +30,31 @@ pub(crate) fn show_window_now(app: &tauri::AppHandle) {
     }
 }
 
+/// Lets macOS place a hidden window on the active Space when it is shown again,
+/// keeping its persisted size and coordinates.
+///
+/// Turn this off once the window has focus. While it is on, macOS does not bring
+/// the window back to the front when the user returns to its Space, so another
+/// app covers it.
 #[cfg(target_os = "macos")]
-fn move_window_to_active_space(window: &tauri::WebviewWindow) {
+pub(crate) fn set_moves_to_active_space(
+    native_window: tauri::Result<*mut std::ffi::c_void>,
+    enabled: bool,
+) {
     use cocoa::appkit::{NSWindow, NSWindowCollectionBehavior};
     use cocoa::base::id;
 
-    let Ok(native_window) = window.ns_window() else {
+    let Ok(native_window) = native_window else {
         return;
     };
 
-    // Keep size and coordinates persisted, but let macOS place the restored
-    // window on whichever Space is active when it becomes visible.
     unsafe {
         let native_window = native_window as id;
-        let behavior = native_window.collectionBehavior()
-            | NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace;
+        let mut behavior = native_window.collectionBehavior();
+        behavior.set(
+            NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace,
+            enabled,
+        );
         native_window.setCollectionBehavior_(behavior);
     }
 }

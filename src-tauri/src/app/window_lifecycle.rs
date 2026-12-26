@@ -5,6 +5,8 @@ use crate::platform::background_app;
 use crate::platform::desktop::is_gnome_desktop;
 #[cfg(target_os = "linux")]
 use crate::platform::window_modes::enable_gnome_touch_window_drag;
+#[cfg(target_os = "macos")]
+use crate::platform::window_modes::set_moves_to_active_space;
 use crate::platform::window_modes::{hide_main_window, show_window_now};
 use crate::platform::window_state::{
     WindowStateWriteThrottle, load_window_state, persist_webview_window_state,
@@ -133,14 +135,26 @@ pub(super) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent
             std::thread::sleep(std::time::Duration::from_nanos(1));
         }
         tauri::WindowEvent::Moved(_) => persist_window_state(window, false),
+        #[cfg(target_os = "macos")]
+        tauri::WindowEvent::Focused(true) if window.label() == "main" => {
+            set_moves_to_active_space(window.ns_window(), false);
+        }
         _ => {}
     }
 }
 
-pub(crate) fn set_frontend_visibility(app: &tauri::AppHandle, visible: bool) {
+/// Records whether the main page is on screen, which controls progress events.
+/// The page also reports this itself when it is covered or on another Space.
+pub(crate) fn record_frontend_visibility(app: &tauri::AppHandle, visible: bool) {
     if let Some(state) = app.try_state::<FrontendVisible>() {
         state.0.store(visible, Ordering::Relaxed);
     }
+}
+
+/// Call when Viby shows or hides the main window. The page unloads its interface
+/// when told it is hidden, so do not call this for a window that is only covered.
+pub(crate) fn set_frontend_visibility(app: &tauri::AppHandle, visible: bool) {
+    record_frontend_visibility(app, visible);
     if let Err(error) = FrontendVisibilityChanged(visible).emit(app) {
         eprintln!("[Viby] Failed to emit frontend visibility change: {error}");
     }
