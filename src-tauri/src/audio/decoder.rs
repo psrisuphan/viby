@@ -10,7 +10,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer, Signal, SignalSpec};
 use symphonia::core::codecs::{
-    CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CodecParameters, Decoder, DecoderOptions,
+    CODEC_TYPE_AAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CODEC_TYPE_VORBIS,
+    CodecParameters, CodecType, Decoder, DecoderOptions,
 };
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -27,6 +28,23 @@ const MAX_BUFFERED_SAMPLES: usize = 262_144;
 
 /// Opus timestamps, pre-skip and granule positions always count at this rate.
 const OPUS_RATE: u32 = 48_000;
+
+/// Samples to decode and discard before a seek target. These codecs build their
+/// output from earlier packets too, so audio straight after a reset is wrong.
+fn seek_preroll(codec: CodecType) -> u64 {
+    match codec {
+        // Two frames: one for the overlap, one for the synthesis filter.
+        CODEC_TYPE_MP3 => 2 * 1152,
+        // One frame of overlap, and one because seeks land on frame boundaries.
+        CODEC_TYPE_AAC => 2 * 1024,
+        // Two blocks of the largest size, for the same reasons.
+        CODEC_TYPE_VORBIS => 2 * 4096,
+        // 160 ms. RFC 7845 section 4.6 asks for at least 80 ms, which still leaves
+        // clear differences in loud passages.
+        CODEC_TYPE_OPUS => 7680,
+        _ => 0,
+    }
+}
 
 /// Headers can ask for up to 128 dB. No real file needs this much, and a corrupt
 /// one would play at full scale even with the volume turned down.
@@ -140,11 +158,10 @@ impl OpusTimeline {
         start..end.max(start)
     }
 
-    /// Reader timestamp at or before the audio sample `target`, early enough for
-    /// the decoder to work through the pre-skip length before reaching it.
-    fn seek_ts(&self, target: u64) -> u64 {
+    /// Reader timestamp of a position, or an earlier one near the start.
+    fn ts_at(&self, position: u64) -> u64 {
         self.start_ts
-            .saturating_add(target.saturating_sub(self.ts_shift))
+            .saturating_add(position.saturating_sub(self.ts_shift))
     }
 }
 
@@ -264,6 +281,8 @@ impl Decoder for SymphoniaOpusDecoder {
 
 #[cfg(test)]
 mod opus_tests;
+#[cfg(test)]
+mod seek_tests;
 #[cfg(test)]
 mod tests;
 
@@ -710,79 +729,39 @@ fn decode_next_packet(context: &mut DecoderContext) -> DecodeStep {
     }
 }
 
+/// Seek so that `time` counts from the first audible sample, and return the audio
+/// from there to the end of its packet.
 fn seek_and_refine(context: &mut DecoderContext, time: Time) -> Result<Vec<f32>, String> {
-    if let Some(timeline) = context.opus_timeline {
-        return seek_opus(context, timeline, time);
-    }
+    let params = context.decoder.codec_params();
+    let time_base = params
+        .time_base
+        .or_else(|| params.sample_rate.map(|rate| TimeBase::new(1, rate)))
+        .ok_or("the track has no time base")?;
+    let preroll = seek_preroll(params.codec);
+    let start_ts = params.start_ts;
+    let opus_timeline = context.opus_timeline;
 
-    let seek_res = context
-        .format
-        .seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time,
-                track_id: None,
-            },
-        )
-        .map_err(|error| error.to_string())?;
-
-    let mut samples_to_pass = seek_res.required_ts.saturating_sub(seek_res.actual_ts);
-    let packet = loop {
-        let candidate = context
-            .format
-            .next_packet()
-            .map_err(|error| error.to_string())?;
-        if candidate.dur() > samples_to_pass {
-            break candidate;
-        } else {
-            samples_to_pass -= candidate.dur();
+    let mut target = time_base.calc_timestamp(time);
+    let seek_ts = match opus_timeline {
+        Some(timeline) => {
+            target = target.saturating_add(timeline.pre_skip);
+            timeline.ts_at(target.saturating_sub(preroll))
         }
+        None => target.saturating_sub(preroll).max(start_ts),
     };
-
-    let mut decoded = context.decoder.decode(&packet);
-    for _ in 0..MAX_DECODE_RETRIES {
-        if decoded.is_ok() {
-            break;
-        }
-        let packet = context
-            .format
-            .next_packet()
-            .map_err(|error| error.to_string())?;
-        samples_to_pass = 0;
-        decoded = context.decoder.decode(&packet);
-    }
-
-    let decoded = decoded.map_err(|error| error.to_string())?;
-    decoded.spec().clone_into(&mut context.spec);
-    let mut samples = interleaved_f32(decoded, context.spec);
-    let offset = samples_to_pass as usize * context.spec.channels.count();
-    if offset >= samples.len() {
-        samples.clear();
-    } else if offset > 0 {
-        samples.drain(..offset);
-    }
-    Ok(samples)
-}
-
-/// Seek an Opus stream so that `time` counts from the first audible sample.
-fn seek_opus(
-    context: &mut DecoderContext,
-    timeline: OpusTimeline,
-    time: Time,
-) -> Result<Vec<f32>, String> {
-    let target = TimeBase::new(1, OPUS_RATE).calc_timestamp(time);
     context
         .format
         .seek(
             SeekMode::Accurate,
             SeekTo::TimeStamp {
-                ts: timeline.seek_ts(target),
+                ts: seek_ts,
                 track_id: context.track_id,
             },
         )
         .map_err(|error| error.to_string())?;
+    context.decoder.reset();
 
-    let target_position = target.saturating_add(timeline.pre_skip);
+    let mut decode_errors = 0;
     loop {
         let packet = context
             .format
@@ -792,25 +771,45 @@ fn seek_opus(
             continue;
         }
 
-        // Packets before the target are decoded too, so that the decoder has
-        // settled when the audio starts.
-        let decoded = context
-            .decoder
-            .decode(&packet)
-            .map_err(|error| error.to_string())?;
-        let position = timeline.position(&packet);
-        if position.saturating_add(packet.block_dur()) <= target_position {
+        let (start, end) = match opus_timeline {
+            Some(timeline) => {
+                let position = timeline.position(&packet);
+                let end = position.saturating_add(packet.block_dur());
+                (position.max(timeline.pre_skip), end)
+            }
+            None => (packet.ts(), packet.ts().saturating_add(packet.dur())),
+        };
+        let decoded = context.decoder.decode(&packet);
+        if end <= target {
+            // Errors are expected here: the first packets can refer to data from
+            // before the point where reading resumed.
             continue;
         }
 
-        decoded.spec().clone_into(&mut context.spec);
-        let mut samples = interleaved_f32(decoded, context.spec);
-        let first_kept = position.max(timeline.pre_skip);
-        let skip = target_position.saturating_sub(first_kept) as usize;
-        let skip = skip.saturating_mul(context.spec.channels.count());
-        samples.drain(..skip.min(samples.len()));
-        return Ok(samples);
+        match decoded {
+            Ok(decoded) => {
+                decoded.spec().clone_into(&mut context.spec);
+                let mut samples = interleaved_f32(decoded, context.spec);
+                let skip = ticks_to_frames(target.saturating_sub(start), time_base, context.spec);
+                let skip = skip.saturating_mul(context.spec.channels.count());
+                samples.drain(..skip.min(samples.len()));
+                return Ok(samples);
+            }
+            Err(error) => {
+                decode_errors += 1;
+                if decode_errors > MAX_DECODE_RETRIES {
+                    return Err(error.to_string());
+                }
+            }
+        }
     }
+}
+
+/// Timestamps usually count samples, but an MP4 track can use any time base.
+fn ticks_to_frames(ticks: u64, time_base: TimeBase, spec: SignalSpec) -> usize {
+    let frames = u128::from(ticks) * u128::from(time_base.numer) * u128::from(spec.rate)
+        / u128::from(time_base.denom.max(1));
+    usize::try_from(frames).unwrap_or(usize::MAX)
 }
 
 fn run_decode_loop(context: &mut DecoderContext, shared: &SharedDecodeState) {

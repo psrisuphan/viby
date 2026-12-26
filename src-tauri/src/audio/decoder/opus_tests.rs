@@ -203,14 +203,7 @@ fn seeking_to_the_start_replays_the_first_audio() {
     let file = OpusFile::new(&opus_head(3840, 0), &packets(TOC_20MS, 60), 5, 500);
     let mut source = file.open();
     source.try_seek(Duration::ZERO).expect("seek");
-    let replayed: Vec<f32> = source.collect();
-    assert_eq!(replayed.len(), file.audio().len());
-    let error = |offset: usize| {
-        let pairs = replayed.iter().zip(&file.raw[file.pre_skip - offset..]);
-        pairs.take(9600).map(|(a, b)| (a - b).abs()).sum::<f32>()
-    };
-    // The decoder isn't reset, so samples are close rather than equal.
-    assert!(error(0) * 10.0 < error(960), "audio must not be displaced");
+    assert_same_audio(&source.collect::<Vec<_>>(), file.audio());
 }
 
 #[test]
