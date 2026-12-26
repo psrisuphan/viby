@@ -1,0 +1,187 @@
+/* Graphic EQ: draggable points over the curve, exact values underneath. */
+.geq {
+  --geq-gutter: 34px;
+  display: grid;
+  grid-template-columns: var(--geq-gutter) 1fr;
+  row-gap: var(--space-xs);
+  min-width: 0;
+}
+
+.geq.is-disabled {
+  opacity: 0.5;
+}
+
+.geq-scale {
+  position: relative;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.geq-scale span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+}
+
+.geq-plot {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  height: var(--geq-height, 210px);
+}
+
+.geq-drawing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.geq-drawing path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.geq-zone {
+  fill: var(--bg-hover);
+  opacity: 0.3;
+}
+
+.geq-line {
+  stroke: var(--border-hover);
+}
+
+.geq-line--zero {
+  stroke-width: 2;
+}
+
+.geq-drawing .geq-area {
+  fill: var(--accent);
+  opacity: 0.16;
+}
+
+.geq-curve {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.geq-point {
+  position: relative;
+  min-width: 0;
+  height: 100%;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.geq.is-disabled .geq-point {
+  cursor: default;
+}
+
+.geq .geq-point:focus-visible {
+  outline: none;
+}
+
+/* The drag range is ±12 dB inside a ±14 dB drawing. */
+.geq-range {
+  position: absolute;
+  inset: calc(100% / 14) 0;
+}
+
+.geq-stem {
+  position: absolute;
+  left: calc(50% - 1px);
+  width: 2px;
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+.geq-dot {
+  position: absolute;
+  left: 50%;
+  width: 16px;
+  height: 16px;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg-secondary);
+  transform: translate(-50%, -50%);
+}
+
+.geq-point:hover .geq-dot,
+.geq-point.is-dragging .geq-dot {
+  background: var(--accent);
+}
+
+.geq-point:focus-visible .geq-dot {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.geq-dot-value {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  color: var(--text-primary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.geq-dot--low-label .geq-dot-value {
+  top: calc(100% + 7px);
+  bottom: auto;
+}
+
+.geq-point:hover .geq-dot-value,
+.geq-point:focus-visible .geq-dot-value,
+.geq-point.is-dragging .geq-dot-value {
+  opacity: 1;
+}
+
+.geq.is-disabled .geq-dot-value {
+  opacity: 0;
+}
+
+.geq-zones,
+.geq-values,
+.geq-error {
+  grid-column: 2;
+}
+
+.geq-zones {
+  display: grid;
+  grid-template-columns: 4fr 4fr 2fr;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+  text-align: center;
+}
+
+.geq-values {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+}
+
+.geq-value {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.geq-value .eq-num {
+  width: calc(100% - 4px);
+  max-width: 50px;
+  padding-block: 5px;
+  color: var(--text-primary);
+}
+
+.geq-error {
+  color: var(--danger);
+  font-size: var(--font-size-xs);
+}

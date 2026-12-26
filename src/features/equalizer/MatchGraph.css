@@ -1,0 +1,127 @@
+.mg {
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  grid-template-rows: 1fr auto;
+  row-gap: 4px;
+  flex: 1;
+  min-width: 0;
+  min-height: 120px;
+}
+
+.mg:has(.mg-word) {
+  grid-template-columns: 62px 1fr;
+}
+
+.mg-scale {
+  position: relative;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.mg-scale span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+}
+
+.mg-scale .mg-word {
+  right: auto;
+  left: 0;
+  transform: none;
+}
+
+.mg-word--top {
+  top: 4px;
+}
+
+.mg-word--bottom {
+  bottom: 4px;
+}
+
+.mg-drawing {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mg-zone {
+  fill: var(--bg-hover);
+  opacity: 0.3;
+}
+
+.mg-line {
+  fill: none;
+  stroke: var(--border-hover);
+  vector-effect: non-scaling-stroke;
+}
+
+.mg-curve {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.mg-curve--before {
+  stroke: var(--palette-orange);
+}
+
+.mg-curve--target {
+  stroke: var(--text-secondary);
+  stroke-dasharray: 5 5;
+}
+
+.mg-curve--after {
+  stroke: var(--accent);
+}
+
+.mg-curve.is-strong {
+  stroke-width: 3.5;
+}
+
+.mg-curve.is-faded {
+  opacity: 0.55;
+}
+
+.mg-zones {
+  display: flex;
+  grid-column: 2;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  text-align: center;
+}
+
+.mg-error {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--danger);
+  font-size: var(--font-size-xs);
+}
+
+.mg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.mg-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.mg-legend svg {
+  width: 24px;
+  height: 8px;
+}

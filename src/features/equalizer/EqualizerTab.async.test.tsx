@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   importTargetCurve: vi.fn(),
   pickEqFilterFile: vi.fn(),
   runAutoEqBackend: vi.fn(),
+  calculateEqResponseBackend: vi.fn(),
   setEq: vi.fn(),
   setPeq: vi.fn(),
   rows: [] as RowProps[],
@@ -38,12 +39,9 @@ vi.mock("../../infrastructure/ipc/tauri", () => ({
   importTargetCurve: mocks.importTargetCurve,
   pickEqFilterFile: mocks.pickEqFilterFile,
   runAutoEqBackend: mocks.runAutoEqBackend,
+  calculateEqResponseBackend: mocks.calculateEqResponseBackend,
   setEq: mocks.setEq,
   setPeq: mocks.setPeq,
-}));
-vi.mock("./EqGraph", () => ({
-  default: () => null,
-  getTargetColor: () => ({ color: "", glowClass: "" }),
 }));
 vi.mock("./OnlineDbModal", () => ({
   default: () => null,
@@ -98,6 +96,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function choose(dropdown: string, option: string) {
+  fireEvent.click(screen.getByRole("button", { name: dropdown }));
+  fireEvent.click(screen.getByRole("option", { name: option }));
+}
+
 async function flushEffects() {
   await act(async () => {
     await Promise.resolve();
@@ -116,6 +119,7 @@ beforeEach(() => {
     curve("Measurement A"),
     curve("Measurement B"),
   ]);
+  mocks.calculateEqResponseBackend.mockResolvedValue(Array(360).fill(0));
   mocks.setEq.mockResolvedValue(undefined);
   mocks.setPeq.mockResolvedValue(undefined);
   useSettingsStore.setState({
@@ -133,6 +137,7 @@ beforeEach(() => {
     autoEqSmooth: "none",
     autoEqSteps: 3000,
     autoEqFilterCount: 10,
+    headphoneMatch: null,
   });
   useToastStore.setState({
     toasts: [],
@@ -159,15 +164,15 @@ describe("EqualizerTab AutoEQ async state", () => {
       peqBands: [band(100, 1)],
     });
 
-    render(<EqualizerTab isExpanded />);
+    render(<EqualizerTab view="advanced" />);
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Measurement B" }),
-      ).toBeTruthy(),
+        screen.getByRole("button", { name: "Headphone" }).textContent,
+      ).toBe("Measurement A"),
     );
 
     const autoEqButton = screen.getByRole("button", {
-      name: /^AutoEQ$/,
+      name: /^Match(ing…)?$/,
     }) as HTMLButtonElement;
     fireEvent.click(autoEqButton);
     expect(mocks.runAutoEqBackend).toHaveBeenCalledTimes(1);
@@ -176,12 +181,14 @@ describe("EqualizerTab AutoEQ async state", () => {
     fireEvent.click(autoEqButton);
     expect(mocks.runAutoEqBackend).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Measurement B" }));
-    fireEvent.click(screen.getByRole("button", { name: "Measurement A" }));
+    choose("Headphone", "Measurement B");
     await waitFor(() =>
       expect(
-        (screen.getByRole("button", { name: /^AutoEQ$/ }) as HTMLButtonElement)
-          .disabled,
+        (
+          screen.getByRole("button", {
+            name: /^Match(ing…)?$/,
+          }) as HTMLButtonElement
+        ).disabled,
       ).toBe(false),
     );
 
@@ -192,7 +199,7 @@ describe("EqualizerTab AutoEQ async state", () => {
     expect(useSettingsStore.getState().eqPreamp).toBe(0);
     expect(mocks.setPeq).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /^AutoEQ$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Match(ing…)?$/ }));
     expect(mocks.runAutoEqBackend).toHaveBeenCalledTimes(2);
     await act(async () => {
       second.resolve({
@@ -210,15 +217,10 @@ describe("EqualizerTab AutoEQ async state", () => {
       -3,
       toBackendBands(nextBands),
     );
-    expect(
-      useToastStore
-        .getState()
-        .toasts.some(
-          (toast) =>
-            toast.message.includes("Measurement B") &&
-            toast.message.includes("IE Target A"),
-        ),
-    ).toBe(true);
+    expect(useSettingsStore.getState().headphoneMatch).toMatchObject({
+      measurement: "Measurement B",
+      target: "IE Target A",
+    });
   });
 
   it("ignores an AutoEQ failure after the selected curves change", async () => {
@@ -232,15 +234,14 @@ describe("EqualizerTab AutoEQ async state", () => {
       selectedMeasurements: ["Measurement A"],
     });
 
-    render(<EqualizerTab isExpanded />);
+    render(<EqualizerTab view="advanced" />);
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Measurement B" }),
-      ).toBeTruthy(),
+        screen.getByRole("button", { name: "Headphone" }).textContent,
+      ).toBe("Measurement A"),
     );
-    fireEvent.click(screen.getByRole("button", { name: /^AutoEQ$/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Measurement B" }));
-    fireEvent.click(screen.getByRole("button", { name: "Measurement A" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Match(ing…)?$/ }));
+    choose("Headphone", "Measurement B");
 
     await act(async () => {
       request.reject(new Error("stale optimization failure"));
@@ -255,7 +256,7 @@ describe("EqualizerTab PEQ store synchronization", () => {
     useSettingsStore.setState({
       peqBands: [band(100), band(200), band(300)],
     });
-    render(<EqualizerTab isExpanded />);
+    render(<EqualizerTab view="advanced" />);
     await flushEffects();
 
     const initialRows = mocks.rows.slice(0, 3);
@@ -284,10 +285,10 @@ describe("EqualizerTab PEQ store synchronization", () => {
   });
 
   it("keeps rapid add actions in sync with the store", async () => {
-    render(<EqualizerTab isExpanded />);
+    render(<EqualizerTab view="advanced" />);
     await flushEffects();
 
-    const addButton = screen.getByTitle("Add new filter band");
+    const addButton = screen.getByRole("button", { name: "Add a filter" });
     act(() => {
       addButton.click();
       addButton.click();
@@ -305,29 +306,28 @@ describe("EqualizerTab PEQ store synchronization", () => {
 describe("EqualizerTab target curves", () => {
   it("offers delete for imported curves in every group but not bundled ones", async () => {
     mocks.deleteTargetCurve.mockResolvedValue(undefined);
-    mocks.getTargetCurves.mockResolvedValue([
-      curve("Diffuse Field"),
-      curve("Harman IE 2019"),
-      curve("Harman OE 2018"),
-      curve("My IE Target"),
-      curve("My OE Target"),
-      curve("PEQdB Diamond β"),
-    ]);
-    render(<EqualizerTab isExpanded />);
-    await screen.findByRole("button", { name: "Diffuse Field" });
+    const canDelete = {
+      "Diffuse Field": true,
+      "Harman IE 2019": false,
+      "Harman OE 2018": false,
+      "My OE Target": true,
+      "PEQdB Diamond β": false,
+      "My IE Target": true,
+    };
+    mocks.getTargetCurves.mockResolvedValue(Object.keys(canDelete).map(curve));
+    render(<EqualizerTab view="advanced" />);
+    await flushEffects();
 
-    const deletable = screen
-      .getAllByRole("button", { name: /^Delete target curve / })
-      .map((button) => button.getAttribute("aria-label"));
-    expect(deletable).toEqual([
-      "Delete target curve My IE Target",
-      "Delete target curve My OE Target",
-      "Delete target curve Diffuse Field",
-    ]);
+    const deleteButton = screen.getByRole("button", {
+      name: "Delete this target",
+    }) as HTMLButtonElement;
+    expect(deleteButton.disabled).toBe(true);
+    for (const [name, expected] of Object.entries(canDelete)) {
+      choose("Target", name);
+      expect(deleteButton.disabled, name).toBe(!expected);
+    }
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Delete target curve My IE Target" }),
-    );
+    fireEvent.click(deleteButton);
     fireEvent.click(screen.getByRole("button", { name: "Delete curve" }));
     await waitFor(() =>
       expect(mocks.deleteTargetCurve).toHaveBeenCalledWith("My IE Target"),
@@ -335,9 +335,18 @@ describe("EqualizerTab target curves", () => {
   });
 
   it("titles the band checkbox column by what a tick means", async () => {
-    render(<EqualizerTab isExpanded />);
+    render(<EqualizerTab view="advanced" />);
     await flushEffects();
     expect(screen.getByText("On")).toBeTruthy();
     expect(screen.queryByText("Bypass")).toBeNull();
+  });
+
+  it("offers no eleventh filter", async () => {
+    useSettingsStore.setState({
+      peqBands: Array.from({ length: 10 }, (_, i) => band(100 + i)),
+    });
+    render(<EqualizerTab view="advanced" />);
+    await flushEffects();
+    expect(screen.queryByRole("button", { name: "Add a filter" })).toBeNull();
   });
 });

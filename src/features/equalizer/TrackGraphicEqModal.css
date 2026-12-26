@@ -21,7 +21,7 @@
 .track-eq-popover {
   position: absolute;
   width: min(500px, calc(100vw - 24px));
-  max-height: min(580px, calc(100vh - 110px));
+  max-height: min(620px, calc(100vh - 110px));
   border: 1px solid var(--border-glass);
   border-radius: 20px;
   background: var(--bg-glass-heavy);
@@ -34,7 +34,7 @@
   transform: translateX(-50%);
   animation: track-eq-enter 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   pointer-events: auto;
-  overflow: hidden;
+  overflow: hidden auto;
 }
 
 .track-eq-header,
@@ -273,131 +273,17 @@
   background: var(--bg-hover);
 }
 
-.track-eq-board-scroll {
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
 .track-eq-board {
-  position: relative;
-  width: 100%;
-  min-width: 420px;
-  max-width: none;
-  box-sizing: border-box;
-  gap: 2px;
-  padding: 12px 8px 10px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  overflow: visible;
-}
-
-.track-eq-board::before {
-  content: "";
-  position: absolute;
-  inset: 36px 8px auto;
-  height: 106px;
-  border-block: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  pointer-events: none;
-}
-
-.track-eq-board > .eq-band,
-.track-eq-board > .eq-board-divider {
-  position: relative;
-  z-index: var(--z-local-content);
-}
-
-.track-eq-board .eq-vslider {
-  width: 20px;
-  height: 124px;
-}
-
-.track-eq-board .eq-band {
-  gap: 5px;
-}
-
-.track-eq-board .eq-vslider-track,
-.track-eq-board .eq-vslider-fill {
-  width: 4px;
-}
-
-.track-eq-board .eq-vslider-mark {
-  position: absolute;
-  left: 50%;
-  width: 18px;
-  height: 1px;
-  transform: translateX(-50%);
-  background: var(--border-hover);
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-.track-eq-board .eq-vslider-track,
-.track-eq-board .eq-vslider-fill,
-.track-eq-board .eq-vslider-thumb {
-  z-index: var(--z-local-content);
-}
-
-.track-eq-board .eq-vslider-center {
-  width: 9px;
-}
-
-.track-eq-board .eq-vslider-thumb {
-  width: 13px;
-  height: 13px;
-}
-
-.track-eq-board .eq-board-divider {
-  margin: 26px 2px 28px;
-}
-
-.track-eq-db-scale {
+  /* Shrinks in short windows so Save stays in view. */
+  --geq-height: clamp(110px, calc(100vh - 558px), 170px);
   display: flex;
-  flex: 0 0 34px;
   flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-end;
-  height: 106px;
-  margin: 36px 2px 28px 0;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  gap: 10px;
+  padding: 12px 12px 12px 4px;
 }
 
-.track-eq-db-scale span {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 10px;
-}
-
-.track-eq-db-scale i {
-  display: block;
-  width: 5px;
-  height: 1px;
-  background: var(--border-hover);
-}
-
-.track-eq-db-scale .is-zero {
-  color: var(--text-secondary);
-  font-weight: var(--font-weight-semibold);
-}
-
-.track-eq-board .eq-num {
-  max-width: 30px;
-  padding: 2px 0;
-  border-color: transparent;
-  background: color-mix(in srgb, var(--bg-elevated) 54%, transparent);
-}
-
-.track-eq-board .eq-num:focus {
-  border-color: var(--border-accent);
-  background: var(--bg-elevated);
-}
-
-.track-eq-board-divider {
-  margin-inline: 6px;
+.track-eq-board .eq-preamp {
+  padding-left: 12px;
 }
 
 .track-eq-actions {

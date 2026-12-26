@@ -2,29 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { Download, Loader2, Plus, Search, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  addHeadphoneMeasurement,
-  type TargetCurve,
-} from "../../infrastructure/ipc/tauri";
+import { useEffect, useRef, useState } from "react";
+import type { TargetCurve } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import { useToastStore } from "../../shared/state/toastStore";
-import { notifyActionFailure } from "../../shared/utils/actionFeedback";
-import {
-  clearCachedDatabase,
-  downloadDatabase,
-  fetchManifest,
-  isDatabaseDownloaded,
-  loadDeviceCurvePoints,
-  type OnlineDevice,
-} from "./onlineDb";
+import type { OnlineDevice } from "./onlineDb";
+import { MAX_RESULTS, useHeadphoneDatabase } from "./useHeadphoneDatabase";
 // This window shares the search dialog's layout, and may open before Search.
 import "../search/SearchModal.css";
 import "./OnlineDbModal.css";
-
-const MAX_RESULTS = 50;
 
 interface Props {
   isOpen: boolean;
@@ -37,89 +25,22 @@ export default function OnlineDbModal({
   onClose,
   onMeasurementAdded,
 }: Props) {
-  const [downloaded, setDownloaded] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [manifest, setManifest] = useState<OnlineDevice[]>([]);
-  const [loadingManifest, setLoadingManifest] = useState(false);
+  const {
+    downloaded,
+    isDownloading,
+    progress,
+    devices,
+    loadingDevices,
+    importingId,
+    download,
+    clear,
+    importDevice,
+    search,
+  } = useHeadphoneDatabase(isOpen);
   const [searchQuery, setSearchQuery] = useState("");
-  const [importingId, setImportingId] = useState<string | null>(null);
   const [isClearCacheConfirmOpen, setIsClearCacheConfirmOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const downloadAbortRef = useRef<AbortController | null>(null);
-  const downloadRequestIdRef = useRef(0);
-  const manifestRequestIdRef = useRef(0);
-  const isMountedRef = useRef(true);
-  const isOpenRef = useRef(isOpen);
-  isOpenRef.current = isOpen;
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isOpen) {
-      downloadRequestIdRef.current += 1;
-      downloadAbortRef.current?.abort();
-      downloadAbortRef.current = null;
-      manifestRequestIdRef.current += 1;
-      setIsDownloading(false);
-      setLoadingManifest(false);
-      return;
-    }
-    return () => {
-      downloadAbortRef.current?.abort();
-      downloadAbortRef.current = null;
-      manifestRequestIdRef.current += 1;
-    };
-  }, [isOpen]);
-
-  const loadManifest = useCallback(async (): Promise<boolean> => {
-    const requestId = ++manifestRequestIdRef.current;
-    setLoadingManifest(true);
-    try {
-      const devices = await fetchManifest();
-      if (
-        requestId !== manifestRequestIdRef.current ||
-        !(isMountedRef.current && isOpenRef.current)
-      )
-        return false;
-      setManifest(devices);
-      return true;
-    } catch (err) {
-      if (
-        requestId !== manifestRequestIdRef.current ||
-        !(isMountedRef.current && isOpenRef.current)
-      )
-        return false;
-      console.error("Failed to load search manifest:", err);
-      notifyActionFailure(err, "Failed to load search manifest");
-      return false;
-    } finally {
-      if (requestId === manifestRequestIdRef.current) {
-        setLoadingManifest(false);
-      }
-    }
-  }, []);
-
-  const checkDatabase = useCallback(async () => {
-    const isDbDownloaded = await isDatabaseDownloaded();
-    if (!(isMountedRef.current && isOpenRef.current)) return;
-    setDownloaded(isDbDownloaded);
-    if (isDbDownloaded) {
-      void loadManifest();
-    }
-  }, [loadManifest]);
-
-  useEffect(() => {
-    if (isOpen) {
-      void checkDatabase();
-    }
-  }, [isOpen, checkDatabase]);
 
   useEffect(() => {
     if (isOpen && downloaded) {
@@ -130,108 +51,21 @@ export default function OnlineDbModal({
 
   if (!isOpen) return null;
 
-  const handleDownload = async () => {
-    downloadAbortRef.current?.abort();
-    const controller = new AbortController();
-    downloadAbortRef.current = controller;
-    const requestId = ++downloadRequestIdRef.current;
-    setIsDownloading(true);
-    setProgress(0);
-    try {
-      await downloadDatabase(
-        (percent) => {
-          if (
-            requestId === downloadRequestIdRef.current &&
-            !controller.signal.aborted
-          ) {
-            setProgress(percent);
-          }
-        },
-        { signal: controller.signal },
-      );
-      if (
-        controller.signal.aborted ||
-        requestId !== downloadRequestIdRef.current
-      )
-        return;
-      setDownloaded(true);
-      const manifestLoaded = await loadManifest();
-      if (
-        controller.signal.aborted ||
-        requestId !== downloadRequestIdRef.current ||
-        !(isMountedRef.current && isOpenRef.current)
-      ) {
-        return;
-      }
-      if (!manifestLoaded) return;
-      useToastStore
-        .getState()
-        .addToast("Database downloaded successfully", "success");
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        requestId !== downloadRequestIdRef.current
-      ) {
-        return;
-      }
-      console.error(err);
-      notifyActionFailure(err, "Failed to download database");
-    } finally {
-      if (requestId === downloadRequestIdRef.current) {
-        if (downloadAbortRef.current === controller) {
-          downloadAbortRef.current = null;
-        }
-        setIsDownloading(false);
-      }
-    }
-  };
-
   const handleClearCache = async () => {
     setIsClearCacheConfirmOpen(false);
-    try {
-      await clearCachedDatabase();
-      setDownloaded(false);
-      setManifest([]);
-      setSearchQuery("");
-      useToastStore
-        .getState()
-        .addToast("Cache cleared successfully", "success");
-    } catch (err) {
-      console.error(err);
-      notifyActionFailure(err, "Failed to clear cache");
-    }
+    if (await clear()) setSearchQuery("");
   };
 
-  const handleImport = async (dev: OnlineDevice) => {
-    setImportingId(dev.id);
-    try {
-      const points = await loadDeviceCurvePoints(dev.id);
-      const name = `${dev.brand} ${dev.name} (${dev.source})`;
-      onMeasurementAdded(await addHeadphoneMeasurement(name, points));
-      useToastStore
-        .getState()
-        .addToast(`Imported ${dev.brand} ${dev.name}`, "success");
-    } catch (err) {
-      console.error(err);
-      notifyActionFailure(err, "Failed to import curve");
-    } finally {
-      setImportingId(null);
-    }
+  const handleImport = async (device: OnlineDevice) => {
+    const curve = await importDevice(device);
+    if (!curve) return;
+    onMeasurementAdded(curve);
+    useToastStore
+      .getState()
+      .addToast(`Imported ${device.brand} ${device.name}`, "success");
   };
 
-  const searchTokens = searchQuery
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  const filteredDevices =
-    searchTokens.length === 0
-      ? []
-      : manifest.filter((dev) => {
-          const full = `${dev.brand} ${dev.name} ${dev.source}`.toLowerCase();
-          return searchTokens.every((token) => full.includes(token));
-        });
-
+  const filteredDevices = search(searchQuery);
   const displayDevices = filteredDevices.slice(0, MAX_RESULTS);
 
   return (
@@ -320,14 +154,14 @@ export default function OnlineDbModal({
               <button
                 type="button"
                 className="online-db-download-btn"
-                onClick={handleDownload}
+                onClick={download}
               >
                 <Download size={16} />
                 <span>Download Database</span>
               </button>
             )}
           </div>
-        ) : loadingManifest ? (
+        ) : loadingDevices ? (
           <div className="empty-state">
             <Loader2 className="animate-spin" size={24} />
             <p>Loading database manifest...</p>
@@ -340,7 +174,7 @@ export default function OnlineDbModal({
                 style={{ padding: "var(--space-xxl) 0" }}
               >
                 <p>
-                  Type above to search over {manifest.length} headphone and IEM
+                  Type above to search over {devices.length} headphone and IEM
                   curves
                 </p>
               </div>

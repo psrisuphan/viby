@@ -50,6 +50,23 @@ export interface PeqBand {
   q: number; // 0.1–10
 }
 
+/**
+ * The last successful headphone match. It still describes what is playing only
+ * while the filters and preamp are unchanged (see `isHeadphoneMatchActive`).
+ */
+export interface HeadphoneMatch {
+  measurement: string;
+  target: string;
+  preamp: number;
+  bands: PeqBand[];
+  /** What was playing before the first match, for Undo. */
+  previous: {
+    eqMode: "graphic" | "parametric";
+    eqPreamp: number;
+    peqBands: PeqBand[];
+  };
+}
+
 export type AutoEqConfig = "standard" | "precise";
 export type AutoEqSmooth = "ie" | "oe" | "none";
 
@@ -104,6 +121,21 @@ const DEFAULT_PEQ_BANDS: PeqBand[] = [
   { enabled: true, filterType: 0, freq: 16000, gain: 0, q: 1.0 },
   { enabled: true, filterType: 2, freq: 18000, gain: 0, q: 0.707 },
 ];
+
+export function isHeadphoneMatchActive(
+  state: Pick<
+    SettingsState,
+    "eqMode" | "eqPreamp" | "peqBands" | "headphoneMatch"
+  >,
+): boolean {
+  const match = state.headphoneMatch;
+  return (
+    !!match &&
+    state.eqMode === "parametric" &&
+    state.eqPreamp === match.preamp &&
+    JSON.stringify(state.peqBands) === JSON.stringify(match.bands)
+  );
+}
 
 interface SettingsState {
   closeToTray: boolean;
@@ -184,6 +216,7 @@ interface SettingsState {
   autoEqSteps: number;
   setAutoEqSteps: (value: number) => void;
   autoEqFilterCount: number;
+  headphoneMatch: HeadphoneMatch | null;
   setAutoEqFilterCount: (value: number) => void;
 }
 
@@ -466,6 +499,7 @@ export const useSettingsStore = create<SettingsState>()(
         setAutoEqSteps: (value) =>
           set({ autoEqSteps: Math.max(1, Math.min(10000, Math.round(value))) }),
         autoEqFilterCount: 10,
+        headphoneMatch: null,
         setAutoEqFilterCount: (value) =>
           set({
             autoEqFilterCount: Math.max(1, Math.min(10, Math.round(value))),
