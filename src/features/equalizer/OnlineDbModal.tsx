@@ -3,7 +3,10 @@
 
 import { Download, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { addHeadphoneMeasurement } from "../../infrastructure/ipc/tauri";
+import {
+  addHeadphoneMeasurement,
+  type TargetCurve,
+} from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
@@ -17,12 +20,16 @@ import {
   loadDeviceCurvePoints,
   type OnlineDevice,
 } from "./onlineDb";
+// This window shares the search dialog's layout, and may open before Search.
+import "../search/SearchModal.css";
 import "./OnlineDbModal.css";
+
+const MAX_RESULTS = 50;
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  onMeasurementAdded: () => void;
+  onMeasurementAdded: (curve: TargetCurve) => void;
 }
 
 export default function OnlineDbModal({
@@ -200,8 +207,7 @@ export default function OnlineDbModal({
     try {
       const points = await loadDeviceCurvePoints(dev.id);
       const name = `${dev.brand} ${dev.name} (${dev.source})`;
-      await addHeadphoneMeasurement(name, points);
-      onMeasurementAdded();
+      onMeasurementAdded(await addHeadphoneMeasurement(name, points));
       useToastStore
         .getState()
         .addToast(`Imported ${dev.brand} ${dev.name}`, "success");
@@ -222,11 +228,11 @@ export default function OnlineDbModal({
     searchTokens.length === 0
       ? []
       : manifest.filter((dev) => {
-          const full = `${dev.brand} ${dev.name}`.toLowerCase();
+          const full = `${dev.brand} ${dev.name} ${dev.source}`.toLowerCase();
           return searchTokens.every((token) => full.includes(token));
         });
 
-  const displayDevices = filteredDevices.slice(0, 50);
+  const displayDevices = filteredDevices.slice(0, MAX_RESULTS);
 
   return (
     <AccessibleDialog
@@ -384,6 +390,12 @@ export default function OnlineDbModal({
                       </div>
                     ))}
                   </div>
+                  {filteredDevices.length > MAX_RESULTS && (
+                    <p className="online-db-more" role="status">
+                      Showing {MAX_RESULTS} of {filteredDevices.length} matches.
+                      Type more to narrow the list.
+                    </p>
+                  )}
                 </div>
               </div>
             )}

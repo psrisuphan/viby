@@ -183,36 +183,31 @@ export function useEqualizerEngine() {
     );
   };
 
+  const addMeasurement = (newCurve: TargetCurve) => {
+    const curve: TargetCurve = {
+      name: newCurve.name,
+      points: normalizeEqCurveAt1k(newCurve.points),
+    };
+    measurementMutationsRef.current.set(curve.name, {
+      seq: ++measurementMutationSeqRef.current,
+      curve,
+    });
+    setMeasurements((prev) => {
+      const next = [...prev.filter((t) => t.name !== curve.name), curve];
+      next.sort((a, b) => a.name.localeCompare(b.name));
+      return next;
+    });
+    setSelectedMeasurements((prev) => [
+      ...prev.filter((name) => name !== curve.name),
+      curve.name,
+    ]);
+  };
+
   const handleImportMeasurement = async () => {
     try {
       const newCurve = await importHeadphoneMeasurement();
       if (!newCurve) return;
-
-      const points = normalizeEqCurveAt1k(newCurve.points);
-
-      const curveWithPoints: TargetCurve = {
-        name: newCurve.name,
-        points,
-      };
-
-      measurementMutationsRef.current.set(curveWithPoints.name, {
-        seq: ++measurementMutationSeqRef.current,
-        curve: curveWithPoints,
-      });
-
-      setMeasurements((prev) => {
-        const next = [
-          ...prev.filter((t) => t.name !== curveWithPoints.name),
-          curveWithPoints,
-        ];
-        next.sort((a, b) => a.name.localeCompare(b.name));
-        return next;
-      });
-
-      setSelectedMeasurements((prev) => [
-        ...prev.filter((name) => name !== curveWithPoints.name),
-        curveWithPoints.name,
-      ]);
+      addMeasurement(newCurve);
       useToastStore
         .getState()
         .addToast(
@@ -475,7 +470,13 @@ export function useEqualizerEngine() {
       if (!selected) return;
       const parsed = parseAutoEqFilters(selected.content);
 
+      const unsupported = [...new Set(parsed.unsupportedTypes)].join(", ");
       if (parsed.bands.length === 0) {
+        if (unsupported) {
+          throw new Error(
+            `Viby can't play these filter types: ${unsupported}.`,
+          );
+        }
         throw new Error("No valid filters found in the file.");
       }
 
@@ -511,6 +512,16 @@ export function useEqualizerEngine() {
         return;
       }
 
+      const skipped = parsed.unsupportedTypes.length;
+      if (skipped > 0) {
+        notifyActionFailure(
+          new Error(
+            `Imported ${parsed.bands.length} from ${selected.name}, but left out ${skipped} that Viby can't play: ${unsupported}. The result won't match the file.`,
+          ),
+          "Some EQ filters weren't imported.",
+        );
+        return;
+      }
       useToastStore
         .getState()
         .addToast(
@@ -697,6 +708,7 @@ export function useEqualizerEngine() {
     autoEqRunning,
     toggleTarget,
     toggleMeasurement,
+    addMeasurement,
     handleImportMeasurement,
     handleDeleteMeasurement,
     handleImportTarget,
