@@ -78,7 +78,7 @@ walkdir = "2"
 math-iir-fir = "=0.5.30"
 
 # High-quality audio resampling for oversampling EQ
-rubato = "0.14"
+rubato = "5.1"
 
 # Ergonomic error type derivation
 thiserror = "1"
