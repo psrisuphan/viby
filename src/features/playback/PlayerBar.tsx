@@ -55,6 +55,7 @@ function PlayerProgressBar({
   const jumpId = usePlaybackProgressStore((s) => s.jumpId);
   const seekPercent = usePlaybackProgressStore((s) => s.seekPercent);
   const setSeekPercent = usePlaybackProgressStore((s) => s.setSeekPercent);
+  const markJump = usePlaybackProgressStore((s) => s.markJump);
   const smoothProgress =
     isPlaying && !prefersReducedMotion && !reduceVisualEffects;
   const visualPositionSecs = smoothProgress
@@ -69,6 +70,16 @@ function PlayerProgressBar({
 
   const seekPreviewTimerRef = useRef<TimeoutRef["current"]>(null);
   useEffect(() => () => clearRestartableTimeout(seekPreviewTimerRef), []);
+
+  // Updates can continue while the page is hidden, but WebKit freezes the
+  // animation and would resume it from the last position it drew.
+  useEffect(() => {
+    const jumpOnReturn = () => {
+      if (document.visibilityState === "visible") markJump();
+    };
+    document.addEventListener("visibilitychange", jumpOnReturn);
+    return () => document.removeEventListener("visibilitychange", jumpOnReturn);
+  }, [markJump]);
 
   const handleSeekChange = (seconds: number) => {
     clearRestartableTimeout(seekPreviewTimerRef);

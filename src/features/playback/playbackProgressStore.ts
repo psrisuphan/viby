@@ -16,6 +16,8 @@ interface PlaybackProgressState {
     generation: number,
     sequence: number,
   ) => void;
+  /** Redraw at the current position without animating from the last one. */
+  markJump: () => void;
   setSeekPercent: (percent: number | null) => void;
 }
 
@@ -50,6 +52,7 @@ export const usePlaybackProgressStore = create<PlaybackProgressState>(
           jumpId: jumped ? state.jumpId + 1 : state.jumpId,
         };
       }),
+    markJump: () => set((state) => ({ jumpId: state.jumpId + 1 })),
     setSeekPercent: (seekPercent) => set({ seekPercent }),
   }),
 );
