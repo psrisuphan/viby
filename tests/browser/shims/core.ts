@@ -4,6 +4,7 @@ import type {
   SearchResults,
   TopArtist,
 } from "../../../src/shared/types";
+import { eqResponse, fakeAutoEq } from "./eqMath";
 
 type InvokeArgs = Record<string, unknown> | undefined;
 
@@ -107,7 +108,6 @@ const noopResults = {
     artists: mockArtists,
   } as SearchResults,
   get_track_artwork: null,
-  run_autoeq: { bands: [], preamp: 0, loss: 0, maxResponseDb: 0 },
   import_target_curve: { name: "", points: [] as [number, number][] },
   import_headphone_measurement: { name: "", points: [] as [number, number][] },
   create_playlist: {
@@ -287,8 +287,24 @@ export async function invoke<T = unknown>(
   }
 
   if (command === "calculate_eq_response") {
-    const request = _args?.request as { frequencies?: number[] } | undefined;
-    return (request?.frequencies?.map(() => 0) ?? []) as T;
+    return eqResponse(
+      (_args?.request ?? {}) as Parameters<typeof eqResponse>[0],
+    ) as T;
+  }
+  if (command === "run_autoeq") {
+    const args = _args as {
+      measurement: Parameters<typeof fakeAutoEq>[0];
+      target: Parameters<typeof fakeAutoEq>[1];
+      bandsToOptimize: unknown[];
+    };
+    return fakeAutoEq(
+      args.measurement,
+      args.target,
+      args.bandsToOptimize.length,
+    ) as T;
+  }
+  if (command === "add_headphone_measurement") {
+    return { name: _args?.name, points: _args?.points } as T;
   }
 
   switch (command) {
@@ -310,7 +326,6 @@ export async function invoke<T = unknown>(
     case "is_gnome_desktop":
     case "search":
     case "get_track_artwork":
-    case "run_autoeq":
     case "import_target_curve":
     case "import_headphone_measurement":
     case "create_playlist":
