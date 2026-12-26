@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://psrisuphan.github.io/viby/"><b>See it in action</b></a>
   &nbsp;·&nbsp;
+  <a href="#install">Install</a> ·
   <a href="#getting-started">Build it</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/psrisuphan/viby/issues/new?labels=bug&template=bug-report.md">Report a bug</a>
@@ -93,9 +94,19 @@ Use <kbd>⌘</kbd> on macOS and <kbd>Ctrl</kbd> on Windows and Linux.
 | <kbd>⌘ / Ctrl</kbd> <kbd>Shift</kbd> <kbd>→</kbd> or <kbd>←</kbd> | Skip 5 seconds forward or back |
 | <kbd>⌘ / Ctrl</kbd> <kbd>↑</kbd> or <kbd>↓</kbd> | Volume up or down |
 
+## Install
+
+Download Viby from [GitHub Releases](https://github.com/psrisuphan/viby/releases/latest):
+
+- **macOS** (Apple silicon): `.dmg`
+- **Windows** (64-bit): `.exe` or `.msi`
+- **Linux** (x86_64): `.deb`, `.rpm` or `.AppImage`
+
+The installers aren't signed, so your system will warn you the first time you open Viby. The [install guide](docs/installing.md) shows what to do on each system.
+
 ## Getting started
 
-There's no packaged release yet, so for now you build Viby yourself.
+To build Viby yourself, you need the following.
 
 ### Prerequisites
 
