@@ -21,6 +21,9 @@ use rubato::{
 // ── Block size for oversampled processing (input frames per channel) ─────────
 const OVERSAMPLED_BLOCK_SIZE: usize = 256;
 
+/// Most bands an update can hold back while the preamp falls.
+pub(crate) const MAX_BANDS: usize = 10;
+
 // Apple Music stores EQ gains in centi-dB steps. Keep the runtime preamp on
 // the same grid, then apply a small zero-latency safety knee at the output.
 const DB_STEP: f64 = 0.01;
@@ -167,8 +170,8 @@ impl FilterState {
     /// Retune a running filter to `band`, keeping its delay state so the output
     /// stays continuous. Returns false, leaving the filter untouched, when it
     /// must be replaced by a clean one instead: the topology, filter type or
-    /// sample rate differs, or the jump is so large that the old state would
-    /// ring louder than a clean start.
+    /// sample rate differs, or the change would make the old state louder than a
+    /// clean start.
     fn retune(&mut self, topology: Topology, band: &BandConfig, sample_rate: f64) -> bool {
         let kind = BandType::from_u8(band.filter_type);
         let (freq, gain_db, q) = (band.freq, band.gain_db, band.q.max(0.01));
@@ -178,7 +181,13 @@ impl FilterState {
         match (self, topology) {
             (FilterState::Biquad(b), Topology::Tdf2) => {
                 let filter_type = kind.to_biquad_filter_type();
-                if b.filter_type != filter_type || b.srate != sample_rate || !within_octave(b.freq)
+                // A narrower band rings longer on the same state, so a large Q
+                // increase turns it into a thump.
+                let q_jump = q > b.q * 2.0;
+                if b.filter_type != filter_type
+                    || b.srate != sample_rate
+                    || !within_octave(b.freq)
+                    || q_jump
                 {
                     return false;
                 }
@@ -187,16 +196,25 @@ impl FilterState {
             }
             (FilterState::Svf(s), Topology::Svf) => {
                 let filter_type = kind.to_svf_filter_type();
-                // SVF gain scales the output mix directly, so it steps by the
-                // gain delta. A clean start steps by the old gain: use it when
-                // that is smaller (it is silent when leaving 0 dB).
-                let uses_gain = !matches!(kind, BandType::LowPass | BandType::HighPass);
+                // Peak and low-shelf gain scales the output mix directly, so it
+                // steps by the gain delta. A clean start passes the input
+                // through and steps by the old gain: use it when that is
+                // smaller (it is silent when leaving 0 dB). A clean high shelf
+                // instead starts with the new gain on the whole signal, so it
+                // clicks even when leaving 0 dB and must keep its state.
+                let clean_start_passes_input =
+                    matches!(kind, BandType::Peaking | BandType::LowShelf);
                 let clean_start_steps_less =
-                    uses_gain && (gain_db - s.gain_db).abs() > s.gain_db.abs();
+                    clean_start_passes_input && (gain_db - s.gain_db).abs() > s.gain_db.abs();
+                // The mix scales the stored band-pass state by 1/Q, so lowering
+                // Q amplifies it by old Q / new Q. Up to 2x that still steps
+                // less than a clean start.
+                let q_drop = q < s.q * 0.5;
                 if s.filter_type != filter_type
                     || s.sample_rate != sample_rate
                     || !within_octave(s.freq)
                     || clean_start_steps_less
+                    || q_drop
                 {
                     return false;
                 }
@@ -236,6 +254,35 @@ pub struct BandConfig {
     pub freq: f64,
     pub gain_db: f64,
     pub q: f64,
+}
+
+/// Bands waiting for a falling preamp, stored inline so that holding them back
+/// never allocates on the audio thread.
+struct PendingBands {
+    bands: [BandConfig; MAX_BANDS],
+    len: usize,
+}
+
+impl PendingBands {
+    /// Returns `None` when there are more than `MAX_BANDS` bands.
+    fn new(bands: &[BandConfig]) -> Option<Self> {
+        const UNUSED: BandConfig = BandConfig {
+            enabled: false,
+            filter_type: 0,
+            freq: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        };
+        let mut pending = Self {
+            bands: [UNUSED; MAX_BANDS],
+            len: bands.len(),
+        };
+        pending
+            .bands
+            .get_mut(..bands.len())?
+            .clone_from_slice(bands);
+        Some(pending)
+    }
 }
 
 // ── Preamp ramp ──────────────────────────────────────────────────────────────
@@ -283,6 +330,10 @@ impl GainRamp {
         }
     }
 
+    fn is_falling(&self) -> bool {
+        self.target < self.current
+    }
+
     fn finish(&mut self) {
         self.current = self.target;
         self.frames_left = 0;
@@ -309,6 +360,8 @@ pub struct DspEngine {
     filters: Vec<Vec<Option<FilterState>>>,
     /// Linear pre-amp gain applied before the filter bank.
     preamp: GainRamp,
+    /// Latest bands, held back until the falling preamp has made room for them.
+    pending_bands: Option<PendingBands>,
 
     // ── Oversampling pipeline (only used when oversampling > 1) ──
     /// Upsamplers, one per channel.
@@ -350,6 +403,7 @@ impl DspEngine {
             topology,
             filters: Vec::new(),
             preamp: GainRamp::new(1.0),
+            pending_bands: None,
             upsamplers: Vec::new(),
             downsamplers: Vec::new(),
             block_input: Vec::new(),
@@ -392,18 +446,21 @@ impl DspEngine {
         self.channels = ch;
         self.update_filters(0, &[]); // identity filters
         self.rebuild_resamplers_or_fallback();
+        self.flush_buffers();
     }
 
-    /// Set oversampling ratio (1, 2, or 4). Rebuilds resamplers.
-    pub fn set_oversampling(&mut self, ratio: u8) {
+    /// Set oversampling ratio (1, 2, or 4). Rebuilds resamplers and returns
+    /// true when the ratio changed.
+    pub fn set_oversampling(&mut self, ratio: u8) -> bool {
         let ratio = ratio.clamp(1, 4);
         if self.oversampling == ratio {
-            return;
+            return false;
         }
         self.oversampling = ratio;
         self.rebuild_resamplers_or_fallback();
         // Clear any buffered data when changing oversampling.
         self.flush_buffers();
+        true
     }
 
     /// Set topology (TDF2 or SVF). The next `recompute()` call will rebuild
@@ -423,8 +480,33 @@ impl DspEngine {
     /// Recompute filter coefficients from band configurations.
     /// Call this when EQ parameters change. Running filters are retuned in
     /// place where possible, so live changes stay continuous and do not allocate.
+    ///
+    /// Set the preamp first: while it is falling, the bands wait for it to
+    /// land, so a boost never plays before the cut that makes room for it.
     pub fn recompute(&mut self, bands: &[BandConfig]) {
-        self.update_filters(self.channels, bands);
+        self.pending_bands = if self.preamp.is_falling() {
+            PendingBands::new(bands)
+        } else {
+            None
+        };
+        if self.pending_bands.is_none() {
+            self.update_filters(self.channels, bands);
+        }
+    }
+
+    fn apply_pending_bands(&mut self) {
+        if let Some(pending) = self.pending_bands.take() {
+            self.update_filters(self.channels, &pending.bands[..pending.len]);
+        }
+    }
+
+    /// Advance the preamp glide by one frame at the filter rate.
+    #[inline]
+    fn begin_frame(&mut self) {
+        self.preamp.advance();
+        if self.pending_bands.is_some() && !self.preamp.is_falling() {
+            self.apply_pending_bands();
+        }
     }
 
     // ── Processing ───────────────────────────────────────────────────────────
@@ -434,7 +516,7 @@ impl DspEngine {
     #[inline]
     pub fn process_sample(&mut self, channel: usize, sample: f64) -> f64 {
         if channel == 0 {
-            self.preamp.advance();
+            self.begin_frame();
         }
         let mut y = sample * self.preamp.current;
         if channel < self.filters.len() {
@@ -583,31 +665,23 @@ impl DspEngine {
         up_n = up_n.min(self.up_scratch.first().map_or(0, Vec::len));
 
         // 2. Apply preamp + filters at the oversampled rate.
-        {
-            let Self {
-                filters,
-                up_scratch,
-                preamp,
-                channels,
-                ..
-            } = self;
-            for sample_idx in 0..up_n {
-                preamp.advance();
-                for ch in 0..*channels {
-                    let Some(samples) = up_scratch.get_mut(ch) else {
-                        continue;
-                    };
-                    let Some(sample) = samples.get_mut(sample_idx) else {
-                        continue;
-                    };
-                    let mut y = *sample * preamp.current;
-                    if let Some(bank) = filters.get_mut(ch) {
-                        for filter in bank.iter_mut().flatten() {
-                            y = filter.process(y);
-                        }
+        for sample_idx in 0..up_n {
+            self.begin_frame();
+            let gain = self.preamp.current;
+            for ch in 0..channels {
+                let Some(samples) = self.up_scratch.get_mut(ch) else {
+                    continue;
+                };
+                let Some(sample) = samples.get_mut(sample_idx) else {
+                    continue;
+                };
+                let mut y = *sample * gain;
+                if let Some(bank) = self.filters.get_mut(ch) {
+                    for filter in bank.iter_mut().flatten() {
+                        y = filter.process(y);
                     }
-                    *sample = limit_peak(y);
                 }
+                *sample = limit_peak(y);
             }
         }
 
@@ -748,9 +822,11 @@ impl DspEngine {
         self.input_finished = false;
     }
 
-    /// Flush internal buffers and filter state (e.g., after seeking).
+    /// Flush internal buffers and filter state (e.g., after seeking). The latest
+    /// preamp and bands are in force afterwards, with nothing left to glide.
     pub fn flush_buffers(&mut self) {
         self.preamp.finish();
+        self.apply_pending_bands();
         self.reset_pipeline_state();
         for resampler in self.upsamplers.iter_mut() {
             resampler.reset();
@@ -775,7 +851,8 @@ impl DspEngine {
     fn update_filters(&mut self, channels: usize, bands: &[BandConfig]) {
         let fs = self.filter_sample_rate();
         let topology = self.topology;
-        self.filters.resize_with(channels, Vec::new);
+        self.filters
+            .resize_with(channels, || Vec::with_capacity(MAX_BANDS));
         for bank in &mut self.filters {
             bank.resize_with(bands.len(), || None);
             for (slot, band) in bank.iter_mut().zip(bands) {

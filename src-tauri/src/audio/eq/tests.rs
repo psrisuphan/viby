@@ -23,6 +23,9 @@ impl Source for TestSource {
     fn total_duration(&self) -> Option<Duration> {
         None
     }
+    fn try_seek(&mut self, _pos: Duration) -> Result<(), rodio::source::SeekError> {
+        Ok(())
+    }
 }
 
 fn rms_at_1k(gain_db: f32, enabled: bool) -> f32 {
@@ -428,4 +431,149 @@ fn new_source_starts_at_the_configured_preamp() {
     );
     let expected = 0.5 * 10f32.powf(-6.0 / 20.0);
     assert!((eq.next().unwrap() - expected).abs() < 1.0e-6);
+}
+
+/// A constant input makes the preamp directly readable from the output.
+const LEVEL: f32 = 0.1;
+
+fn constant_source(params: &Arc<EqParams>, sr: u32) -> EqSource<TestSource> {
+    let source = TestSource {
+        data: vec![LEVEL; 20_000].into_iter(),
+        sr,
+    };
+    EqSource::new(source, Arc::clone(params))
+}
+
+fn boosted_1k() -> [f32; BAND_COUNT] {
+    let mut gains = [0.0; BAND_COUNT];
+    gains[5] = 12.0;
+    gains
+}
+
+fn take(eq: &mut EqSource<TestSource>, count: usize) -> Vec<f32> {
+    (0..count).filter_map(|_| eq.next()).collect()
+}
+
+/// Output of a source that has had the current settings from the start.
+fn fresh_output(params: &Arc<EqParams>, sr: u32) -> Vec<f32> {
+    take(&mut constant_source(params, sr), 2000)
+}
+
+#[test]
+fn enabling_glides_from_the_bypassed_level() {
+    // The EQ is either switched off during playback or off from the start.
+    for starts_enabled in [true, false] {
+        for preamp_db in [-6.0f32, 6.0] {
+            let params = Arc::new(EqParams::new());
+            params.set(starts_enabled, -12.0, [0.0; BAND_COUNT]);
+            let mut eq = constant_source(&params, 48_000);
+            take(&mut eq, RECHECK_INTERVAL as usize);
+            params.set(false, -12.0, [0.0; BAND_COUNT]);
+            take(&mut eq, RECHECK_INTERVAL as usize);
+            params.set(false, preamp_db, [0.0; BAND_COUNT]);
+            assert_eq!(take(&mut eq, RECHECK_INTERVAL as usize)[255], LEVEL);
+
+            params.set(true, preamp_db, [0.0; BAND_COUNT]);
+            let out = take(&mut eq, RECHECK_INTERVAL as usize);
+            assert!(
+                (out[0] - LEVEL).abs() < LEVEL * 0.01,
+                "enabling at {preamp_db} dB jumped from {LEVEL} to {}",
+                out[0]
+            );
+            let target = LEVEL * 10f32.powf(preamp_db / 20.0);
+            assert!((out[255] - target).abs() < 1.0e-6);
+        }
+    }
+}
+
+#[test]
+fn settings_changed_before_the_first_sample_apply_in_full() {
+    for oversampling in [1u8, 2] {
+        for enabled_at_load in [false, true] {
+            let params = Arc::new(EqParams::new());
+            params.set_oversampling(oversampling);
+            params.set(enabled_at_load, 0.0, [0.0; BAND_COUNT]);
+            let mut eq = constant_source(&params, 48_000);
+            params.set(true, -12.0, boosted_1k());
+            assert_eq!(take(&mut eq, 2000), fresh_output(&params, 48_000));
+        }
+    }
+}
+
+#[test]
+fn seek_applies_the_latest_settings_in_full() {
+    for oversampling in [1u8, 2] {
+        // The update is either still waiting for the preamp or not yet seen.
+        for samples_before_seek in [20, 0] {
+            let params = Arc::new(EqParams::new());
+            params.set_oversampling(oversampling);
+            params.set(true, 0.0, [0.0; BAND_COUNT]);
+            // At 192 kHz the 5 ms glide outlasts several rechecks.
+            let mut eq = constant_source(&params, 192_000);
+            take(&mut eq, RECHECK_INTERVAL as usize);
+            params.set(true, -12.0, boosted_1k());
+            take(&mut eq, samples_before_seek);
+            eq.try_seek(Duration::ZERO).unwrap();
+            assert_eq!(take(&mut eq, 2000), fresh_output(&params, 192_000));
+        }
+    }
+}
+
+#[test]
+fn oversampling_change_applies_pending_settings_in_full() {
+    let params = Arc::new(EqParams::new());
+    params.set(true, 0.0, [0.0; BAND_COUNT]);
+    let mut eq = constant_source(&params, 48_000);
+    take(&mut eq, RECHECK_INTERVAL as usize);
+    params.set_oversampling(2);
+    params.set(true, -12.0, boosted_1k());
+    assert_eq!(take(&mut eq, 2000), fresh_output(&params, 48_000));
+}
+
+#[test]
+fn quick_updates_end_on_the_last_one() {
+    let params = Arc::new(EqParams::new());
+    params.set(true, 0.0, [0.0; BAND_COUNT]);
+    let mut eq = constant_source(&params, 192_000);
+    take(&mut eq, RECHECK_INTERVAL as usize);
+    params.set(true, -12.0, boosted_1k());
+    take(&mut eq, RECHECK_INTERVAL as usize);
+    // Lands while the first update still waits for its preamp.
+    let mut gains = [0.0; BAND_COUNT];
+    gains[0] = 6.0;
+    params.set(true, -12.0, gains);
+    let out = take(&mut eq, 15_000);
+    let settled = take(&mut constant_source(&params, 192_000), 15_000);
+    let (last, expected) = (out[14_999], settled[14_999]);
+    assert!(
+        (last - expected).abs() < 1.0e-4,
+        "settled at {last}, expected {expected}"
+    );
+}
+
+#[test]
+fn boost_and_cut_never_exceeds_the_input() {
+    for oversampling in [1u8, 2] {
+        let sr = 48_000;
+        let params = Arc::new(EqParams::new());
+        params.set_oversampling(oversampling);
+        params.set(true, 0.0, [0.0; BAND_COUNT]);
+        let tone = (0..6000)
+            .map(|i| LEVEL * (std::f32::consts::TAU * 1000.0 * i as f32 / sr as f32).sin())
+            .collect::<Vec<_>>();
+        let source = TestSource {
+            data: tone.into_iter(),
+            sr,
+        };
+        let mut eq = EqSource::new(source, Arc::clone(&params));
+        take(&mut eq, 2048);
+        params.set(true, -12.0, boosted_1k());
+        let peak = take(&mut eq, 3000)
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(
+            peak < LEVEL * 1.02,
+            "{oversampling}x boosted before cutting: {peak}"
+        );
+    }
 }

@@ -28,14 +28,16 @@ use std::time::Duration;
 
 use rodio::Source;
 
-use crate::audio::dsp::quantize_db_f64;
 pub use crate::audio::dsp::{BandConfig, BandType, DspEngine, Topology};
+use crate::audio::dsp::{MAX_BANDS, quantize_db_f64};
 
 /// Number of GEQ bands (fixed 10-band layout).
 pub const BAND_COUNT: usize = 10;
 
 /// Number of PEQ bands.
 pub const PEQ_BAND_COUNT: usize = 10;
+
+const _: () = assert!(BAND_COUNT <= MAX_BANDS && PEQ_BAND_COUNT <= MAX_BANDS);
 
 /// Center frequency for each GEQ band (octave-spaced, standard 10-band layout).
 const FREQS: [f32; BAND_COUNT] = [
@@ -488,6 +490,9 @@ pub struct EqSource<S> {
     enabled: bool,
     last_generation: (u64, u64),
     counter: u32,
+    /// False until the first sample after construction or a seek. Nothing has
+    /// been heard yet, so settings apply in full instead of gliding.
+    started: bool,
 
     // Frame buffers for the oversampled block pipeline: one interleaved input
     // frame at a time enters the DSP engine, one processed frame is drained.
@@ -517,14 +522,13 @@ where
             enabled: false,
             last_generation: (0, 0),
             counter: RECHECK_INTERVAL,
+            started: false,
             frame_in: vec![0.0; channels],
             frame_out: vec![0.0; channels],
             frame_out_pos: channels,
             input_finished: false,
         };
         src.recompute();
-        // Start at the configured preamp instead of gliding to it.
-        src.dsp.flush_buffers();
         src
     }
 
@@ -535,7 +539,7 @@ where
 
         // Sync oversampling & topology from EqParams before rebuilding filters
         // so they are created for the active internal sample rate.
-        self.dsp.set_oversampling(snap.oversampling);
+        let pipeline_restarted = self.dsp.set_oversampling(snap.oversampling);
         self.dsp.set_topology(Topology::from_u8(snap.topology));
         if snap.enabled {
             self.dsp.set_preamp_db(snap.preamp_db as f64);
@@ -555,6 +559,14 @@ where
             // when the EQ is bypassed, and avoid retaining old filter state.
             self.dsp.set_preamp_db(0.0);
             self.dsp.recompute(&[]);
+        }
+
+        // Skip the glide when there is nothing to glide from. Bypass at 1x
+        // returns raw samples without running the engine, so a glide would
+        // freeze there and resume from a stale gain when the EQ returns.
+        let bypassed = !snap.enabled && !self.dsp.is_oversampling();
+        if !self.started || pipeline_restarted || bypassed {
+            self.dsp.flush_buffers();
         }
 
         self.last_generation = observed_generation;
@@ -581,6 +593,7 @@ where
             if self.params.generation() != self.last_generation {
                 self.recompute();
             }
+            self.started = true;
         }
 
         if !self.dsp.is_oversampling() {
@@ -674,6 +687,9 @@ where
             self.frame_out_pos = self.channels;
             self.input_finished = false;
             self.dsp.flush_buffers();
+            // Pick up unseen settings before the first sample after the seek.
+            self.started = false;
+            self.counter = RECHECK_INTERVAL;
         }
         res
     }
