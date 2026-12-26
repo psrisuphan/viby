@@ -257,14 +257,24 @@ a {
   font-weight: 560;
 }
 
-.nav nav a {
+.nav-actions {
+  display: flex;
+  align-items: center;
+  gap: clamp(18px, 2.6vw, 28px);
+  font-size: 1rem;
+  font-weight: 560;
+}
+
+.nav nav a,
+.nav-actions a:not(.button) {
   display: flex;
   align-items: center;
   min-height: 44px;
   text-decoration: none;
 }
 
-.nav nav a:hover {
+.nav nav a:hover,
+.nav-actions a:not(.button):hover {
   text-decoration: underline;
   text-underline-offset: 0.4em;
 }
