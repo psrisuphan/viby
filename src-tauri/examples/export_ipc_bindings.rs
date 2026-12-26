@@ -1,3 +1,6 @@
+//! Developer tool behind `npm run generate:ipc-bindings`. It is an example, not a
+//! binary, because Tauri copies every binary into the installers.
+
 use std::path::PathBuf;
 
 fn main() {

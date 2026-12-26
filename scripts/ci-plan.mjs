@@ -74,7 +74,7 @@ export function plan(eventName, event, paths) {
     if (
       path === "src/generated/bindings.ts" ||
       path.startsWith("scripts/") ||
-      /^src-tauri\/src\/.+\.rs$/s.test(path)
+      /^src-tauri\/(?:src|examples)\/.+\.rs$/s.test(path)
     ) {
       frontend = rust = true;
     } else if (

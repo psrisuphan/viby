@@ -26,7 +26,7 @@ try {
       "--quiet",
       "--manifest-path",
       "src-tauri/Cargo.toml",
-      "--bin",
+      "--example",
       "export_ipc_bindings",
       "--",
       generated,
