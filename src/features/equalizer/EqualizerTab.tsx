@@ -81,7 +81,6 @@ export default function EqualizerTab({
     setAutoEqFilterCount,
     targets,
     measurements,
-    loadHeadphoneMeasurements,
     curveLoadError,
     reloadCurves,
     selectedTargetCurves,
@@ -90,6 +89,7 @@ export default function EqualizerTab({
     autoEqRunning,
     toggleTarget,
     toggleMeasurement,
+    addMeasurement,
     handleImportMeasurement,
     handleDeleteMeasurement,
     handleImportTarget,
@@ -758,7 +758,7 @@ export default function EqualizerTab({
       <OnlineDbModal
         isOpen={isOnlineDbOpen}
         onClose={() => setIsOnlineDbOpen(false)}
-        onMeasurementAdded={loadHeadphoneMeasurements}
+        onMeasurementAdded={addMeasurement}
       />
       {pendingCurveDelete && (
         <ConfirmDialog

@@ -70,6 +70,8 @@ beforeEach(() => {
   mocks.getTargetCurves.mockResolvedValue([curve("IE Target A")]);
   mocks.getHeadphoneMeasurements.mockResolvedValue([curve("Measurement A")]);
   mocks.setEq.mockResolvedValue(undefined);
+  // Drop queued one-time results that an earlier test did not use.
+  mocks.setPeq.mockReset();
   mocks.setPeq.mockResolvedValue(undefined);
   useSettingsStore.setState({
     eqEnabled: true,
@@ -434,4 +436,31 @@ it("load resolving after a delete during the load does not resurrect the target"
   );
 
   expect(result.current.targets.map((c) => c.name)).toEqual(["Target B"]);
+});
+
+it("selects a measurement added from the online database", async () => {
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.measurements).toHaveLength(1));
+  act(() => result.current.addMeasurement(curve("Online B")));
+  expect(result.current.measurements.map((m) => m.name)).toContain("Online B");
+  expect(useSettingsStore.getState().selectedMeasurements).toContain(
+    "Online B",
+  );
+});
+
+it("tells the user which imported filters were left out", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.pickEqFilterFile.mockResolvedValue({
+    name: "eq.txt",
+    content:
+      "Filter 1: ON LSQ Fc 100 Hz Gain 3 dB Q 0.8\nFilter 2: ON NO Fc 50 Hz",
+  });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await act(async () => result.current.handleImportEq());
+  expect(useSettingsStore.getState().peqBands).toMatchObject([
+    { enabled: true, filterType: 1, freq: 100, gain: 3, q: 0.8 },
+  ]);
+  const toasts = useToastStore.getState().toasts;
+  expect(toasts.map((toast) => toast.type)).toEqual(["error"]);
+  expect(toasts[0].message).toContain("NO");
 });
