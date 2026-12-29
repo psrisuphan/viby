@@ -1,0 +1,34 @@
+/* Artwork and the desktop behind it can both be white. Bound their combined
+   brightness before drawing controls, including when no cover is available. */
+[data-color-scheme="light"] :is(.fs-player, .mini-player) {
+  --player-overlay: rgb(0 0 0 / 76%);
+  --player-history-opacity: 1;
+  --bg-primary: #15171b;
+  --bg-elevated: #252830;
+  --bg-glass-heavy: rgb(21 23 27 / 80%);
+  --bg-overlay: rgb(0 0 0 / 70%);
+  --bg-hover: #373b44;
+  --bg-active: #555963;
+  --text-primary: #ffffff;
+  --text-secondary: #eceef2;
+  --text-tertiary: #d2d6de;
+  --accent: #9debd4;
+  --accent-subtle: rgb(255 255 255 / 6%);
+  --accent-gradient: linear-gradient(135deg, var(--accent), #a9daff);
+  --text-on-accent: #102129;
+  --danger: #ffbaba;
+  --color-success: #a7efbf;
+  --color-warning: #ffe19c;
+  --color-success-subtle: rgb(0 0 0 / 15%);
+  --color-warning-subtle: rgb(0 0 0 / 15%);
+  color: var(--text-primary);
+}
+
+/* Active playback indicators sit directly on unfiltered thumbnails. */
+[data-color-scheme="light"] .fs-queue-item.active .fs-queue-play-btn,
+[data-color-scheme="light"]
+  .mini-player
+  .queue-item.active
+  .queue-item-play-btn {
+  background: var(--bg-overlay);
+}

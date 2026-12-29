@@ -1,3 +1,5 @@
+@import "./ArtworkPlayer.css";
+
 /* ── Entrance & Exit Animations ── */
 @keyframes theater-window-enter {
   from {
@@ -77,7 +79,7 @@
 .fs-backdrop-overlay {
   position: absolute;
   inset: 0;
-  background: hsla(220, 15%, 5%, 0.08);
+  background: var(--player-overlay, hsla(220, 15%, 5%, 0.08));
 }
 
 /* Non-GPU compositor performance degradation fallbacks */

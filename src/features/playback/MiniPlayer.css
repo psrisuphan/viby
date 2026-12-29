@@ -1,3 +1,5 @@
+@import "./ArtworkPlayer.css";
+
 .mini-player {
   width: 100vw;
   height: 100vh;
@@ -84,7 +86,10 @@
 .mini-backdrop-overlay {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--bg-overlay) 18%, transparent);
+  background: var(
+    --player-overlay,
+    color-mix(in srgb, var(--bg-overlay) 18%, transparent)
+  );
 }
 
 /* All direct children sit above the backdrop */
