@@ -34,24 +34,24 @@ fn mutate_queue<R>(
 /// captured at IPC ingress (see `playback_ipc_ingress_ticket`) makes the
 /// batch the latest queue edit; if a newer play, stop, or queue edit was
 /// issued while the database wait/resolution ran, the batch is dropped
-/// instead of applying stale tracks to the superseded queue state. Returns
-/// `None` in that case (mirroring dropped queue clears) and publishes
-/// nothing. Production callers pass the global tickets with `Some(ticket)`.
+/// instead of applying stale tracks to the superseded queue state. Report
+/// the failed edit to the caller so it cannot show a success notification.
 pub(super) fn mutate_queue_with_resolved<T>(
     tickets: &PlaybackTransitionTickets,
-    ticket: Option<PlaybackTransitionTicket>,
+    ticket: PlaybackTransitionTicket,
     queue: &QueueState,
     db: &Database,
     mut resolve: impl FnMut() -> Result<T, AppError>,
     apply: impl FnOnce(&mut PlaybackQueue, T),
     publish: impl FnOnce(&QueuePayload),
-) -> Result<Option<QueuePayload>, AppError> {
+) -> Result<QueuePayload, AppError> {
+    let changed = || AppError::Other("Playback changed. Queue unchanged.".to_string());
     // Resolve requested rows outside the transition lock, then validate their
     // track-row epoch under the lock so a rescan or alias merge that committed
     // while resolving forces a reload instead of a stale queue insertion.
     let (resolved, transition) = loop {
-        if ticket.is_some_and(|ticket| !tickets.is_current(ticket)) {
-            return Ok(None);
+        if !tickets.is_current(ticket) {
+            return Err(changed());
         }
         db.wait_for_track_rows_idle();
         let epoch = db.track_rows_epoch();
@@ -61,10 +61,6 @@ pub(super) fn mutate_queue_with_resolved<T>(
             continue;
         }
         let transition = lock_playback_transition()?;
-        if ticket.is_some_and(|ticket| !tickets.is_current(ticket)) {
-            drop(transition);
-            return Ok(None);
-        }
         if !db.track_rows_epoch_is_stable(epoch) {
             drop(transition);
             db.wait_for_track_rows_idle();
@@ -74,10 +70,22 @@ pub(super) fn mutate_queue_with_resolved<T>(
     };
     // Keep the transition lock through publication so concurrent queue actions
     // and commit reconciliation cannot emit payloads out of order.
-    let (_, payload) = mutate_queue(queue, |q| apply(q, resolved))?;
+    let payload = {
+        let mut q = queue
+            .0
+            .lock()
+            .map_err(|error| AppError::Other(error.to_string()))?;
+        // A finished queue still has history, and stopping can leave a cursor.
+        // Require both a current entry and a live (possibly paused) source.
+        if q.current().is_none() || !tickets.can_add_to_queue(ticket) {
+            return Err(changed());
+        }
+        apply(&mut q, resolved);
+        queue_changed_payload(&q)
+    };
     publish(&payload);
     drop(transition);
-    Ok(Some(payload))
+    Ok(payload)
 }
 
 pub(super) fn resolve_queue_track(db: &Database, track_id: &str) -> Result<Track, AppError> {
@@ -124,7 +132,7 @@ fn add_to_queue_blocking(
     let started = Instant::now();
     let _ = mutate_queue_with_resolved(
         &PLAYBACK_TRANSITION_TICKETS,
-        Some(ticket),
+        ticket,
         queue,
         db,
         || resolve_queue_track(db, &track_id),
@@ -148,7 +156,7 @@ pub(super) fn add_track_next(
     let tickets = &PLAYBACK_TRANSITION_TICKETS;
     mutate_queue_with_resolved(
         tickets,
-        Some(ticket),
+        ticket,
         queue,
         db,
         || resolve_queue_track(db, track_id),
@@ -169,7 +177,7 @@ pub(super) fn add_tracks_next(
     let tickets = &PLAYBACK_TRANSITION_TICKETS;
     mutate_queue_with_resolved(
         tickets,
-        Some(ticket),
+        ticket,
         queue,
         db,
         || resolve_queue_tracks(db, track_ids),
@@ -205,7 +213,7 @@ fn add_tracks_to_queue_blocking(
     let started = Instant::now();
     let _ = mutate_queue_with_resolved(
         &PLAYBACK_TRANSITION_TICKETS,
-        Some(ticket),
+        ticket,
         queue,
         db,
         || resolve_queue_tracks(db, &track_ids),

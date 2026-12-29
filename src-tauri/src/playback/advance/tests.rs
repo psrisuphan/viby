@@ -669,7 +669,7 @@ impl QueueIndexHarness {
         match addition {
             Addition::Append => mutate_queue_with_resolved(
                 &PLAYBACK_TRANSITION_TICKETS,
-                Some(ticket),
+                ticket,
                 &self.queue,
                 &self.db,
                 || resolve_queue_track(&self.db, "d"),
