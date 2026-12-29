@@ -91,7 +91,7 @@ fn standard_specs_match_autoeq_c_layout() {
 }
 
 #[test]
-fn rejects_more_than_autoeq_c_max_filters() {
+fn rejects_more_than_twenty_filters() {
     let measurement = AutoEqTargetCurve {
         name: "Flat Measurement".to_string(),
         points: vec![(20.0, 0.0), (20000.0, 0.0)],
@@ -111,7 +111,7 @@ fn rejects_more_than_autoeq_c_max_filters() {
         .collect();
 
     let err = run_autoeq_inner(measurement, target, bands_to_optimize, None).unwrap_err();
-    assert!(err.contains("at most 32"));
+    assert!(err.contains("at most 20"));
 }
 
 #[test]
@@ -256,6 +256,37 @@ fn fit_curves(measurement: Vec<(f32, f32)>, target: Vec<(f32, f32)>) -> AutoEqRe
         sample_rate: None,
     };
     run_autoeq_inner(curve(measurement), curve(target), bands, Some(options)).unwrap()
+}
+
+#[test]
+fn fits_twenty_filters_with_in_ear_smoothing() {
+    let measurement = AutoEqTargetCurve {
+        name: "Measurement".to_string(),
+        points: extreme_measurement(6.0),
+    };
+    let target = AutoEqTargetCurve {
+        name: "Flat".to_string(),
+        points: vec![(20.0, 0.0), (20_000.0, 0.0)],
+    };
+    let bands = (0..20)
+        .map(|_| AutoEqBand {
+            enabled: true,
+            filter_type: 0,
+            freq: 1000.0,
+            gain: 0.0,
+            q: 1.0,
+        })
+        .collect();
+    let options = AutoEqOptions {
+        config: Some(AutoEqConfigKind::Standard),
+        smooth: Some(AutoEqSmoothKind::Ie),
+        steps: Some(1000),
+        sample_rate: None,
+    };
+    let result = run_autoeq_inner(measurement, target, bands, Some(options)).unwrap();
+    assert_eq!(result.bands.len(), 20);
+    assert!(result.loss.is_finite());
+    assert!(max_response_db(&result.bands, DEFAULT_FS) <= MAX_GAIN_DB);
 }
 
 /// Dips and peaks far beyond what the EQ can correct.

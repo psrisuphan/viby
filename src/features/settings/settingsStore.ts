@@ -18,7 +18,7 @@ import { getPlatform } from "../../shared/utils/platform";
 export { SETTINGS_STORAGE_KEY };
 
 export const EQ_BAND_COUNT = 10;
-export const PEQ_BAND_COUNT = 10;
+export const PEQ_BAND_COUNT = 20;
 const DEFAULT_GPU_ACCELERATION = getPlatform() !== "linux";
 const DEFAULT_RENDERER_SUSPENSION = getPlatform() === "linux";
 const AUTOEQ_C_DEFAULT_SMOOTH: AutoEqSmooth = "none";
@@ -502,7 +502,10 @@ export const useSettingsStore = create<SettingsState>()(
         headphoneMatch: null,
         setAutoEqFilterCount: (value) =>
           set({
-            autoEqFilterCount: Math.max(1, Math.min(10, Math.round(value))),
+            autoEqFilterCount: Math.max(
+              1,
+              Math.min(PEQ_BAND_COUNT, Math.round(value)),
+            ),
           }),
       };
     },

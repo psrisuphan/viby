@@ -1,5 +1,5 @@
 // =============================================================================
-// audio/eq.rs — 10-band graphic + 8-band parametric equalizer (DspEngine)
+// audio/eq.rs — 10-band graphic + up to 20-band parametric equalizer (DspEngine)
 // =============================================================================
 //
 // The EQ is inserted into the rodio Source chain right after decoding:
@@ -36,7 +36,7 @@ use crate::audio::filter_design::FilterDesign;
 pub const BAND_COUNT: usize = 10;
 
 /// Number of PEQ bands.
-pub const PEQ_BAND_COUNT: usize = 10;
+pub const PEQ_BAND_COUNT: usize = MAX_BANDS;
 
 const _: () = assert!(BAND_COUNT <= MAX_BANDS && PEQ_BAND_COUNT <= MAX_BANDS);
 

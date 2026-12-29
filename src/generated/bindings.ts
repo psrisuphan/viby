@@ -246,7 +246,7 @@ export const commands = {
   deleteTrackEqOverride: (trackId: string) =>
     __TAURI_INVOKE<null>("delete_track_eq_override", { trackId }),
   /**
-   *  Update the 10-band parametric equalizer.
+   *  Update the parametric equalizer (up to 20 bands).
    *  Frontend: `invoke('set_peq', { enabled, preamp, bands: [{enabled, filter_type, freq, gain, q}] })`
    */
   setPeq: (enabled: boolean, preamp: number | null, bands: PeqBandParam[]) =>

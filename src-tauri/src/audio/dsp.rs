@@ -24,7 +24,7 @@ use rubato::{
 const OVERSAMPLED_BLOCK_SIZE: usize = 256;
 
 /// Most bands an update can hold back while the preamp falls.
-pub(crate) const MAX_BANDS: usize = 10;
+pub(crate) const MAX_BANDS: usize = 20;
 
 // Apple Music stores EQ gains in centi-dB steps. Keep the runtime preamp on
 // the same grid, then apply a small zero-latency safety knee at the output.

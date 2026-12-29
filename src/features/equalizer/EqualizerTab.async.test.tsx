@@ -341,9 +341,9 @@ describe("EqualizerTab target curves", () => {
     expect(screen.queryByText("Bypass")).toBeNull();
   });
 
-  it("offers no eleventh filter", async () => {
+  it("offers no twenty-first filter", async () => {
     useSettingsStore.setState({
-      peqBands: Array.from({ length: 10 }, (_, i) => band(100 + i)),
+      peqBands: Array.from({ length: 20 }, (_, i) => band(100 + i)),
     });
     render(<EqualizerTab view="advanced" />);
     await flushEffects();

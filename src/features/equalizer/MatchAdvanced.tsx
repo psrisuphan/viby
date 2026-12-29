@@ -3,6 +3,7 @@ import type { TargetCurve } from "../../infrastructure/ipc/tauri";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import Dropdown from "../../shared/components/Dropdown";
 import { PEQ_BAND_COUNT } from "../settings/settingsStore";
+import AutoEqSmoothingSelect from "./AutoEqSmoothingSelect";
 import { DragNumField } from "./EqNumericField";
 import MatchGraph, { MatchLegend } from "./MatchGraph";
 import { getMatchCurves } from "./matchCurves";
@@ -18,11 +19,6 @@ import type { EqualizerEngine } from "./useEqualizerEngine";
 const DETAIL_OPTIONS = [
   { value: "standard", label: "Standard" },
   { value: "precise", label: "Precise" },
-];
-const SMOOTHING_OPTIONS = [
-  { value: "none", label: "Off" },
-  { value: "ie", label: "In-ear" },
-  { value: "oe", label: "Over-ear" },
 ];
 const TARGET_GROUPS = [
   { kind: "ie", label: "In-ear" },
@@ -298,7 +294,7 @@ export default function MatchAdvanced({ engine }: { engine: EqualizerEngine }) {
                 }
                 decimals={0}
               />
-              <small>1 to 10. More gets closer.</small>
+              <small>1 to {PEQ_BAND_COUNT}.</small>
             </div>
             <div>
               <b>Detail</b>
@@ -314,15 +310,7 @@ export default function MatchAdvanced({ engine }: { engine: EqualizerEngine }) {
             </div>
             <div>
               <b>Smoothing</b>
-              <Dropdown
-                ariaLabel="Smoothing"
-                value={engine.autoEqSmooth}
-                options={SMOOTHING_OPTIONS}
-                disabled={isPrecise}
-                onChange={(value) =>
-                  engine.setAutoEqSmooth(value as typeof engine.autoEqSmooth)
-                }
-              />
+              <AutoEqSmoothingSelect engine={engine} />
               <small>
                 {isPrecise
                   ? "Not used with Precise."

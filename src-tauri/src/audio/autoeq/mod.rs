@@ -7,7 +7,7 @@ const K: usize = 384;
 const DEFAULT_FS: f32 = 48000.0;
 const DEFAULT_STEPS: usize = 3000;
 const MAX_STEPS: usize = 10_000;
-const MAX_N: usize = 32;
+const MAX_N: usize = PEQ_BAND_COUNT;
 const MAX_CURVE_POINTS: usize = 100_000;
 const F_MIN: f32 = 20.0;
 const F_MAX: f32 = 20000.0;
@@ -21,7 +21,7 @@ mod optimizer;
 use optimizer::fit;
 
 mod target_processing;
-use crate::audio::eq::{BandConfig, EqResponse};
+use crate::audio::eq::{BandConfig, EqResponse, PEQ_BAND_COUNT};
 use target_processing::{IE_SMOOTH, OE_SMOOTH, preprocess};
 
 mod filters;
