@@ -13,8 +13,10 @@ const F_MIN: f32 = 20.0;
 const F_MAX: f32 = 20000.0;
 /// Largest band gain and preamp, up or down, that the EQ accepts.
 const MAX_GAIN_DB: f32 = 12.0;
-/// Combined boost the fit aims to stay under, leaving room for rounding.
-const FIT_MAX_BOOST_DB: f32 = MAX_GAIN_DB - 0.2;
+/// Peak boost allowed from the combined AutoEQ filters before preamp.
+const MAX_COMBINED_BOOST_DB: f32 = 6.0;
+/// Leave the fitter a margin for rounding the filter parameters.
+const FIT_MAX_BOOST_DB: f32 = MAX_COMBINED_BOOST_DB - 0.2;
 
 mod biquad;
 mod optimizer;
@@ -378,7 +380,7 @@ fn run_autoeq_inner(
     // The fit keeps the combined boost under the limit; this only catches what a
     // very short run or rounding leaves over.
     let mut peak = max_response_db(&bands, fs);
-    while peak > MAX_GAIN_DB {
+    while peak > MAX_COMBINED_BOOST_DB {
         for band in &mut bands {
             band.gain = (band.gain * 0.98 * 10.0).trunc() / 10.0;
         }

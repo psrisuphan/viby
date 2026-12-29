@@ -321,7 +321,12 @@ fn results_are_always_accepted_and_never_clip() {
                 .collect();
             crate::commands::playback::validate_peq(result.preamp, &bands)
                 .unwrap_or_else(|error| panic!("depth {depth}, offset {offset}: {error}"));
-            let peak = max_response_db(&result.bands, DEFAULT_FS) + result.preamp;
+            let filter_peak = max_response_db(&result.bands, DEFAULT_FS);
+            assert!(
+                filter_peak <= 6.0,
+                "depth {depth}, offset {offset}: combined boost is {filter_peak} dB"
+            );
+            let peak = filter_peak + result.preamp;
             assert!(
                 peak <= 0.001,
                 "depth {depth}, offset {offset}: clips by {peak} dB"
