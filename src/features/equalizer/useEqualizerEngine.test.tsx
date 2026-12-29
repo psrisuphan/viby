@@ -338,25 +338,38 @@ it("pass2 stale preset references must not silently discard AutoEQ", async () =>
   ).toBe(true);
 });
 
-it("pass2 rejects band eleven before persisting", async () => {
+it("pass2 rejects band twenty-one before persisting", async () => {
   useSettingsStore.setState({
-    peqBands: Array.from({ length: 10 }, (_, i) => band(100 + i)),
+    peqBands: Array.from({ length: 20 }, (_, i) => band(100 + i)),
   });
   const { result } = renderHook(() => useEqualizerEngine());
   await waitFor(() => expect(result.current.canAutoEq).toBe(true));
   act(() => result.current.handlePeqAdd());
-  expect(useSettingsStore.getState().peqBands.length).toBeLessThanOrEqual(10);
+  expect(useSettingsStore.getState().peqBands.length).toBe(20);
 });
 
 it("turning EQ off still pushes legacy over-limit bands to the backend", async () => {
   useSettingsStore.setState({
-    peqBands: Array.from({ length: 11 }, (_, i) => band(100 + i)),
+    peqBands: Array.from({ length: 21 }, (_, i) => band(100 + i)),
   });
   const { result } = renderHook(() => useEqualizerEngine());
   await waitFor(() => expect(result.current.canAutoEq).toBe(true));
   act(() => result.current.handleEnabled(false));
   expect(lastSetPeqCall()?.[0]).toBe(false);
-  expect(lastSetPeqCall()?.[2]).toHaveLength(11);
+  expect(lastSetPeqCall()?.[2]).toHaveLength(21);
+});
+
+it("imports and sends all 20 parametric bands to playback", async () => {
+  const content = Array.from(
+    { length: 20 },
+    (_, i) => `Filter ${i + 1}: ON PK Fc ${1000 + i} Hz Gain -2 dB Q 1.4`,
+  ).join("\n");
+  mocks.pickEqFilterFile.mockResolvedValue({ name: "filter.txt", content });
+  const { result } = renderHook(() => useEqualizerEngine());
+  await waitFor(() => expect(result.current.canAutoEq).toBe(true));
+  await act(async () => result.current.handleImportEq());
+  expect(useSettingsStore.getState().peqBands).toHaveLength(20);
+  expect(lastSetPeqCall()?.[2]).toHaveLength(20);
 });
 
 it("pass2 rejected imports preserve confirmed settings", async () => {

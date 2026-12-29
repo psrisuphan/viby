@@ -38,14 +38,15 @@ fn pass2_disabled_peq_may_exceed_band_limit_but_enabled_may_not() {
         gain: 0.0,
         q: 1.0,
     };
-    let eleven = vec![valid; 11];
+    assert!(validate_peq(0.0, &[valid; 20]).is_ok());
+    let over_limit = vec![valid; 21];
     // Enabled: the count limit applies (validate_peq is the enabled path).
-    assert!(validate_peq(0.0, &eleven).is_err());
-    assert!(validate_peq_for_enabled(true, 0.0, &eleven).is_err());
+    assert!(validate_peq(0.0, &over_limit).is_err());
+    assert!(validate_peq_for_enabled(true, 0.0, &over_limit).is_err());
     // Disabled: over-limit legacy state must still be pushable so EQ can
     // be turned off, but band ranges are still validated.
-    assert!(validate_peq_for_enabled(false, 0.0, &eleven).is_ok());
-    let mut invalid = eleven.clone();
+    assert!(validate_peq_for_enabled(false, 0.0, &over_limit).is_ok());
+    let mut invalid = over_limit.clone();
     invalid[0].q = 0.0;
     assert!(validate_peq_for_enabled(false, 0.0, &invalid).is_err());
 }

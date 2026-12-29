@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn holds_twenty_filter_updates_until_the_preamp_falls() {
+    let bands = vec![
+        BandConfig {
+            enabled: true,
+            filter_type: 0,
+            freq: 1000.0,
+            gain_db: -1.0,
+            q: 1.0,
+        };
+        20
+    ];
+    let mut engine = DspEngine::new(1, 48_000.0, 1, Topology::Tdf2);
+    engine.set_preamp_db(-6.0);
+    engine.recompute(&bands);
+    assert_eq!(engine.pending_bands.as_ref().unwrap().len, 20);
+    for _ in 0..4800 {
+        engine.process_sample(0, 0.0);
+    }
+    assert!(engine.pending_bands.is_none());
+    assert_eq!(engine.filters[0].iter().flatten().count(), 20);
+}
+
+#[test]
 fn preamp_uses_centi_db_steps() {
     assert_eq!(quantize_db_f64(1.234), 1.23);
     assert_eq!(quantize_db_f64(-4.876), -4.88);

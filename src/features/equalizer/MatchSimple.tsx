@@ -1,5 +1,6 @@
-import { FileUp, Loader2, Search } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { FileUp, Info, Loader2, Search } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import AutoEqSmoothingSelect from "./AutoEqSmoothingSelect";
 import MatchGraph, { MatchLegend } from "./MatchGraph";
 import { describeChange, getMatchCurves } from "./matchCurves";
 import {
@@ -259,6 +260,7 @@ function PickSound({
   onKind: (kind: HeadphoneKind) => void;
   onMatch: () => void;
 }) {
+  const smoothingHelpId = useId();
   const names = engine.targets.map(({ name }) => name);
   const selected = engine.selectedTargetCurve?.name;
   const sounds = kind ? getSoundsFor(kind, names, selected) : [];
@@ -359,6 +361,24 @@ function PickSound({
             )}
           </>
         )}
+      </div>
+      <div className="hm-simple-smoothing">
+        <span>Smoothing</span>
+        <span className="hm-smoothing-help">
+          <button
+            type="button"
+            aria-label="About smoothing"
+            aria-describedby={smoothingHelpId}
+          >
+            <Info size={15} aria-hidden="true" />
+          </button>
+          <span id={smoothingHelpId} role="tooltip">
+            Smoothing reduces how much AutoEQ corrects narrow peaks in the
+            measurement. Choose the preset for your headphone type, or leave it
+            off. Smoothing is available with Standard detail.
+          </span>
+        </span>
+        <AutoEqSmoothingSelect engine={engine} />
       </div>
       <div className="hm-foot">
         <p role="status">

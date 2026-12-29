@@ -77,6 +77,8 @@ beforeEach(() => {
   });
   useSettingsStore.setState({
     eqEnabled: true,
+    autoEqConfig: "standard",
+    autoEqSmooth: useSettingsStore.getInitialState().autoEqSmooth,
     eqMode: "graphic",
     eqPreamp: 0,
     eqGains: Array(10).fill(1),
@@ -115,8 +117,21 @@ describe("MatchSimple", () => {
     ).toBe(true);
     expect(screen.getByRole("radio", { name: /^Bright/ })).toBeTruthy();
 
+    const smoothing = button("Smoothing");
+    expect(smoothing.textContent).toBe("Off");
+    expect(button("About smoothing").getAttribute("aria-describedby")).toBe(
+      screen.getByRole("tooltip").id,
+    );
+    fireEvent.click(smoothing);
+    fireEvent.click(screen.getByRole("option", { name: "In-ear" }));
     fireEvent.click(button("Match my headphones"));
     await screen.findByText("Your headphones are matched");
+    expect(mocks.runAutoEqBackend).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.any(Object),
+      expect.any(Array),
+      expect.objectContaining({ smooth: "ie" }),
+    );
     expect(useSettingsStore.getState().eqMode).toBe("parametric");
 
     fireEvent.click(button("Undo"));

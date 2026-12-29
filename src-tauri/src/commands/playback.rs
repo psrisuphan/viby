@@ -665,7 +665,7 @@ pub(crate) fn validate_peq_for_enabled(
     Ok(())
 }
 
-/// Update the 10-band parametric equalizer.
+/// Update the parametric equalizer (up to 20 bands).
 /// Frontend: `invoke('set_peq', { enabled, preamp, bands: [{enabled, filter_type, freq, gain, q}] })`
 #[tauri::command]
 #[specta::specta]
