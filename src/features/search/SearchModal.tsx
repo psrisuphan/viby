@@ -10,16 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useUiStore } from "../../app/state/uiStore";
-import {
-  addToQueue,
-  addToQueueNext,
-  addTracksToQueue,
-  addTracksToQueueNext,
-  getAlbumTracks,
-  playAlbum,
-  playTrack,
-  searchLibrary,
-} from "../../infrastructure/ipc/tauri";
+import { playTrack, searchLibrary } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import ContextMenu, {
   type ContextMenuItem,
@@ -36,6 +27,8 @@ import AlbumInfoModal from "../library/AlbumInfoModal";
 import { findTrackAlbum } from "../library/findTrackAlbum";
 import { useLibraryStore } from "../library/libraryStore";
 import TrackMetadataModal from "../library/TrackMetadataModal";
+import { albumActions, trackActions } from "../playback/mediaQueueActions";
+import { useQueueActions } from "../playback/useQueueActions";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import "./SearchModal.css";
 
@@ -270,37 +263,9 @@ export default function SearchModal() {
     });
   };
 
+  const { menuItems } = useQueueActions();
   const getTrackContextMenuItems = (track: Track): ContextMenuItem[] => [
-    {
-      label: "Play",
-      icon: <Play size={14} />,
-      onClick: () => {
-        void handlePlaySong(track.id);
-        setContextMenu(null);
-      },
-    },
-    {
-      label: "Add to Queue",
-      icon: <ListPlus size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(() => addToQueue(track.id), {
-          failureMessage: `Couldn't add "${track.title}" to the queue.`,
-          successMessage: `Added "${track.title}" to queue`,
-        });
-        setContextMenu(null);
-      },
-    },
-    {
-      label: "Play Next",
-      icon: <ListPlus size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(() => addToQueueNext(track.id), {
-          failureMessage: `Couldn't play "${track.title}" next.`,
-          successMessage: `Queued "${track.title}" to play next`,
-        });
-        setContextMenu(null);
-      },
-    },
+    ...menuItems(trackActions(track, () => handlePlaySong(track.id))),
     {
       label: "Add to Playlist...",
       icon: <ListPlus size={14} />,
@@ -329,59 +294,7 @@ export default function SearchModal() {
   ];
 
   const getAlbumContextMenuItems = (album: Album): ContextMenuItem[] => [
-    {
-      label: "Play",
-      icon: <Play size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(
-          async () => {
-            await playAlbum(album.name, album.artist, false);
-            setContextMenu(null);
-          },
-          { failureMessage: `Couldn't play album "${album.name}".` },
-        );
-      },
-    },
-    {
-      label: "Add to Queue",
-      icon: <ListPlus size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(
-          async () => {
-            const tracks = await getAlbumTracks(album.name, album.artist);
-            if (tracks.length > 0)
-              await addTracksToQueue(tracks.map(({ id }) => id));
-            setContextMenu(null);
-            return tracks.length;
-          },
-          {
-            failureMessage: `Couldn't add album "${album.name}" to the queue.`,
-            successMessage: (count) =>
-              count > 0 ? `Added album "${album.name}" to queue` : "",
-          },
-        );
-      },
-    },
-    {
-      label: "Play Next",
-      icon: <ListPlus size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(
-          async () => {
-            const tracks = await getAlbumTracks(album.name, album.artist);
-            if (tracks.length > 0)
-              await addTracksToQueueNext(tracks.map(({ id }) => id));
-            setContextMenu(null);
-            return tracks.length;
-          },
-          {
-            failureMessage: `Couldn't play album "${album.name}" next.`,
-            successMessage: (count) =>
-              count > 0 ? `Queued album "${album.name}" to play next` : "",
-          },
-        );
-      },
-    },
+    ...menuItems(albumActions(album)),
     {
       label: "Album Info",
       icon: <Info size={14} />,

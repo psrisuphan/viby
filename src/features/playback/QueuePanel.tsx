@@ -216,6 +216,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
   const tracks = useQueueStore((s) => s.tracks);
   const entryIds = useQueueStore((s) => s.entryIds);
   const currentIndex = useQueueStore((s) => s.currentIndex);
+  const loadedTrackId = usePlayerStore((s) => s.currentTrack?.id);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   const [showHistory, setShowHistory] = useState(false);
@@ -240,8 +241,11 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
     }),
   );
 
+  // Stop may leave the cursor in place after unloading the audio source.
   const currentTrack =
-    currentIndex !== null && currentIndex >= 0 && currentIndex < tracks.length
+    currentIndex !== null &&
+    loadedTrackId !== undefined &&
+    tracks[currentIndex]?.id === loadedTrackId
       ? tracks[currentIndex]
       : null;
 

@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   getEntries: vi.fn(),
   play: vi.fn(),
   queue: vi.fn(),
+  next: vi.fn(),
   deletePlaylist: vi.fn(),
   failure: vi.fn(),
   table: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("../../infrastructure/ipc/tauri", () => ({
   getPlaylistEntries: mocks.getEntries,
   playTracks: mocks.play,
   addTracksToQueue: mocks.queue,
+  addTracksToQueueNext: mocks.next,
   deletePlaylist: mocks.deletePlaylist,
   getPlaylists: vi.fn().mockResolvedValue([]),
 }));
@@ -59,6 +61,8 @@ vi.mock("../library/SongTable", () => ({
 
 import { useUiStore } from "../../app/state/uiStore";
 import { useLibraryStore } from "../library/libraryStore";
+import { usePlayerStore } from "../playback/playerStore";
+import { useQueueStore } from "../playback/queueStore";
 import PlaylistView from "./PlaylistView";
 
 const playlist = (id: string): Playlist => ({
@@ -103,12 +107,15 @@ const expectDisabled = () => {
     ).toBe(true);
   }
   fireEvent.click(screen.getByRole("button", { name: "Playlist Options" }));
-  expect(screen.queryByRole("menuitem", { name: "Add to Queue" })).toBeNull();
+  for (const name of ["Play", "Play Next", "Add to Queue"])
+    expect(screen.queryByRole("menuitem", { name })).toBeNull();
   fireEvent.keyDown(document, { key: "Escape" });
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  usePlayerStore.setState({ currentTrack: null, isPlaying: false });
+  useQueueStore.setState({ tracks: [], currentIndex: null });
   useUiStore.getState().setActiveSection("home");
 });
 afterEach(cleanup);
@@ -134,7 +141,9 @@ it("pass2 play reflects a completed addition in an open playlist", async () => {
     await addToSavedPlaylist("P", ["b"]);
   });
   expect(useLibraryStore.getState().playlists[0].track_count).toBe(2);
-  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  });
   expect(mocks.play).toHaveBeenCalledWith(["a", "b"], 0, false);
 });
 describe("PlaylistView loading integrity", () => {
@@ -195,10 +204,26 @@ describe("PlaylistView loading integrity", () => {
         playlistRows: entries,
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Play" }));
-    fireEvent.click(screen.getByRole("button", { name: "Playlist Options" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add to Queue" }));
+    const openMenu = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Playlist Options" }));
+    const choose = async (name: string) => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name }));
+      });
+    };
+    openMenu();
+    await choose("Play");
     expect(mocks.play).toHaveBeenCalledWith(["same", "same"], 0, false);
+    act(() => {
+      usePlayerStore.setState({ currentTrack: repeated });
+      useQueueStore.setState({ tracks: [repeated], currentIndex: 0 });
+    });
+    openMenu();
+    await choose("Play Next");
+    expect(mocks.next).toHaveBeenCalledWith(["same", "same"]);
+    openMenu();
+    act(() => useQueueStore.setState({ tracks: [repeated, repeated] }));
+    await choose("Add to Queue");
     expect(mocks.queue).toHaveBeenCalledWith(["same", "same"]);
   });
 

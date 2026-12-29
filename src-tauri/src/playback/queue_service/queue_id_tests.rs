@@ -4,7 +4,7 @@ use super::{
 };
 use crate::library::database::Database;
 use crate::models::Track;
-use crate::playback::transition::PLAYBACK_TRANSITION_TICKETS;
+use crate::playback::transition::PlaybackTransitionTickets;
 
 fn sample_track(id: &str, file_path: &str) -> Track {
     Track {
@@ -66,19 +66,17 @@ fn unknown_track_id_returns_a_clear_not_found_error() {
 #[test]
 fn queue_add_resolves_track_without_holding_transition_lock() {
     use crate::library::database::test_support::set_before_track_read_hook_for_test;
-    use crate::playback::queue::{PlaybackQueue, QueueState};
     use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::Mutex;
 
     let _serial = serialize_playback_transition_test();
     let db = Database::open(":memory:").expect("in-memory database");
     db.upsert_track(&sample_track("a", "/library/a.flac"))
         .unwrap();
-    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    let queue = queue_with_track_ids(&["current"]);
     let read_under_lock = Rc::new(Cell::new(None));
     let observed = Rc::clone(&read_under_lock);
     set_before_track_read_hook_for_test(Box::new(move || {
@@ -87,9 +85,10 @@ fn queue_add_resolves_track_without_holding_transition_lock() {
     let published_under_lock = Rc::new(Cell::new(None));
     let observed_publish = Rc::clone(&published_under_lock);
 
+    let tickets = PlaybackTransitionTickets::default();
     let payload = mutate_queue_with_resolved(
-        &PLAYBACK_TRANSITION_TICKETS,
-        None,
+        &tickets,
+        tickets.issue_queue_addition(),
         &queue,
         &db,
         || resolve_queue_track(&db, "a"),
@@ -98,8 +97,7 @@ fn queue_add_resolves_track_without_holding_transition_lock() {
             observed_publish.set(Some(playback_transition_is_locked()));
         },
     )
-    .expect("queue add")
-    .expect("unticketed queue add applies");
+    .expect("queue add");
 
     assert_eq!(
         read_under_lock.get(),
@@ -111,17 +109,16 @@ fn queue_add_resolves_track_without_holding_transition_lock() {
         Some(true),
         "queue publication must stay serialized under the transition lock"
     );
-    assert_eq!(payload.tracks[0].id, "a");
+    assert_eq!(payload.tracks[1].id, "a");
 }
 
 #[test]
 fn queue_add_retries_when_track_rows_change_while_resolving() {
-    use crate::playback::queue::{PlaybackQueue, QueueState};
     use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex, mpsc};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
@@ -129,7 +126,7 @@ fn queue_add_retries_when_track_rows_change_while_resolving() {
     let db = Database::open(":memory:").expect("in-memory database");
     let seeded = sample_track("a", "/library/a.flac");
     db.upsert_track(&seeded).unwrap();
-    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    let queue = queue_with_track_ids(&["current"]);
     let attempts = AtomicUsize::new(0);
     let (resolved_tx, resolved_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -139,9 +136,10 @@ fn queue_add_retries_when_track_rows_change_while_resolving() {
 
     thread::scope(|scope| {
         let add = scope.spawn(move || {
+            let tickets = PlaybackTransitionTickets::default();
             mutate_queue_with_resolved(
-                &PLAYBACK_TRANSITION_TICKETS,
-                None,
+                &tickets,
+                tickets.issue_queue_addition(),
                 queue_ref,
                 db_ref,
                 || {
@@ -160,7 +158,6 @@ fn queue_add_retries_when_track_rows_change_while_resolving() {
                 |_| {},
             )
             .expect("queue add retries stale row")
-            .expect("unticketed queue add applies")
         });
         resolved_rx
             .recv_timeout(Duration::from_secs(5))
@@ -170,11 +167,11 @@ fn queue_add_retries_when_track_rows_change_while_resolving() {
         release_tx.send(()).expect("release first resolution");
         let payload = add.join().expect("add join");
         assert_eq!(attempts_ref.load(Ordering::SeqCst), 2);
-        assert_eq!(payload.tracks.len(), 1);
-        assert_eq!(payload.tracks[0].replaygain_track_gain, Some(-8.5));
-        assert_eq!(payload.tracks[0].replaygain_track_peak, Some(0.75));
+        assert_eq!(payload.tracks.len(), 2);
+        assert_eq!(payload.tracks[1].replaygain_track_gain, Some(-8.5));
+        assert_eq!(payload.tracks[1].replaygain_track_peak, Some(0.75));
         assert_eq!(
-            payload.tracks[0].normalization_source.as_deref(),
+            payload.tracks[1].normalization_source.as_deref(),
             Some("analysis")
         );
     });
@@ -186,11 +183,10 @@ fn queue_add_before_commit_reconcile_is_rekeyed() {
     use crate::library::path_identity::CanonicalTargetCache;
     use crate::playback::metadata_refresh::test_support::reconcile_playback_tracks_after_commit_for_tests;
     use crate::playback::preferences::PlaybackPreferencesStore;
-    use crate::playback::queue::{PlaybackQueue, QueueState};
     use crate::playback::transition::test_support::{
         playback_transition_is_locked, serialize_playback_transition_test,
     };
-    use std::sync::{Mutex, mpsc};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
@@ -233,7 +229,7 @@ fn queue_add_before_commit_reconcile_is_rekeyed() {
     ));
     let preferences = PlaybackPreferencesStore::open(&prefs_path);
     let (player, _commands) = AudioPlayer::new_without_audio_thread(&preferences);
-    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    let queue = queue_with_track_ids(&["current"]);
 
     let (published_tx, published_rx) = mpsc::channel();
     let (release_add_tx, release_add_rx) = mpsc::channel();
@@ -245,9 +241,10 @@ fn queue_add_before_commit_reconcile_is_rekeyed() {
     let replacements_ref = &replacements;
     thread::scope(|scope| {
         let add = scope.spawn(move || {
+            let tickets = PlaybackTransitionTickets::default();
             mutate_queue_with_resolved(
-                &PLAYBACK_TRANSITION_TICKETS,
-                None,
+                &tickets,
+                tickets.issue_queue_addition(),
                 queue_ref,
                 db_ref,
                 || resolve_queue_track(db_ref, duplicate_id_ref),
@@ -261,7 +258,6 @@ fn queue_add_before_commit_reconcile_is_rekeyed() {
                 },
             )
             .expect("add duplicate")
-            .expect("unticketed queue add applies")
         });
         published_rx
             .recv_timeout(Duration::from_secs(5))
@@ -283,19 +279,19 @@ fn queue_add_before_commit_reconcile_is_rekeyed() {
         });
         release_add_tx.send(()).expect("release queue add");
         let payload = add.join().expect("add join");
-        assert_eq!(payload.tracks.len(), 1);
-        assert_eq!(payload.tracks[0].id, "duplicate");
+        assert_eq!(payload.tracks.len(), 2);
+        assert_eq!(payload.tracks[1].id, "duplicate");
         reconcile.join().expect("reconcile join");
     });
 
     let tracks = queue.0.lock().expect("queue lock").get_tracks().to_vec();
-    assert_eq!(tracks.len(), 1);
-    assert_eq!(tracks[0].id, "survivor");
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[1].id, "survivor");
     assert_eq!(
-        tracks[0].normalization_source.as_deref(),
+        tracks[1].normalization_source.as_deref(),
         Some("replaygain")
     );
-    assert_eq!(tracks[0].replaygain_track_gain, Some(-5.0));
+    assert_eq!(tracks[1].replaygain_track_gain, Some(-5.0));
 
     drop(db);
     let _ = std::fs::remove_file(prefs_path);
@@ -343,9 +339,10 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
     let published = &published_tx;
     thread::scope(|scope| {
         let add = scope.spawn(move || {
+            let tickets = PlaybackTransitionTickets::default();
             mutate_queue_with_resolved(
-                &PLAYBACK_TRANSITION_TICKETS,
-                None,
+                &tickets,
+                tickets.issue_queue_addition(),
                 queue_ref,
                 db_ref,
                 || Ok(added.clone()),
@@ -368,8 +365,7 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
                         .expect("publish add payload");
                 },
             )
-            .expect("add publishes payload")
-            .expect("unticketed queue add applies");
+            .expect("add publishes payload");
         });
         add_publishing_rx
             .recv_timeout(Duration::from_secs(5))
@@ -424,30 +420,31 @@ fn queue_add_publication_serializes_with_post_commit_reconcile() {
 
 #[test]
 fn queue_add_batch_dropped_when_superseded_while_resolving() {
-    use crate::playback::queue::{PlaybackQueue, QueueState};
-    use crate::playback::transition::PlaybackTransitionTickets;
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
+
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
+    let _serial = serialize_playback_transition_test();
     let db = Database::open(":memory:").expect("in-memory database");
     db.upsert_track(&sample_track("a", "/library/a.flac"))
         .unwrap();
     db.upsert_track(&sample_track("b", "/library/b.flac"))
         .unwrap();
-    let queue = QueueState(Mutex::new(PlaybackQueue::new()));
+    let queue = queue_with_track_ids(&["current"]);
     let tickets = Arc::new(PlaybackTransitionTickets::default());
     let published = Rc::new(Cell::new(0usize));
 
     // A newer play issued while this batch resolves supersedes its ingress
     // ticket: the batch must be dropped without mutating or publishing, so
     // it cannot resurrect tracks into the superseded queue state.
-    let ticket = tickets.issue_queue_edit();
+    let ticket = tickets.issue_queue_addition();
     let superseding = Arc::clone(&tickets);
     let publish_count = Rc::clone(&published);
     let dropped = mutate_queue_with_resolved(
         &tickets,
-        Some(ticket),
+        ticket,
         &queue,
         &db,
         || {
@@ -458,24 +455,23 @@ fn queue_add_batch_dropped_when_superseded_while_resolving() {
         |queue, track| queue.add(track),
         |_| publish_count.set(publish_count.get() + 1),
     )
-    .expect("superseded queue add");
-    assert!(dropped.is_none());
+    .expect_err("superseded queue add");
+    assert_eq!(dropped.to_string(), "Playback changed. Queue unchanged.");
     assert_eq!(published.get(), 0);
-    assert_eq!(queue.0.lock().expect("queue lock").len(), 0);
+    assert_eq!(queue.0.lock().expect("queue lock").len(), 1);
 
     // A batch that is still the latest ticket applies and publishes once.
-    let ticket = tickets.issue_queue_edit();
+    let ticket = tickets.issue_queue_addition();
     let publish_count = Rc::clone(&published);
     let applied = mutate_queue_with_resolved(
         &tickets,
-        Some(ticket),
+        ticket,
         &queue,
         &db,
         || resolve_queue_tracks(&db, &["a".to_string(), "b".to_string()]),
         |queue, tracks| queue.add_many(tracks),
         |_| publish_count.set(publish_count.get() + 1),
     )
-    .expect("current queue add")
     .expect("current ticket must apply");
     assert_eq!(
         applied
@@ -483,19 +479,19 @@ fn queue_add_batch_dropped_when_superseded_while_resolving() {
             .iter()
             .map(|track| track.id.as_str())
             .collect::<Vec<_>>(),
-        ["a", "b"]
+        ["current", "a", "b"]
     );
     assert_eq!(published.get(), 1);
-    assert_eq!(queue.0.lock().expect("queue lock").len(), 2);
+    assert_eq!(queue.0.lock().expect("queue lock").len(), 3);
 
     // An already-superseded ticket is rejected before any resolution work.
-    let ticket = tickets.issue_queue_edit();
+    let ticket = tickets.issue_queue_addition();
     tickets.issue_stop();
     let resolved = Rc::new(Cell::new(false));
     let observed_resolve = Rc::clone(&resolved);
     let skipped = mutate_queue_with_resolved(
         &tickets,
-        Some(ticket),
+        ticket,
         &queue,
         &db,
         || {
@@ -505,11 +501,50 @@ fn queue_add_batch_dropped_when_superseded_while_resolving() {
         |queue, track| queue.add(track),
         |_| published.set(published.get() + 1),
     )
-    .expect("superseded queue add");
-    assert!(skipped.is_none());
+    .expect_err("superseded queue add");
+    assert_eq!(skipped.to_string(), "Playback changed. Queue unchanged.");
     assert!(!resolved.get(), "superseded batch must not resolve tracks");
     assert_eq!(published.get(), 1);
-    assert_eq!(queue.0.lock().expect("queue lock").len(), 2);
+    assert_eq!(queue.0.lock().expect("queue lock").len(), 3);
+}
+
+#[test]
+fn queue_add_rejects_empty_finished_and_stopped_queues_without_publishing() {
+    use crate::playback::transition::test_support::serialize_playback_transition_test;
+
+    let _serial = serialize_playback_transition_test();
+    let db = Database::open(":memory:").expect("in-memory database");
+    let tickets = PlaybackTransitionTickets::default();
+    let assert_rejected = |queue: &crate::playback::queue::QueueState| {
+        let before = get_queue(queue).unwrap();
+        let error = mutate_queue_with_resolved(
+            &tickets,
+            tickets.issue_queue_addition(),
+            queue,
+            &db,
+            || Ok(sample_track("new", "/new.flac")),
+            |queue, track| queue.add(track),
+            |_| panic!("rejected addition must not publish"),
+        )
+        .expect_err("no active playback");
+        assert_eq!(error.to_string(), "Playback changed. Queue unchanged.");
+        let after = get_queue(queue).unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.current_index, before.current_index);
+        assert_eq!(after.entry_ids, before.entry_ids);
+    };
+
+    assert_rejected(&queue_with_track_ids(&[]));
+    let finished = queue_with_track_ids(&["last"]);
+    assert!(finished.0.lock().unwrap().next(false).is_none());
+    assert_rejected(&finished);
+
+    // Explicit Stop leaves the queue cursor intact while revoking playback.
+    let stopped = queue_with_track_ids(&["current"]);
+    let stop = tickets.issue_stop();
+    assert_rejected(&stopped);
+    tickets.source_stopped(stop);
+    assert_rejected(&stopped);
 }
 
 #[test]

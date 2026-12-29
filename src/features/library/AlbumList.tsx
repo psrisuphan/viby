@@ -1,19 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUpToLine, Disc, Info, ListPlus, Play } from "lucide-react";
+import { Disc, Info, Play } from "lucide-react";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useUiStore } from "../../app/state/uiStore";
-import {
-  addTracksToQueue,
-  addTracksToQueueNext,
-  getAlbumTracks,
-  playAlbum,
-} from "../../infrastructure/ipc/tauri";
 import ContextMenu, {
   type ContextMenuItem,
 } from "../../shared/components/ContextMenu";
 import { useArtwork } from "../../shared/hooks/useArtwork";
 import type { Album } from "../../shared/types";
-import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
+import { albumActions } from "../playback/mediaQueueActions";
+import { useQueueActions } from "../playback/useQueueActions";
 import AddMusicFolderButton from "./AddMusicFolderButton";
 import AlbumInfoModal from "./AlbumInfoModal";
 import { useLibraryStore } from "./libraryStore";
@@ -46,64 +41,10 @@ function AlbumRow({
   } | null>(null);
   const [showInfo, setShowInfo] = useState(false);
 
-  const handlePlayAlbum = () =>
-    runActionWithFeedback(
-      async () => {
-        await playAlbum(album.name, album.artist, false);
-      },
-      { failureMessage: `Couldn't play album "${album.name}".` },
-    );
-
-  const handleAddToQueue = () =>
-    runActionWithFeedback(
-      async () => {
-        const albumTracks = await getAlbumTracks(album.name, album.artist);
-        if (albumTracks.length === 0) return 0;
-        await addTracksToQueue(albumTracks.map(({ id }) => id));
-        return albumTracks.length;
-      },
-      {
-        failureMessage: `Couldn't add album "${album.name}" to the queue.`,
-        successMessage: (count) =>
-          count > 0
-            ? `Added ${count} track${count !== 1 ? "s" : ""} to queue`
-            : "",
-      },
-    );
-
-  const handlePlayNext = () =>
-    runActionWithFeedback(
-      async () => {
-        const albumTracks = await getAlbumTracks(album.name, album.artist);
-        if (albumTracks.length === 0) return 0;
-        await addTracksToQueueNext(albumTracks.map(({ id }) => id));
-        return albumTracks.length;
-      },
-      {
-        failureMessage: `Couldn't queue album "${album.name}" next.`,
-        successMessage: (count) =>
-          count > 0
-            ? `Queued ${count} track${count !== 1 ? "s" : ""} to play next`
-            : "",
-      },
-    );
-
+  const { menuItems } = useQueueActions();
+  const actions = albumActions(album);
   const contextMenuItems: ContextMenuItem[] = [
-    {
-      label: "Play",
-      icon: <Play size={14} />,
-      onClick: handlePlayAlbum,
-    },
-    {
-      label: "Add to Queue",
-      icon: <ListPlus size={14} />,
-      onClick: handleAddToQueue,
-    },
-    {
-      label: "Play Next",
-      icon: <ArrowUpToLine size={14} />,
-      onClick: handlePlayNext,
-    },
+    ...menuItems(actions),
     {
       label: "Album Info",
       icon: <Info size={14} />,
@@ -141,7 +82,7 @@ function AlbumRow({
           <button
             type="button"
             className="album-list-play-btn"
-            onClick={() => void handlePlayAlbum()}
+            onClick={() => void actions.play()}
             title="Play album"
             aria-label={`Play album ${album.name}`}
           >

@@ -213,6 +213,16 @@ impl PlaybackTransitionTickets {
         self.state().is_current(ticket)
     }
 
+    /// Stop revokes the source even if the queue still has a cursor. A
+    /// preceding queue click can commit while an addition resolves, so the
+    /// live transport need not be the one captured at ingress.
+    pub(super) fn can_add_to_queue(&self, ticket: PlaybackTransitionTicket) -> bool {
+        let state = self.state();
+        state.is_current(ticket)
+            && state.live_source_transport.is_some()
+            && state.pending_stop.is_none()
+    }
+
     /// Revalidate a ticket, enqueue its load, and commit source ownership as
     /// one unit relative to Stop, queue edits, and newer play requests.
     ///

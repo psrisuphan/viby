@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useDialogPortalOwner } from "./AccessibleDialog";
 import { handleMenuNavigation } from "./menuKeyboard";
@@ -31,14 +31,19 @@ export default function ContextMenu({
   const dialogOwner = useDialogPortalOwner();
   const menuRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
-
-  useEffect(() => {
-    itemRefs.current[0]?.focus();
-  }, []);
+  // Playback can insert or remove actions while a keyboard menu is open.
+  // Keep focus on the same command, or the first item if it disappeared.
+  const [activeLabel, setActiveLabel] = useState(items[0]?.label);
+  const activeIndex = Math.max(
+    0,
+    items.findIndex((item) => item.label === activeLabel),
+  );
+  const focusedLabel = items[activeIndex]?.label;
+  useLayoutEffect(() => {
+    if (focusedLabel) itemRefs.current[activeIndex]?.focus();
+  }, [activeIndex, focusedLabel]);
 
   const focusItem = (index: number) => {
-    setActiveIndex(index);
     itemRefs.current[index]?.focus();
   };
 
@@ -75,7 +80,7 @@ export default function ContextMenu({
   const [style, setStyle] = useState({ top: y, left: x, opacity: 0 });
 
   useEffect(() => {
-    if (menuRef.current) {
+    if (menuRef.current && items.length) {
       const rect = menuRef.current.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
@@ -93,7 +98,7 @@ export default function ContextMenu({
 
       setStyle({ top: safeY, left: safeX, opacity: 1 });
     }
-  }, [x, y]);
+  }, [x, y, items.length]);
 
   return createPortal(
     <div
@@ -115,7 +120,7 @@ export default function ContextMenu({
     >
       {items.map((item, idx) => (
         <button
-          key={idx}
+          key={item.label}
           ref={(element) => {
             itemRefs.current[idx] = element;
           }}
@@ -123,7 +128,7 @@ export default function ContextMenu({
           type="button"
           role="menuitem"
           tabIndex={activeIndex === idx ? 0 : -1}
-          onFocus={() => setActiveIndex(idx)}
+          onFocus={() => setActiveLabel(item.label)}
           onClick={(e) => {
             e.stopPropagation();
             if (returnFocusTo?.isConnected) {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -46,6 +47,8 @@ vi.mock("../playlist/AddToPlaylistModal", () => ({
   ),
 }));
 
+import { usePlayerStore } from "../playback/playerStore";
+import { useQueueStore } from "../playback/queueStore";
 import SongTable from "./SongTable";
 
 const track = (id: string): Track => ({
@@ -76,7 +79,19 @@ const toolbar = () => screen.queryByRole("toolbar");
 const menuLabels = () =>
   screen.getAllByRole("menuitem").map((item) => item.textContent);
 
+function setPausedAt(currentIndex: number | null) {
+  act(() => {
+    usePlayerStore.setState({
+      currentTrack: currentIndex === null ? null : tracks[currentIndex],
+      isPlaying: false,
+    });
+    useQueueStore.setState({ tracks, currentIndex });
+  });
+}
+
 beforeEach(() => {
+  usePlayerStore.setState(usePlayerStore.getInitialState());
+  useQueueStore.setState(useQueueStore.getInitialState());
   vi.clearAllMocks();
   render(<SongTable tracks={tracks} />);
 });
@@ -153,6 +168,20 @@ it("shows the toolbar only for two or more songs, outside the grid", () => {
   fireEvent.click(rows()[1], { ctrlKey: true });
   expect(toolbar()?.textContent).toContain("2 selected");
   expect(screen.getByRole("grid").contains(toolbar())).toBe(false);
+  const buttons = () =>
+    within(screen.getByRole("toolbar")).getAllByRole("button");
+  expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Play",
+    "Add to Playlist",
+    "Clear selected songs",
+  ]);
+  fireEvent.click(buttons()[0]);
+  expect(ipc.playTracks).toHaveBeenCalledWith(["a", "b"], 0, false);
+  setPausedAt(3);
+  expect(screen.queryByRole("button", { name: "Add to Queue" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Play Next" }));
+  expect(ipc.addTracksToQueueNext).toHaveBeenCalledWith(["a", "b"]);
+  setPausedAt(1);
   fireEvent.click(screen.getByRole("button", { name: "Add to Queue" }));
   expect(ipc.addTracksToQueue).toHaveBeenCalledWith(["a", "b"]);
   fireEvent.click(screen.getByRole("button", { name: "Clear selected songs" }));
@@ -164,10 +193,12 @@ it("right-click inside a multi-selection acts on every selected song", () => {
   fireEvent.click(rows()[2]);
   fireEvent.click(rows()[0], { ctrlKey: true });
   fireEvent.contextMenu(rows()[2]);
+  expect(menuLabels()).toEqual(["Play 2 Songs", "Add 2 Songs to Playlist..."]);
+  setPausedAt(1);
   expect(menuLabels()).toEqual([
     "Play 2 Songs",
-    "Add 2 Songs to Queue",
     "Play 2 Songs Next",
+    "Add 2 Songs to Queue",
     "Add 2 Songs to Playlist...",
   ]);
   fireEvent.click(screen.getByRole("menuitem", { name: "Play 2 Songs Next" }));
@@ -175,6 +206,26 @@ it("right-click inside a multi-selection acts on every selected song", () => {
   fireEvent.contextMenu(rows()[0]);
   fireEvent.click(screen.getByRole("menuitem", { name: "Play 2 Songs" }));
   expect(ipc.playTracks).toHaveBeenCalledWith(["a", "c"], 0, false);
+});
+
+it("updates a keyboard-opened menu while paused and after the queue ends", () => {
+  fireEvent.keyDown(rows()[0], { key: "F10", shiftKey: true });
+  expect(menuLabels().slice(0, 2)).toEqual(["Play", "Add to Playlist..."]);
+  setPausedAt(1);
+  expect(menuLabels().slice(0, 3)).toEqual([
+    "Play",
+    "Play Next",
+    "Add to Queue",
+  ]);
+  setPausedAt(3);
+  expect(menuLabels().slice(0, 3)).toEqual([
+    "Play",
+    "Play Next",
+    "Add to Playlist...",
+  ]);
+  setPausedAt(null);
+  expect(menuLabels().slice(0, 2)).toEqual(["Play", "Add to Playlist..."]);
+  expect(menuLabels()).toContain("Song Info");
 });
 
 it("right-click outside the selection selects that row", () => {

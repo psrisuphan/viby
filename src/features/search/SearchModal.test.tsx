@@ -19,6 +19,8 @@ import {
 } from "../../infrastructure/ipc/tauri";
 import type { Album, SearchResults, Track } from "../../shared/types";
 import { useLibraryStore } from "../library/libraryStore";
+import { usePlayerStore } from "../playback/playerStore";
+import { useQueueStore } from "../playback/queueStore";
 import SearchModal from "./SearchModal";
 
 vi.mock("../../shared/hooks/useArtwork", () => ({
@@ -124,11 +126,47 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  usePlayerStore.setState(usePlayerStore.getInitialState());
+  useQueueStore.setState(useQueueStore.getInitialState());
   useLibraryStore.setState({ albums: [] });
   vi.restoreAllMocks();
 });
 
 describe("SearchModal keyboard context menus", () => {
+  it("updates an open keyboard menu without moving focus to a different action", async () => {
+    const { input } = await renderSearchResults();
+    fireEvent.keyDown(input, { key: "F10", shiftKey: true });
+    const labels = () =>
+      screen.getAllByRole("menuitem").map((item) => item.textContent);
+    const other = ["Add to Playlist...", "Go to Album", "Song Info"];
+    expect(labels()).toEqual(["Play", ...other]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+    const playlist = document.activeElement;
+    expect(playlist?.textContent).toBe(other[0]);
+
+    act(() => {
+      usePlayerStore.setState({
+        currentTrack: track,
+        isPlaying: false,
+        shuffle: true,
+        repeatMode: "all",
+      });
+      useQueueStore.setState({ tracks: [track, track], currentIndex: 1 });
+    });
+    expect(labels()).toEqual(["Play", "Play Next", ...other]);
+    expect(document.activeElement).toBe(playlist);
+    act(() => useQueueStore.setState({ currentIndex: 0 }));
+    expect(labels()).toEqual(["Play", "Play Next", "Add to Queue", ...other]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowUp" });
+    expect(document.activeElement?.textContent).toBe("Add to Queue");
+    act(() => {
+      useQueueStore.setState({ currentIndex: null });
+      usePlayerStore.setState({ currentTrack: null });
+    });
+    expect(labels()).toEqual(["Play", ...other]);
+    expect(document.activeElement?.textContent).toBe("Play");
+  });
+
   it("opens a track menu with Shift+F10 without playing, and Escape restores the result", async () => {
     const { input, trackResult } = await renderSearchResults();
 
