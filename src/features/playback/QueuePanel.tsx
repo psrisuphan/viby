@@ -410,7 +410,7 @@ export default function QueuePanel({ compact = false }: { compact?: boolean }) {
                   className="queue-list"
                   ref={previousListRef}
                   style={{
-                    opacity: 0.6,
+                    opacity: "var(--player-history-opacity, 0.6)",
                     position: "relative",
                     height: `${previousVirtualizer.getTotalSize()}px`,
                   }}

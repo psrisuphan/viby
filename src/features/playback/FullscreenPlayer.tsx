@@ -616,7 +616,9 @@ export default function FullscreenPlayer({
                     </button>
                   </div>
                   {showHistory && (
-                    <div style={{ opacity: 0.55 }}>
+                    <div
+                      style={{ opacity: "var(--player-history-opacity, 0.55)" }}
+                    >
                       {Array.from({ length: previousCount }, (_, i) => {
                         const track = tracks[i];
                         if (!track) return null;
