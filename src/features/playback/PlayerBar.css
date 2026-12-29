@@ -1,5 +1,5 @@
 .player-bar {
-  height: var(--player-bar-height);
+  min-height: var(--player-bar-height);
   width: 100%;
   position: relative;
   z-index: var(--z-player-bar);
@@ -424,7 +424,52 @@
 /* ── Container Queries for Responsiveness ── */
 
 @container playerbar (max-width: 850px) {
+  /* Reserve a strip below the buttons so the slider never crosses the
+     seek target. Keep the slider in the tab order even when collapsed. */
+  .player-right {
+    gap: var(--space-xs);
+    padding-bottom: 14px;
+  }
+
+  .volume-control {
+    position: relative;
+  }
+
   .volume-slider-wrapper {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 0 10px;
+    gap: var(--space-sm);
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .volume-control:hover .volume-slider-wrapper,
+  .volume-control:focus-within .volume-slider-wrapper,
+  .volume-slider-wrapper.is-dragging {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .volume-tooltip,
+  .volume-tooltip.visible {
+    position: static;
+    transform: none;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    opacity: 1;
+    visibility: visible;
+    font-variant-numeric: tabular-nums;
+    min-width: 4ch;
+  }
+
+  .volume-tooltip::after {
     display: none;
   }
 
@@ -504,21 +549,36 @@
     display: none !important;
   }
 
-  /* Row 2, Column 3: Extra controls shows only Track EQ + Queue */
+  /* Keep volume on the free side of the transport controls. */
+  .player-content {
+    position: relative;
+  }
+
+  .volume-control {
+    position: absolute;
+    left: var(--space-md);
+    bottom: 30px;
+  }
+
+  .volume-slider-wrapper {
+    left: 0;
+    transform: none;
+  }
+
+  .volume-slider {
+    width: 64px;
+  }
+
+  /* Row 2, Column 3: Track EQ + Queue */
   .player-right {
     grid-area: 2 / 3 / 3 / 4 !important;
+    padding-bottom: 0;
     width: auto !important;
     min-width: 0 !important;
     justify-content: flex-end !important;
   }
 
-  .player-right > :not(.track-eq-btn):not(.queue-btn) {
+  .player-right > :not(.track-eq-btn):not(.queue-btn):not(.volume-control) {
     display: none !important;
-  }
-}
-
-@media (max-width: 628px) {
-  .player-bar {
-    height: auto !important;
   }
 }

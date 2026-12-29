@@ -2,12 +2,15 @@
 
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setVolume } from "../../infrastructure/ipc/tauri";
+import { setVolume, toggleMutePlayback } from "../../infrastructure/ipc/tauri";
+import type { Track } from "../../shared/types";
 import PlayerBar from "./PlayerBar";
 import { usePlayerStore } from "./playerStore";
 import { expectVolumeCommit } from "./volumeCommitAssertions";
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  getTrackEqOverride: () => Promise.resolve(null),
+  toggleMutePlayback: vi.fn(() => Promise.resolve()),
   setVolume: vi.fn(() => Promise.resolve()),
 }));
 
@@ -15,11 +18,15 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
   useArtwork: () => ({ artworkUrl: null }),
 }));
 
-describe("PlayerBar volume drag interrupted by unmount", () => {
+describe("PlayerBar volume controls", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(setVolume).mockClear();
-    usePlayerStore.setState({ volume: 0.5, isMuted: false });
+    usePlayerStore.setState({
+      currentTrack: { id: "1", title: "One" } as Track,
+      volume: 0.5,
+      isMuted: false,
+    });
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: false,
       media: query,
@@ -50,6 +57,15 @@ describe("PlayerBar volume drag interrupted by unmount", () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("keeps mute a single click and supports keyboard volume changes", () => {
+    const { getByRole } = render(<PlayerBar />);
+    fireEvent.click(getByRole("button", { name: "Mute" }));
+    expect(toggleMutePlayback).toHaveBeenCalledTimes(1);
+    const slider = getByRole("slider", { name: "Volume" });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(setVolume).toHaveBeenLastCalledWith(0.51, { immediate: true });
   });
 
   it("commits the release value and holds the preview for 300 ms", () => {
