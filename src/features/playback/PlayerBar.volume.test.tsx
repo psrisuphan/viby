@@ -3,11 +3,13 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setVolume, toggleMutePlayback } from "../../infrastructure/ipc/tauri";
+import type { Track } from "../../shared/types";
 import PlayerBar from "./PlayerBar";
 import { usePlayerStore } from "./playerStore";
 import { expectVolumeCommit } from "./volumeCommitAssertions";
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  getTrackEqOverride: () => Promise.resolve(null),
   toggleMutePlayback: vi.fn(() => Promise.resolve()),
   setVolume: vi.fn(() => Promise.resolve()),
 }));
@@ -20,7 +22,11 @@ describe("PlayerBar volume controls", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(setVolume).mockClear();
-    usePlayerStore.setState({ volume: 0.5, isMuted: false });
+    usePlayerStore.setState({
+      currentTrack: { id: "1", title: "One" } as Track,
+      volume: 0.5,
+      isMuted: false,
+    });
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: false,
       media: query,

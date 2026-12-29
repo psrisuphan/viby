@@ -11,6 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track, TrackEqOverride } from "../../shared/types";
 
 const mocks = vi.hoisted(() => ({
+  next: vi.fn(async () => {}),
+  pause: vi.fn(async () => {}),
+  resume: vi.fn(async () => {}),
+  seek: vi.fn(async () => {}),
   clear: vi.fn(),
   delete: vi.fn(),
   get: vi.fn(),
@@ -19,6 +23,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../infrastructure/ipc/tauri", () => ({
+  nextTrack: mocks.next,
+  pausePlayback: mocks.pause,
+  resumePlayback: mocks.resume,
+  seekTo: mocks.seek,
   calculateEqResponseBackend: async () => Array(360).fill(0),
   clearTrackEqOverride: mocks.clear,
   deleteTrackEqOverride: mocks.delete,
@@ -33,6 +41,7 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
 
 import { useToastStore } from "../../shared/state/toastStore";
 import PlayerBar from "./PlayerBar";
+import { usePlaybackProgressStore } from "./playbackProgressStore";
 import { usePlayerStore } from "./playerStore";
 
 const track: Track = {
@@ -504,10 +513,8 @@ describe("PlayerBar track EQ restore after failed load", () => {
     ).toBe("3.0");
 
     clickLastCancel();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(mocks.clear).toHaveBeenCalledWith(trackB.id);
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(trackB.id));
     expect(mocks.preview).not.toHaveBeenCalledWith(
       trackB.id,
       savedA.enabled,
@@ -710,5 +717,89 @@ describe("PlayerBar track EQ restore after failed load", () => {
     await screen.findByText("Couldn't load track EQ");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Track EQ during playback", () => {
+  it("ends the overlay above the seek target after resizing", async () => {
+    mocks.get.mockResolvedValue(null);
+    render(<PlayerBar />);
+    const seek = screen.getByRole("slider", { name: "Playback position" });
+    const bounds = vi
+      .spyOn(seek, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, window.innerHeight - 102, 740, 24));
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Track equalizer for Track One",
+    });
+    expect(dialog.parentElement?.style.bottom).toBe("102px");
+    bounds.mockReturnValue(new DOMRect(0, window.innerHeight - 124, 540, 24));
+    fireEvent.resize(window);
+    expect(dialog.parentElement?.style.bottom).toBe("124px");
+  });
+
+  it("keeps transport and seek available and saves a draft only to the original song", async () => {
+    mocks.get.mockResolvedValue(null);
+    mocks.save.mockResolvedValue(savedOverride(true));
+    usePlaybackProgressStore.getState().setProgress(60, 180, 1, 1);
+    render(<PlayerBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Track EQ" }));
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: "Override global EQ" }),
+    );
+    setEqInput(".eq-preamp .eq-num", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(mocks.resume).toHaveBeenCalledOnce();
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(mocks.pause).toHaveBeenCalledOnce();
+    fireEvent.keyDown(
+      screen.getByRole("slider", { name: "Playback position" }),
+      { key: "ArrowRight" },
+    );
+    expect(mocks.seek).toHaveBeenCalledWith(61);
+    fireEvent.click(screen.getByRole("button", { name: "Next track" }));
+    expect(mocks.next).toHaveBeenCalledWith(true);
+    act(() =>
+      usePlayerStore.setState({
+        currentTrack: { ...track, id: "two", title: "Track Two" },
+      }),
+    );
+    expect(screen.getByText(/Preview paused/)).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "Track equalizer for Track One" }),
+    ).toBeTruthy();
+    setEqInput(".eq-preamp .eq-num", "5");
+    fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
+    await waitFor(() =>
+      expect(mocks.save).toHaveBeenCalledWith(
+        track.id,
+        true,
+        5,
+        expect.any(Array),
+      ),
+    );
+    expect(mocks.preview.mock.calls.every(([id]) => id === track.id)).toBe(
+      true,
+    );
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith("two"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("retains a draft when the queue ends until discard is confirmed", async () => {
+    mocks.get.mockResolvedValue(savedOverride(true));
+    render(<PlayerBar />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Track EQ override active" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    act(() => usePlayerStore.setState({ currentTrack: null }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByText(/Preview paused/)).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.save).not.toHaveBeenCalled();
   });
 });

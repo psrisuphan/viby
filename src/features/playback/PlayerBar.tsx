@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import { useUiStore } from "../../app/state/uiStore";
 import { seekTo, showTheaterMode } from "../../infrastructure/ipc/tauri";
@@ -209,7 +209,38 @@ export default function PlayerBar({
   const { displayVolume, sliderHandlers, onInteractionChange } =
     useVolumeInteraction(isMuted ? 0 : volume, { keepCommitPreview: true });
   const currentTrackId = currentTrack?.id;
-  const trackEqModal = useTrackEqModal(currentTrackId);
+  // Keep an edited profile attached to its original song through skips and stops.
+  const [draftTrack, setDraftTrack] = useState<Track | null>(null);
+  const eqTrack = draftTrack ?? currentTrack;
+  const trackEqModal = useTrackEqModal(eqTrack?.id);
+  const editingPrevious = eqTrack?.id !== currentTrackId;
+  const hasOverride = !editingPrevious && Boolean(trackEqModal.trackOverride);
+  const eqButton = useRef<HTMLButtonElement>(null);
+  const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+  const { isOpen } = trackEqModal;
+  useLayoutEffect(() => {
+    const button = eqButton.current;
+    const bar = button?.closest(".player-bar");
+    const seek = bar?.querySelector(".progress-container");
+    if (!isOpen || !button || !bar || !seek) return;
+    const position = () => {
+      const { left, width } = button.getBoundingClientRect();
+      setAnchorRect(
+        new DOMRect(left, seek.getBoundingClientRect().top, width, 0),
+      );
+    };
+    position();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(position);
+    observer?.observe(bar);
+    window.addEventListener("resize", position);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", position);
+    };
+  }, [isOpen]);
   const {
     handlePlayPause,
     handleShuffle,
@@ -261,6 +292,7 @@ export default function PlayerBar({
     }
   };
 
+  if (!currentTrack && !draftTrack) return null;
   const volumePercent = displayVolume * 100;
 
   return (
@@ -405,23 +437,14 @@ export default function PlayerBar({
         <div className="player-right">
           <button
             type="button"
-            className={`icon-btn track-eq-btn ${trackEqModal.trackOverride ? "active" : ""}`}
-            onClick={(event) => {
-              if (!currentTrack) return;
-              trackEqModal.open(event.currentTarget.getBoundingClientRect());
-            }}
-            disabled={!currentTrack}
-            title={
-              trackEqModal.trackOverride
-                ? "Track EQ override active"
-                : "Track EQ"
-            }
-            aria-label={
-              trackEqModal.trackOverride
-                ? "Track EQ override active"
-                : "Track EQ"
-            }
-            aria-pressed={Boolean(trackEqModal.trackOverride)}
+            ref={eqButton}
+            className={`icon-btn track-eq-btn ${hasOverride ? "active" : ""}`}
+            onClick={trackEqModal.open}
+            disabled={!currentTrack || editingPrevious}
+            title={hasOverride ? "Track EQ override active" : "Track EQ"}
+            aria-label={hasOverride ? "Track EQ override active" : "Track EQ"}
+            aria-pressed={hasOverride}
+            aria-expanded={trackEqModal.isReady}
           >
             <SlidersHorizontal size={16} />
           </button>
@@ -517,17 +540,21 @@ export default function PlayerBar({
           </button>
         </div>
       </div>
-      {trackEqModal.isReady && currentTrack && trackEqModal.anchorRect && (
+      {trackEqModal.isReady && eqTrack && anchorRect && (
         <TrackGraphicEqModal
-          key={`${currentTrack.id}:${trackEqModal.loadRevision}`}
-          track={currentTrack}
+          key={`${eqTrack.id}:${trackEqModal.loadRevision}`}
+          track={eqTrack}
+          onDraftChange={setDraftTrack}
           trackOverride={trackEqModal.trackOverride}
           overrideLoadState={trackEqModal.overrideLoadState}
-          anchorRect={trackEqModal.anchorRect}
+          anchorRect={anchorRect}
           onRetry={trackEqModal.retry}
           onSaved={trackEqModal.onSaved}
           onDeleted={trackEqModal.onDeleted}
-          onClose={trackEqModal.onClose}
+          onClose={() => {
+            trackEqModal.onClose();
+            setDraftTrack((draft) => (draft?.id === eqTrack.id ? null : draft));
+          }}
           onExplicitEdit={trackEqModal.noteExplicitEdit}
           captureExplicitEditToken={trackEqModal.captureExplicitEditToken}
         />

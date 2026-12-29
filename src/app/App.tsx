@@ -569,12 +569,10 @@ function App() {
               </Suspense>
             ) : null}
           </div>
-          {currentTrack && (
-            <PlayerBar
-              onMiniPlayer={startEnterMiniPlayer}
-              onTheaterMode={startEnterTheaterMode}
-            />
-          )}
+          <PlayerBar
+            onMiniPlayer={startEnterMiniPlayer}
+            onTheaterMode={startEnterTheaterMode}
+          />
         </div>
       </div>
 

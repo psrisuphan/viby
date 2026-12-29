@@ -19,7 +19,6 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
   const [overrideLoadState, setOverrideLoadState] =
     useState<TrackEqOverrideLoadState>("idle");
   const [loadRevision, setLoadRevision] = useState(0);
-  const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const requestRef = useRef(0);
   const explicitEditTokenRef = useRef(0);
 
@@ -62,7 +61,6 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
     setLoadedTrackId(null);
     setTrackOverride(null);
     setOverrideLoadState("idle");
-    setAnchorRect(null);
     if (!currentTrackId) return;
 
     loadOverride(currentTrackId);
@@ -71,10 +69,8 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
     };
   }, [currentTrackId, loadOverride]);
 
-  const open = (rect: DOMRect) => {
-    if (!currentTrackId) return;
-    setAnchorRect(rect);
-    setIsOpen(true);
+  const open = () => {
+    if (currentTrackId) setIsOpen(true);
   };
 
   const guard = (update: () => void) => {
@@ -90,12 +86,10 @@ export function useTrackEqModal(currentTrackId: string | undefined) {
     trackOverride,
     overrideLoadState,
     loadRevision,
-    anchorRect,
     isReady:
       isOpen &&
       currentTrackId !== undefined &&
-      loadedTrackId === currentTrackId &&
-      anchorRect !== null,
+      loadedTrackId === currentTrackId,
     open,
     retry,
     noteExplicitEdit,

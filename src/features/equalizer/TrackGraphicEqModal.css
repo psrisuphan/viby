@@ -21,7 +21,8 @@
 .track-eq-popover {
   position: absolute;
   width: min(500px, calc(100vw - 24px));
-  max-height: min(620px, calc(100vh - 110px));
+  bottom: 12px;
+  max-height: min(620px, calc(100% - 24px));
   border: 1px solid var(--border-glass);
   border-radius: 20px;
   background: var(--bg-glass-heavy);

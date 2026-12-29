@@ -1,5 +1,5 @@
 import { Music, RotateCcw, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useUiStore } from "../../app/state/uiStore";
 import {
@@ -17,6 +17,7 @@ import {
   notifyActionFailure,
   runActionWithFeedback,
 } from "../../shared/utils/actionFeedback";
+import { usePlayerStore } from "../playback/playerStore";
 import {
   isCurrentTrack,
   type TrackEqOverrideLoadState,
@@ -44,6 +45,7 @@ interface Props {
   onSaved: (override: TrackEqOverride, restoreToken?: number) => void;
   onDeleted: (restoreToken?: number) => void;
   onClose: () => void;
+  onDraftChange?: (track: Track | null) => void;
   onExplicitEdit?: () => void;
   captureExplicitEditToken?: () => number;
 }
@@ -57,6 +59,7 @@ export default function TrackGraphicEqModal({
   onSaved,
   onDeleted,
   onClose,
+  onDraftChange,
   onExplicitEdit,
   captureExplicitEditToken,
 }: Props) {
@@ -85,18 +88,23 @@ export default function TrackGraphicEqModal({
   const [gains, setGains] = useState(startingProfile.gains);
   const [overrideToggled, setOverrideToggled] = useState(false);
   const [hasExplicitEdit, setHasExplicitEdit] = useState(false);
-  const [isConfirmingDiscard, setIsConfirmingDiscard] = useState(false);
+  const [discardTarget, setDiscardTarget] = useState<
+    "close" | "settings" | null
+  >(null);
   const persistedStateLoaded = overrideLoadState === "loaded";
-  // Without the persisted state there is nothing to compare with, so any
-  // explicit edit counts as unsaved.
-  const hasUnsavedChanges = persistedStateLoaded
-    ? enabled !== startingProfile.enabled ||
-      (enabled &&
-        (preamp !== startingProfile.preamp ||
-          gains.some((gain, i) => gain !== startingProfile.gains[i])))
-    : hasExplicitEdit;
-  const eqStatus =
-    overrideLoadState === "failed"
+  // Enabling the controls only starts a preview. Disabling a saved profile
+  // would delete it, and edited values still matter with the controls hidden.
+  const hasUnsavedChanges =
+    preamp !== startingProfile.preamp ||
+    gains.some((gain, i) => gain !== startingProfile.gains[i]) ||
+    (startingProfile.enabled && !enabled);
+  useLayoutEffect(() => {
+    onDraftChange?.(hasUnsavedChanges ? track : null);
+  }, [hasUnsavedChanges, onDraftChange, track]);
+  const isActive = usePlayerStore((s) => s.currentTrack?.id === track.id);
+  const eqStatus = !isActive
+    ? "Playback changed · Preview paused"
+    : overrideLoadState === "failed"
       ? "Couldn't load track EQ"
       : overrideLoadState === "loading"
         ? "Loading track EQ…"
@@ -111,6 +119,7 @@ export default function TrackGraphicEqModal({
               : "Global EQ disabled";
 
   useEffect(() => {
+    if (!isActive) return;
     // Without the persisted state, mount/Cancel/Done must not guess "no
     // override" and clear a saved runtime or database override. Wait for an
     // explicit user edit (or a successful retry) before previewing.
@@ -152,6 +161,7 @@ export default function TrackGraphicEqModal({
     });
   }, [
     track.id,
+    isActive,
     enabled,
     preamp,
     gains,
@@ -247,7 +257,7 @@ export default function TrackGraphicEqModal({
   // Clicking outside and Escape are easy to do by accident, so they ask first.
   // The preview keeps playing until the user decides.
   const requestClose = () => {
-    if (hasUnsavedChanges) setIsConfirmingDiscard(true);
+    if (hasUnsavedChanges) setDiscardTarget("close");
     else restoreAndClose();
   };
 
@@ -283,7 +293,12 @@ export default function TrackGraphicEqModal({
     );
 
   const openGlobalEq = () => {
-    onClose();
+    if (hasUnsavedChanges) {
+      setDiscardTarget("settings");
+      return;
+    }
+    if (hasExplicitEdit) restoreAndClose();
+    else onClose();
     openSettings("equalizer");
   };
 
@@ -317,14 +332,15 @@ export default function TrackGraphicEqModal({
     window.innerWidth - popoverWidth / 2 - 12,
     Math.max(popoverWidth / 2 + 12, anchorRect.left + anchorRect.width / 2),
   );
-  const bottom = window.innerHeight - anchorRect.top + 12;
+  const bottom = Math.max(0, window.innerHeight - anchorRect.top);
 
   return createPortal(
     <AccessibleDialog
       ariaLabel={`Track equalizer for ${track.title}`}
       overlayClassName="track-eq-popover-layer"
       contentClassName="track-eq-popover"
-      contentStyle={{ left, bottom }}
+      overlayStyle={{ bottom }}
+      contentStyle={{ left }}
       overlayContent={
         <button
           type="button"
@@ -361,21 +377,23 @@ export default function TrackGraphicEqModal({
             >
               {eqStatus}
             </span>
-            {overrideLoadState === "failed" && onRetry && (
-              <button
-                type="button"
-                className="track-eq-retry"
-                onClick={onRetry}
-              >
-                Retry
-              </button>
-            )}
+            {overrideLoadState === "failed" &&
+              !hasUnsavedChanges &&
+              onRetry && (
+                <button
+                  type="button"
+                  className="track-eq-retry"
+                  onClick={onRetry}
+                >
+                  Retry
+                </button>
+              )}
           </div>
         </div>
         <button
           type="button"
           className="icon-btn track-eq-close"
-          onClick={restoreAndClose}
+          onClick={requestClose}
           title="Cancel"
         >
           <X size={17} />
@@ -451,7 +469,7 @@ export default function TrackGraphicEqModal({
           <button
             type="button"
             className="track-eq-secondary"
-            onClick={restoreAndClose}
+            onClick={requestClose}
           >
             Cancel
           </button>
@@ -460,7 +478,7 @@ export default function TrackGraphicEqModal({
           </button>
         </div>
       </div>
-      {isConfirmingDiscard &&
+      {discardTarget &&
         // Portalled because the popover clips and transforms its children.
         createPortal(
           <div className="track-eq-confirm-layer">
@@ -470,10 +488,11 @@ export default function TrackGraphicEqModal({
               confirmLabel="Discard changes"
               cancelLabel="Keep editing"
               onConfirm={() => {
-                setIsConfirmingDiscard(false);
+                setDiscardTarget(null);
                 restoreAndClose();
+                if (discardTarget === "settings") openSettings("equalizer");
               }}
-              onCancel={() => setIsConfirmingDiscard(false)}
+              onCancel={() => setDiscardTarget(null)}
             />
           </div>,
           document.body,

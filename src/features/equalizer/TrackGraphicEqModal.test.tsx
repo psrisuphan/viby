@@ -504,12 +504,40 @@ describe("TrackGraphicEqModal unsaved changes", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a toggle-only preview without asking and restores global EQ", async () => {
+    const onClose = vi.fn();
+    renderModal(null, { onClose });
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalled());
+    mocks.clear.mockClear();
+    pressEscape();
+    expect(discardDialog()).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
+    await waitFor(() => expect(mocks.clear).toHaveBeenCalledWith(track.id));
+  });
+
+  it("asks before discarding a disabled saved profile", () => {
+    renderModal(savedOverride(true));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override global EQ" }),
+    );
+    pressEscape();
+    expect(discardDialog()).toBeTruthy();
+  });
+
   it("asks after an edit even when the saved override could not be loaded", () => {
     const onClose = vi.fn();
     renderModal(null, { overrideLoadState: "failed", onClose });
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Override global EQ" }),
     );
+    const input =
+      document.querySelector<HTMLInputElement>(".eq-preamp .eq-num");
+    if (!input) throw new Error("Missing preamp input");
+    fireEvent.change(input, { target: { value: "4" } });
+    fireEvent.blur(input);
     clickOutside();
     expect(discardDialog()).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();

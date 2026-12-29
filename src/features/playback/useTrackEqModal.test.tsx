@@ -58,7 +58,7 @@ describe("useTrackEqModal", () => {
     });
     expect(result.current.trackOverride?.preamp_db).toBe(1);
 
-    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    act(() => result.current.open());
     expect(result.current.isReady).toBe(true);
 
     act(() =>
@@ -106,7 +106,7 @@ describe("useTrackEqModal", () => {
     });
 
     expect(result.current.overrideLoadState).toBe("failed");
-    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    act(() => result.current.open());
     expect(result.current.isOpen).toBe(true);
     expect(result.current.isReady).toBe(true);
     expect(result.current.trackOverride).toBeNull();
@@ -152,7 +152,7 @@ describe("useTrackEqModal", () => {
     expect(result.current.overrideLoadState).toBe("loaded");
     expect(result.current.trackOverride).toEqual(restored);
     expect(result.current.loadRevision).toBe(revision + 1);
-    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    act(() => result.current.open());
     expect(result.current.isReady).toBe(true);
   });
 
@@ -241,7 +241,7 @@ describe("useTrackEqModal", () => {
     expect(result.current.overrideLoadState).toBe("loaded");
     expect(result.current.trackOverride).toBeNull();
     expect(result.current.loadRevision).toBe(revision + 1);
-    act(() => result.current.open(new DOMRect(0, 0, 10, 10)));
+    act(() => result.current.open());
     expect(result.current.isReady).toBe(true);
   });
 });
