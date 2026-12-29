@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -13,7 +19,11 @@ vi.hoisted(() => {
     },
   });
 });
-vi.mock("../../infrastructure/ipc/tauri", () => ({}));
+const playback = vi.hoisted(() => ({
+  getPlaylistTracks: vi.fn(),
+  playTracks: vi.fn(),
+}));
+vi.mock("../../infrastructure/ipc/tauri", () => playback);
 vi.mock("../../shared/components/CustomScrollbar", () => ({
   default: () => null,
 }));
@@ -86,4 +96,36 @@ describe("Sidebar collapsed items", () => {
       ),
     ).toEqual(["R", "กี", "🇹🇭"]);
   });
+});
+
+it("plays the keyboard-selected sidebar playlist in saved order while idle", async () => {
+  useLibraryStore.setState({
+    playlists: [
+      {
+        id: "p",
+        name: "Road trip",
+        track_count: 3,
+        created_at: "",
+        updated_at: "",
+      },
+    ],
+  });
+  playback.getPlaylistTracks.mockResolvedValue([
+    { id: "b" },
+    { id: "a" },
+    { id: "b" },
+  ]);
+  render(<Sidebar />);
+  fireEvent.keyDown(screen.getByRole("button", { name: "Road trip" }), {
+    key: "F10",
+    shiftKey: true,
+  });
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Play", "Rename Playlist...", "Delete Playlist"]);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("menuitem", { name: "Play" }));
+  });
+  expect(playback.getPlaylistTracks).toHaveBeenCalledWith("p");
+  expect(playback.playTracks).toHaveBeenCalledWith(["b", "a", "b"], 0, false);
 });

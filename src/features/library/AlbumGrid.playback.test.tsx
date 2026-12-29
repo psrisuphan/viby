@@ -8,7 +8,9 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Album } from "../../shared/types";
+import { useToastStore } from "../../shared/state/toastStore";
+import type { Album, Track } from "../../shared/types";
+import { usePlayerStore } from "../playback/playerStore";
 import AlbumGrid from "./AlbumGrid";
 
 const mocks = vi.hoisted(() => ({
@@ -72,4 +74,40 @@ test("album clicks invoke playAlbum synchronously in click order", async () => {
   await act(async () => a.resolve());
   expect(mocks.playAlbum.mock.calls.map((args) => args[0])).toEqual(["A", "B"]);
   expect(mocks.getAlbumTracks).not.toHaveBeenCalled();
+});
+
+test("the grid menu plays an album directly with no loaded song", () => {
+  const album = { name: "Quiet", artist: "Ada", track_count: 1 } as Album;
+  render(<AlbumGrid horizontal albums={[album]} />);
+  fireEvent.contextMenu(screen.getByText("Quiet"));
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Play", "Album Info"]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Play" }));
+  expect(mocks.playAlbum).toHaveBeenLastCalledWith("Quiet", "Ada", false);
+});
+
+test("a stopped player rejects a pending album edit without a success toast", async () => {
+  const album = { name: "Quiet", artist: "Ada", track_count: 1 } as Album;
+  const tracks = pending<Track[]>();
+  mocks.getAlbumTracks.mockReturnValueOnce(tracks.promise);
+  mocks.addTracksToQueueNext.mockRejectedValueOnce({
+    kind: "Other",
+    message: "Playback changed. Queue unchanged.",
+  });
+  usePlayerStore.setState({ currentTrack: { id: "playing" } as Track });
+  render(<AlbumGrid horizontal albums={[album]} />);
+  fireEvent.contextMenu(screen.getByText("Quiet"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Play Next" }));
+  await act(async () => {
+    usePlayerStore.setState({ currentTrack: null });
+    tracks.resolve([{ id: "queued" } as Track]);
+  });
+  expect(mocks.addTracksToQueueNext).toHaveBeenCalledWith(["queued"]);
+  expect(useToastStore.getState().toasts).toEqual([
+    expect.objectContaining({
+      type: "error",
+      message: expect.stringContaining("Queue unchanged."),
+    }),
+  ]);
 });

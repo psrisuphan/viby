@@ -23,12 +23,10 @@ import {
   type VirtualItem,
 } from "@tanstack/react-virtual";
 import {
-  ArrowUpToLine,
   Disc,
   FolderOpen,
   Info,
   ListMusic,
-  ListPlus,
   ListX,
   Mic2,
   Play,
@@ -46,8 +44,6 @@ import { createPortal } from "react-dom";
 import { useUiStore } from "../../app/state/uiStore";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
 import {
-  addToQueue,
-  addToQueueNext,
   addTracksToQueue,
   addTracksToQueueNext,
   playTracks,
@@ -66,7 +62,9 @@ import type { Track } from "../../shared/types";
 import { runActionWithFeedback } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
 import { getPlatform } from "../../shared/utils/platform";
+import { trackActions } from "../playback/mediaQueueActions";
 import { usePlayerStore } from "../playback/playerStore";
+import { useQueueActions } from "../playback/useQueueActions";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import { findTrackAlbum } from "./findTrackAlbum";
 import { useLibraryStore } from "./libraryStore";
@@ -432,6 +430,7 @@ export default function SongTable({
   compact = false,
   scrollRef,
 }: SongTableProps) {
+  const { menuItems } = useQueueActions();
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const setSelectedAlbum = useUiStore((s) => s.setSelectedAlbum);
@@ -851,24 +850,6 @@ export default function SongTable({
     }
   };
 
-  const handleAddManyToQueue = (rows: readonly SongTableRow[]) =>
-    runActionWithFeedback(
-      () => addTracksToQueue(rows.map(({ track }) => track.id)),
-      {
-        failureMessage: "Couldn't add the selected songs to the queue.",
-        successMessage: `Added ${rows.length} songs to queue`,
-      },
-    );
-
-  const handleAddToQueue = useCallback(
-    (track: Track) =>
-      runActionWithFeedback(() => addToQueue(track.id), {
-        failureMessage: `Couldn't add "${track.title}" to the queue.`,
-        successMessage: `Added "${track.title}" to queue`,
-      }),
-    [],
-  );
-
   const handleRevealTrack = useCallback(async (track: Track) => {
     await revealTrackWithFeedback(track, revealTrackInFolder, (message, type) =>
       useToastStore.getState().addToast(message, type),
@@ -937,40 +918,31 @@ export default function SongTable({
         ]
       : [];
 
+  const selectionActions = (rows: readonly SongTableRow[]) => {
+    const trackIds = () => rows.map(({ track }) => track.id);
+    return {
+      play: () =>
+        runActionWithFeedback(
+          () => playTracks(trackIds(), 0, usePlayerStore.getState().shuffle),
+          { failureMessage: "Couldn't play the selected songs." },
+        ),
+      playNext: () =>
+        runActionWithFeedback(() => addTracksToQueueNext(trackIds()), {
+          failureMessage: "Couldn't play the selected songs next.",
+          successMessage: `Queued ${rows.length} songs to play next`,
+        }),
+      addToQueue: () =>
+        runActionWithFeedback(() => addTracksToQueue(trackIds()), {
+          failureMessage: "Couldn't add the selected songs to the queue.",
+          successMessage: `Added ${rows.length} songs to queue`,
+        }),
+    };
+  };
+
   const getMultiContextMenuItems = (
     rows: readonly SongTableRow[],
   ): ContextMenuItem[] => [
-    {
-      label: `Play ${rows.length} Songs`,
-      icon: <Play size={14} />,
-      onClick: () =>
-        runActionWithFeedback(
-          () =>
-            playTracks(
-              rows.map(({ track }) => track.id),
-              0,
-              usePlayerStore.getState().shuffle,
-            ),
-          { failureMessage: "Couldn't play the selected songs." },
-        ),
-    },
-    {
-      label: `Add ${rows.length} Songs to Queue`,
-      icon: <ListPlus size={14} />,
-      onClick: () => handleAddManyToQueue(rows),
-    },
-    {
-      label: `Play ${rows.length} Songs Next`,
-      icon: <ArrowUpToLine size={14} />,
-      onClick: () =>
-        runActionWithFeedback(
-          () => addTracksToQueueNext(rows.map(({ track }) => track.id)),
-          {
-            failureMessage: "Couldn't play the selected songs next.",
-            successMessage: `Queued ${rows.length} songs to play next`,
-          },
-        ),
-    },
+    ...menuItems(selectionActions(rows), rows.length),
     {
       label: `Add ${rows.length} Songs to Playlist...`,
       icon: <ListMusic size={14} />,
@@ -983,28 +955,12 @@ export default function SongTable({
     id,
     track,
   }: SongTableRow): ContextMenuItem[] => [
-    {
-      label: "Play",
-      icon: <Play size={14} />,
-      onClick: () => {
+    ...menuItems(
+      trackActions(track, () => {
         const index = visibleRows.findIndex((row) => row.id === id);
         if (index >= 0) void handlePlay(index);
-      },
-    },
-    {
-      label: "Add to Queue",
-      icon: <ListPlus size={14} />,
-      onClick: () => handleAddToQueue(track),
-    },
-    {
-      label: "Play Next",
-      icon: <ArrowUpToLine size={14} />,
-      onClick: () =>
-        runActionWithFeedback(() => addToQueueNext(track.id), {
-          failureMessage: `Couldn't play "${track.title}" next.`,
-          successMessage: `Queued "${track.title}" to play next`,
-        }),
-    },
+      }),
+    ),
     {
       label: "Add to Playlist...",
       icon: <ListMusic size={14} />,
@@ -1216,21 +1172,28 @@ export default function SongTable({
             <span className="song-selection-count">
               {selectedRows.length} selected
             </span>
+            {menuItems(selectionActions(selectedRows)).map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                className="btn btn-ghost"
+                aria-label={item.label}
+                title={item.label}
+                onClick={item.onClick}
+              >
+                {item.icon} <span>{item.label}</span>
+              </button>
+            ))}
             <button
               type="button"
               className="btn btn-ghost"
-              onClick={() => handleAddManyToQueue(selectedRows)}
-            >
-              <ListPlus size={14} /> Add to Queue
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
+              aria-label="Add to Playlist"
+              title="Add to Playlist"
               onClick={() =>
                 setTracksForPlaylist(selectedRows.map(({ track }) => track))
               }
             >
-              <ListMusic size={14} /> Add to Playlist
+              <ListMusic size={14} /> <span>Add to Playlist</span>
             </button>
             <button
               type="button"

@@ -12,8 +12,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useUiStore } from "../../app/state/uiStore";
 import {
-  addToQueue,
-  addToQueueNext,
   getRecentlyAddedTracks,
   getRecentlyPlayed,
   getTopArtistsPlayed,
@@ -37,7 +35,9 @@ import AlbumGrid from "../library/AlbumGrid";
 import { findTrackAlbum } from "../library/findTrackAlbum";
 import { useLibraryStore } from "../library/libraryStore";
 import TrackMetadataModal from "../library/TrackMetadataModal";
+import { trackActions } from "../playback/mediaQueueActions";
 import { usePlayerStore } from "../playback/playerStore";
+import { useQueueActions } from "../playback/useQueueActions";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import { useSettingsStore } from "../settings/settingsStore";
 import { recentlyAddedAlbums } from "./recentAlbums";
@@ -304,39 +304,15 @@ export default function HomeView() {
     setContextMenu({ x: e.clientX, y: e.clientY, track });
   };
 
+  const { menuItems } = useQueueActions();
   const getContextMenuItems = (track: Track): ContextMenuItem[] => [
-    {
-      label: "Play",
-      icon: <Play size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(() => playTrack(track.id), {
+    ...menuItems(
+      trackActions(track, () =>
+        runActionWithFeedback(() => playTrack(track.id), {
           failureMessage: `Couldn't play "${track.title}".`,
-        });
-        setContextMenu(null);
-      },
-    },
-    {
-      label: "Add to Queue",
-      icon: <ListPlus size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(() => addToQueue(track.id), {
-          failureMessage: `Couldn't add "${track.title}" to the queue.`,
-          successMessage: `Added "${track.title}" to queue`,
-        });
-        setContextMenu(null);
-      },
-    },
-    {
-      label: "Play Next",
-      icon: <ListPlus size={14} />,
-      onClick: () => {
-        void runActionWithFeedback(() => addToQueueNext(track.id), {
-          failureMessage: `Couldn't play "${track.title}" next.`,
-          successMessage: `Queued "${track.title}" to play next`,
-        });
-        setContextMenu(null);
-      },
-    },
+        }),
+      ),
+    ),
     {
       label: "Add to Playlist...",
       icon: <ListPlus size={14} />,

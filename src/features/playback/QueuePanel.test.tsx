@@ -4,6 +4,7 @@ import type { DndContextProps } from "@dnd-kit/core";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../shared/types";
+import { usePlayerStore } from "./playerStore";
 import QueuePanel from "./QueuePanel";
 import { useQueueStore } from "./queueStore";
 import { queueSortableId } from "./useQueueReorder";
@@ -52,6 +53,16 @@ function setQueue(ids: string[], entryIds: number[], revision: number) {
     revision,
   });
 }
+
+it("shows a paused track but not a stopped queue cursor as Now Playing", () => {
+  setQueue(["A", "B"], [1, 2], 1);
+  usePlayerStore.setState({ currentTrack: track("A"), isPlaying: false });
+  const view = render(<QueuePanel />);
+  expect(view.queryByText("Now Playing")).toBeTruthy();
+  act(() => usePlayerStore.setState({ currentTrack: null }));
+  expect(view.queryByText("Now Playing")).toBeNull();
+  view.unmount();
+});
 
 describe("QueuePanel drag reorder", () => {
   beforeEach(() => {

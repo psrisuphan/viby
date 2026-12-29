@@ -3,7 +3,6 @@ import {
   FolderPlus,
   Home,
   ListMusic,
-  ListPlus,
   Mic2,
   Music,
   PanelLeft,
@@ -15,16 +14,15 @@ import {
 import { lazy, Suspense, useRef, useState } from "react";
 import FolderManagementModal from "../../features/library/FolderManagementModal";
 import { useLibraryStore } from "../../features/library/libraryStore";
+import { useQueueActions } from "../../features/playback/useQueueActions";
 import {
   clearIfSame,
   createSavedPlaylist,
   deleteSavedPlaylist,
 } from "../../features/playlist/playlistMutations";
+import { playlistPlayback } from "../../features/playlist/playlistPlayback";
 import RenamePlaylistDialog from "../../features/playlist/RenamePlaylistDialog";
-import {
-  addTracksToQueue,
-  getPlaylistTracks,
-} from "../../infrastructure/ipc/tauri";
+import { getPlaylistTracks } from "../../infrastructure/ipc/tauri";
 import AccessibleDialog from "../../shared/components/AccessibleDialog";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import ContextMenu, {
@@ -34,7 +32,6 @@ import {
   type ContextMenuAnchor,
   getKeyboardContextMenuAnchor,
 } from "../../shared/components/menuKeyboard";
-import { useToastStore } from "../../shared/state/toastStore";
 import type { Playlist } from "../../shared/types";
 import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getModifierLabel } from "../lifecycle/shortcuts";
@@ -110,7 +107,7 @@ export default function Sidebar() {
 
   const isScanning = useLibraryStore((s) => s.isScanning);
   const playlists = useLibraryStore((s) => s.playlists);
-  const addToast = useToastStore((s) => s.addToast);
+  const { menuItems: playbackItems } = useQueueActions();
 
   const [isCreateModalOpen, setCreateModalOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
@@ -145,21 +142,6 @@ export default function Sidebar() {
     setMenuPos(anchor);
   };
 
-  const handleAddToQueue = async () => {
-    if (!contextPlaylist) return;
-    try {
-      const tracks = await getPlaylistTracks(contextPlaylist.id);
-      if (tracks.length === 0) return;
-
-      await addTracksToQueue(tracks.map(({ id }) => id));
-      addToast(`Added ${tracks.length} tracks to queue`, "success");
-    } catch (err) {
-      notifyActionFailure(err, "Couldn't add this playlist to the queue.");
-      console.error("Failed to fetch playlist tracks:", err);
-    }
-    setMenuPos(null);
-  };
-
   const handleDeletePlaylist = async () => {
     if (deleteTarget && (await deleteSavedPlaylist(deleteTarget))) {
       setDeleteTarget((target) => clearIfSame(target, deleteTarget));
@@ -167,11 +149,11 @@ export default function Sidebar() {
   };
 
   const menuItems: ContextMenuItem[] = [
-    {
-      label: "Add to Queue",
-      icon: <ListPlus size={14} />,
-      onClick: handleAddToQueue,
-    },
+    ...(contextPlaylist && contextPlaylist.track_count > 0
+      ? playbackItems(
+          playlistPlayback(() => getPlaylistTracks(contextPlaylist.id)),
+        )
+      : []),
     {
       label: "Rename Playlist...",
       icon: <Pencil size={14} />,

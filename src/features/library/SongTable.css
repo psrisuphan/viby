@@ -319,6 +319,7 @@
 
 /* Reserves room below the last row and floats above the list's bottom edge. */
 .song-selection-dock {
+  container: song-selection / inline-size;
   position: sticky;
   bottom: 0;
   z-index: var(--z-sticky);
@@ -367,6 +368,16 @@
 
 .song-selection-toolbar .song-selection-clear {
   padding-inline: var(--space-sm);
+}
+
+@container song-selection (max-width: 660px) {
+  .song-selection-toolbar .btn {
+    padding-inline: var(--space-sm);
+  }
+
+  .song-selection-toolbar .btn span {
+    display: none;
+  }
 }
 
 .empty-library-state {

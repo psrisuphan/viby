@@ -1,7 +1,6 @@
 import {
   Clock,
   Hash,
-  ListPlus,
   MoreHorizontal,
   Music,
   Pencil,
@@ -12,11 +11,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useUiStore } from "../../app/state/uiStore";
 import type { PlaylistEntry } from "../../infrastructure/ipc/tauri";
-import {
-  addTracksToQueue,
-  getPlaylistEntries,
-  playTracks as playTracksAtomic,
-} from "../../infrastructure/ipc/tauri";
+import { getPlaylistEntries } from "../../infrastructure/ipc/tauri";
 import ConfirmDialog from "../../shared/components/ConfirmDialog";
 import ContextMenu, {
   type ContextMenuItem,
@@ -24,20 +19,17 @@ import ContextMenu, {
 import CustomScrollbar from "../../shared/components/CustomScrollbar";
 import type { ContextMenuAnchor } from "../../shared/components/menuKeyboard";
 import { useArtwork } from "../../shared/hooks/useArtwork";
-import { useToastStore } from "../../shared/state/toastStore";
 import type { Track } from "../../shared/types";
-import {
-  notifyActionFailure,
-  runActionWithFeedback,
-} from "../../shared/utils/actionFeedback";
+import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { formatTime } from "../../shared/utils/formatTime";
-import { randomIndex } from "../../shared/utils/randomize";
 import { useLibraryStore } from "../library/libraryStore";
 import SongTable from "../library/SongTable";
 import { orderTracks } from "../library/sortTracks";
 import { useTrackSort } from "../library/useTrackSort";
+import { useQueueActions } from "../playback/useQueueActions";
 import { useSettingsStore } from "../settings/settingsStore";
 import { clearIfSame, deleteSavedPlaylist } from "./playlistMutations";
+import { playlistPlayback } from "./playlistPlayback";
 import { usePlaylistRevisionStore } from "./playlistRevisionStore";
 import { shouldRotatePlaylistArtwork } from "./playlistRotation";
 import RenamePlaylistDialog from "./RenamePlaylistDialog";
@@ -191,7 +183,7 @@ export default function PlaylistView() {
     wasScanningRef.current = isScanning;
     if (wasScanning && !isScanning) setScanEpoch((epoch) => epoch + 1);
   }, [isScanning]);
-  const addToast = useToastStore((s) => s.addToast);
+  const { menuItems: playbackItems } = useQueueActions();
   const [load, setLoad] = useState<PlaylistLoad | null>(null);
   const [menuPos, setMenuPos] = useState<
     (ContextMenuAnchor & { playlistId: string }) | null
@@ -309,47 +301,12 @@ export default function PlaylistView() {
     });
   };
 
-  const handleAddToQueue = async () => {
-    if (!canPlay) return;
-
-    try {
-      await addTracksToQueue(tracks.map(({ id }) => id));
-      addToast(`Added ${tracks.length} tracks to queue`, "success");
-    } catch (err) {
-      console.error("Failed to add tracks to queue", err);
-      notifyActionFailure(err, "Couldn't add this playlist to the queue.");
-    }
-    setMenuPos(null);
-  };
-
-  const playTracks = (shuffle = false) =>
-    runActionWithFeedback(
-      async () => {
-        if (!canPlay) return;
-        const startIndex = shuffle ? randomIndex(tracks.length) : 0;
-        await playTracksAtomic(
-          orderTracks(tracks, sort).map(({ id }) => id),
-          startIndex,
-          shuffle,
-        );
-      },
-      {
-        failureMessage: shuffle
-          ? "Couldn't shuffle this playlist."
-          : "Couldn't play this playlist.",
-      },
-    );
+  const playback = playlistPlayback(() =>
+    canPlay ? orderTracks(tracks, sort) : [],
+  );
 
   const menuItems: ContextMenuItem[] = [
-    ...(canPlay
-      ? [
-          {
-            label: "Add to Queue",
-            icon: <ListPlus size={14} />,
-            onClick: handleAddToQueue,
-          },
-        ]
-      : []),
+    ...(canPlay ? playbackItems(playback) : []),
     {
       label: "Rename Playlist...",
       icon: <Pencil size={14} />,
@@ -420,7 +377,7 @@ export default function PlaylistView() {
               type="button"
               className="btn btn-primary"
               disabled={!canPlay}
-              onClick={() => playTracks()}
+              onClick={playback.play}
             >
               <Play
                 size={20}
@@ -433,7 +390,7 @@ export default function PlaylistView() {
               type="button"
               className="btn btn-ghost"
               disabled={!canPlay}
-              onClick={() => playTracks(true)}
+              onClick={playback.shuffle}
             >
               <Shuffle size={20} />
               Shuffle
