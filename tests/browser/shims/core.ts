@@ -316,6 +316,18 @@ export async function invoke<T = unknown>(
   }
 
   switch (command) {
+    case "get_waveform": {
+      const count = _args?.thumbnail ? 48 : 1024;
+      return {
+        window_ms: 50,
+        peaks: Array.from({ length: count }, (_, i) =>
+          Math.round(
+            15 + 200 * Math.abs(Math.sin(i * 0.73) * Math.cos(i * 0.035)),
+          ),
+        ),
+        levels: [],
+      } as T;
+    }
     case "clear_waveform_cache":
       return null as T;
     case "history_preferences":

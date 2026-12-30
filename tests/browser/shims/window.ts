@@ -12,6 +12,10 @@ type Size = { width: number; height: number };
 type Position = { x: number; y: number };
 
 class BrowserWindow {
+  readonly label =
+    typeof window === "undefined"
+      ? "main"
+      : (new URLSearchParams(window.location.search).get("window") ?? "main");
   private resizable = true;
   private maximized = false;
 

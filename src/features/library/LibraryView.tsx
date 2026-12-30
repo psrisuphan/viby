@@ -455,6 +455,7 @@ export default function LibraryView() {
               <Suspense fallback={null}>
                 <SongTable
                   tracks={filteredTracks}
+                  showWaveforms
                   sort={songSort}
                   onSortChange={setSongSort}
                   isLibraryEmpty={tracks.length === 0}

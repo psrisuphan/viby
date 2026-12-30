@@ -40,6 +40,14 @@
   touch-action: none;
 }
 
+.progress-container.waveform-slot {
+  top: 0;
+  height: 20px;
+}
+:where(.player-bar:has(.waveform-slot)) .player-content {
+  margin-top: 18px;
+}
+
 .progress-bar-bg {
   /* Match PLAYBACK_PROGRESS_INTERVAL in src-tauri/src/audio/player.rs and
      the 0.1 second look-ahead in PlayerBar.tsx. */

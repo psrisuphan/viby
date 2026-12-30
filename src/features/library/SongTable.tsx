@@ -65,6 +65,7 @@ import { getPlatform } from "../../shared/utils/platform";
 import { trackActions } from "../playback/mediaQueueActions";
 import { usePlayerStore } from "../playback/playerStore";
 import { useQueueActions } from "../playback/useQueueActions";
+import { SongWaveform } from "../playback/Waveform";
 import AddToPlaylistModal from "../playlist/AddToPlaylistModal";
 import { findTrackAlbum } from "./findTrackAlbum";
 import { useLibraryStore } from "./libraryStore";
@@ -140,6 +141,7 @@ type SongTableProps = (
   isLibraryEmpty?: boolean;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
+  showWaveforms?: boolean;
   /** Number rows by album track number instead of list position. */
   showTrackNumbers?: boolean;
   compact?: boolean;
@@ -154,6 +156,7 @@ interface SongRowProps {
   scrollMargin: number;
   hideAlbumColumn?: boolean;
   hideArtwork?: boolean;
+  showWaveforms?: boolean;
   showTrackNumbers?: boolean;
   loadArtworkPaused?: boolean;
   onPlay: (index: number) => void;
@@ -206,6 +209,7 @@ const SongRow = memo(
     scrollMargin,
     hideAlbumColumn,
     hideArtwork,
+    showWaveforms,
     showTrackNumbers,
     loadArtworkPaused,
     onPlay,
@@ -350,6 +354,9 @@ const SongRow = memo(
             </div>
           )}
           <span>{track.title}</span>
+          {showWaveforms && (
+            <SongWaveform track={track} paused={!!loadArtworkPaused} />
+          )}
         </div>
         <div role="gridcell" className="col-artist">
           <button
@@ -426,6 +433,7 @@ export default function SongTable({
   isLibraryEmpty = false,
   hideAlbumColumn,
   hideArtwork,
+  showWaveforms,
   showTrackNumbers,
   compact = false,
   scrollRef,
@@ -1092,6 +1100,7 @@ export default function SongTable({
             scrollMargin,
             hideAlbumColumn,
             hideArtwork,
+            showWaveforms,
             showTrackNumbers,
             loadArtworkPaused,
             onPlay: handlePlay,

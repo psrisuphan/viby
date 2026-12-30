@@ -32,7 +32,6 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
-import { useWindowActive } from "../../app/lifecycle/useWindowActive";
 import {
   clearHistory,
   clearUpNext,
@@ -65,15 +64,14 @@ import "./FullscreenPlayer.css";
 
 function FullscreenProgressRow({
   isPlaying,
-  windowActive,
   prefersReducedMotion,
   reduceVisualEffects,
 }: {
   isPlaying: boolean;
-  windowActive: boolean;
   prefersReducedMotion: boolean;
   reduceVisualEffects: boolean;
 }) {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
   const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
   const durationSecs = usePlaybackProgressStore((s) => s.durationSecs);
   const generation = usePlaybackProgressStore((s) => s.generation);
@@ -85,21 +83,14 @@ function FullscreenProgressRow({
     <div className="fs-progress-wrap" data-tauri-no-drag>
       <span className="fs-time">{formatTime(displayTime)}</span>
       <VisualizerSeekBar
-        barCount={68}
-        barGapMultiplier={2.5}
+        track={currentTrack}
         wrapperClassName="fs-vis-wrap"
-        canvasClassName="fs-visualizer"
         progress={
           durationSecs > 0 ? (dragPct ?? positionSecs / durationSecs) : 0
         }
         durationSecs={durationSecs}
         generation={generation}
-        isPlaying={
-          isPlaying &&
-          windowActive &&
-          !prefersReducedMotion &&
-          !reduceVisualEffects
-        }
+        isPlaying={isPlaying && !prefersReducedMotion && !reduceVisualEffects}
         onSeek={(pct) => {
           void runActionWithFeedback(() => seekTo(pct * durationSecs), {
             failureMessage: "Could not seek to that position.",
@@ -292,7 +283,6 @@ export default function FullscreenPlayer({
   const currentIndex = useQueueStore((s) => s.currentIndex);
   const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
   const prefersReducedMotion = usePrefersReducedMotion();
-  const windowActive = useWindowActive();
 
   const { artworkUrl } = useArtwork(currentTrack?.id || null, { size: 768 });
   const qualityInfo = getPlaybackQualityInfo(
@@ -492,7 +482,6 @@ export default function FullscreenPlayer({
           {/* Progress */}
           <FullscreenProgressRow
             isPlaying={isPlaying}
-            windowActive={windowActive}
             prefersReducedMotion={prefersReducedMotion}
             reduceVisualEffects={reduceVisualEffects}
           />
