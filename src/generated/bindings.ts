@@ -109,6 +109,9 @@ export const commands = {
       mime_type: string;
     } | null>("get_track_artwork", { trackId, size }),
   clearArtworkCache: () => __TAURI_INVOKE<number>("clear_artwork_cache"),
+  getWaveform: (trackId: string, thumbnail: boolean) =>
+    __TAURI_INVOKE<Waveform>("get_waveform", { trackId, thumbnail }),
+  clearWaveformCache: () => __TAURI_INVOKE<null>("clear_waveform_cache"),
   getArtworkCacheRevision: () =>
     __TAURI_INVOKE<number>("get_artwork_cache_revision"),
   getRecentlyPlayed: () => __TAURI_INVOKE<Track[]>("get_recently_played"),
@@ -919,6 +922,13 @@ export type TrackEqOverride = {
    */
   gains: number[];
   updated_at: string;
+};
+
+export type Waveform = {
+  peaks: number[];
+  /**  Interleaved low, mid, high RMS amplitudes, scaled to 0..255. */
+  levels: number[];
+  window_ms: number;
 };
 
 /* Tauri Specta runtime */

@@ -97,8 +97,12 @@ or upload it automatically. Review and redact logs before sharing them.
   next song. Short skips contribute time. A listen counts as a play at
   30 seconds or halfway through a shorter-than-one-minute track.
   Pauses and skipped audio are excluded. Legacy starts are excluded from recaps.
-- In **Settings → Storage**, clear **Play history** or **Artwork cache**
-  individually. Clearing play history removes both histories from the live database. **Clear all** runs those two actions only. It does not
+- Viby stores waveform peaks and bass, mid and treble levels locally in
+  `waveforms.db`, keyed by track ID, file size and modification time.
+  This cache contains no playback timestamps or audio files. It may persist
+  after a track is removed. Clear it in **Settings → Storage**.
+- In **Settings → Storage**, clear **Play history**, **Waveform cache** or **Artwork cache**
+  individually. Clearing play history removes both histories from the live database. **Clear all** runs those three actions only. It does not
   remove music, library entries, playlists, logs, backups, system
   media-control artwork files under `mpris-artwork/`, or the Discord and
   EQ caches. History can begin accumulating again with playback, and

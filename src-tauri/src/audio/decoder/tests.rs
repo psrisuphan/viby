@@ -6,12 +6,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-struct TempWav {
-    path: PathBuf,
+pub(crate) struct TempWav {
+    pub(crate) path: PathBuf,
 }
 
 impl TempWav {
-    fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -24,7 +24,7 @@ impl TempWav {
         Self { path }
     }
 
-    fn write_pcm16(&self, sample_rate: u32, channels: u16, samples: &[i16]) {
+    pub(crate) fn write_pcm16(&self, sample_rate: u32, channels: u16, samples: &[i16]) {
         let data_len = (samples.len() * 2) as u32;
         let byte_rate = sample_rate * u32::from(channels) * 2;
         let block_align = channels * 2;

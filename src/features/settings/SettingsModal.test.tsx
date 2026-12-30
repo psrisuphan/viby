@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   clearPlayHistory: vi.fn(),
+  clearWaveformCache: vi.fn(),
   configureHistory: vi.fn(),
   getArtworkCacheSize: vi.fn(),
   getDiagnosticsSnapshot: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock("../../infrastructure/ipc/tauri", async (importOriginal) => {
   return {
     ...actual,
     clearPlayHistory: mocks.clearPlayHistory,
+    clearWaveformCache: mocks.clearWaveformCache,
     historyPreferences: async () => [true, false, false],
     configureHistory: mocks.configureHistory,
     getDiagnosticsSnapshot: mocks.getDiagnosticsSnapshot,
@@ -91,6 +93,16 @@ function artworkClearButton() {
 }
 
 describe("SettingsModal storage clears", () => {
+  it("clears waveform data independently of play history", async () => {
+    render(<SettingsModal isOpen initialTab="storage" onClose={vi.fn()} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear waveform cache" }),
+    );
+    await waitFor(() =>
+      expect(mocks.clearWaveformCache).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.clearPlayHistory).not.toHaveBeenCalled();
+  });
   it("reports a failed artwork cache clear without updating cleared state", async () => {
     mocks.invalidateArtwork.mockRejectedValueOnce(new Error("cache locked"));
     render(<SettingsModal isOpen initialTab="storage" onClose={vi.fn()} />);

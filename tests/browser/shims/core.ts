@@ -316,6 +316,8 @@ export async function invoke<T = unknown>(
   }
 
   switch (command) {
+    case "clear_waveform_cache":
+      return null as T;
     case "history_preferences":
       return [true, false, true] as T;
     case "configure_history":

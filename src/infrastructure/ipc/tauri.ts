@@ -607,6 +607,11 @@ export async function clearPlayHistory(): Promise<void> {
   return discardResult(commands.clearPlayHistory());
 }
 
+export const getWaveform = (trackId: string, thumbnail = false) =>
+  commands.getWaveform(trackId, thumbnail);
+export const clearWaveformCache = () =>
+  discardResult(commands.clearWaveformCache());
+
 export async function clearBackendArtworkCache(): Promise<number> {
   return commands.clearArtworkCache();
 }

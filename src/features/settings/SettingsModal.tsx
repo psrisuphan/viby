@@ -23,6 +23,7 @@ import { createPortal } from "react-dom";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
 import {
   clearPlayHistory,
+  clearWaveformCache,
   getDiagnosticsSnapshot,
   setVolume as setRustVolume,
 } from "../../infrastructure/ipc/tauri";
@@ -176,8 +177,18 @@ export default function SettingsModal({
     }
   };
 
+  const handleClearWaveforms = async () => {
+    try {
+      await clearWaveformCache();
+      addToast("Waveform cache cleared", "success");
+    } catch (error) {
+      notifyActionFailure(error, "Couldn't clear the waveform cache.");
+    }
+  };
+
   const performClearAll = async () => {
     let historyCleared = false;
+    let artworkCleared = false;
     try {
       await clearPlayHistory();
       // History is gone even if the artwork step below fails, so invalidate
@@ -188,9 +199,16 @@ export default function SettingsModal({
       await invalidateArtwork();
       setArtworkCacheSize(0);
       setClearedArtwork(true);
+      artworkCleared = true;
+      await clearWaveformCache();
       addToast("All caches cleared", "success");
     } catch (error) {
-      if (historyCleared) {
+      if (artworkCleared) {
+        notifyActionFailure(
+          error,
+          "Play history and artwork cleared, but the waveform cache couldn't be cleared.",
+        );
+      } else if (historyCleared) {
         notifyActionFailure(
           error,
           "Play history cleared, but the artwork cache couldn't be cleared.",
@@ -279,6 +297,7 @@ export default function SettingsModal({
                 onClearHistory={handleClearHistory}
                 onClearArtwork={handleClearArtwork}
                 onClearAll={handleClearAll}
+                onClearWaveforms={handleClearWaveforms}
               />
             )}
             {activeTab === "shortcuts" && <ShortcutsTab />}
@@ -298,7 +317,7 @@ export default function SettingsModal({
           description={
             pendingStorageClear === "history"
               ? "This permanently removes all listens and the play history used by Recently Played and Top Artists. This cannot be undone."
-              : "This permanently removes all listens and play history and clears cached artwork. This cannot be undone."
+              : "This permanently removes all listens and play history and clears cached artwork and waveforms. This cannot be undone."
           }
           confirmLabel={
             pendingStorageClear === "history" ? "Clear history" : "Clear all"
@@ -827,6 +846,7 @@ interface StorageTabProps {
   onClearHistory: () => void;
   onClearArtwork: () => void;
   onClearAll: () => void;
+  onClearWaveforms: () => void;
 }
 
 function StorageTab({
@@ -836,6 +856,7 @@ function StorageTab({
   onClearHistory,
   onClearArtwork,
   onClearAll,
+  onClearWaveforms,
 }: StorageTabProps) {
   const { preferences, busy, save, error, load } = useHistoryPreferences();
   const [recording, privateSession] = preferences ?? [false, false];
@@ -954,12 +975,34 @@ function StorageTab({
             </div>
           </div>
 
+          <div className="cache-item">
+            <div className="cache-item-icon">
+              <HardDrive size={18} />
+            </div>
+            <div className="cache-item-info">
+              <div className="cache-item-name">Waveform cache</div>
+              <div className="cache-item-desc">
+                Saved song shapes and bass, mid and treble levels. Viby rebuilds
+                them as needed.
+              </div>
+            </div>
+            <div className="cache-item-action">
+              <button
+                type="button"
+                className="btn-cache-clear"
+                aria-label="Clear waveform cache"
+                onClick={onClearWaveforms}
+              >
+                <Trash2 size={14} /> Clear
+              </button>
+            </div>
+          </div>
+
           <div className="cache-clear-all-row">
             <button
               type="button"
               className="btn-cache-clear-all"
               onClick={onClearAll}
-              disabled={clearedHistory && clearedArtwork}
             >
               <Trash2 size={15} />
               Clear all
