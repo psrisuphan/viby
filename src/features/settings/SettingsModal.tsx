@@ -41,6 +41,7 @@ import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getPlatform } from "../../shared/utils/platform";
 import EqualizerTab, { type EqualizerView } from "../equalizer/EqualizerTab";
 import { usePlayerStore } from "../playback/playerStore";
+import { forgetWaveforms } from "../playback/useWaveform";
 import { useHistoryPreferences } from "./historyPreferences";
 import { useSettingsStore } from "./settingsStore";
 import ThemePicker from "./ThemePicker";
@@ -180,6 +181,7 @@ export default function SettingsModal({
   const handleClearWaveforms = async () => {
     try {
       await clearWaveformCache();
+      forgetWaveforms();
       addToast("Waveform cache cleared", "success");
     } catch (error) {
       notifyActionFailure(error, "Couldn't clear the waveform cache.");
@@ -201,6 +203,7 @@ export default function SettingsModal({
       setClearedArtwork(true);
       artworkCleared = true;
       await clearWaveformCache();
+      forgetWaveforms();
       addToast("All caches cleared", "success");
     } catch (error) {
       if (artworkCleared) {

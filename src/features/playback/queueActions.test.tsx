@@ -29,9 +29,6 @@ vi.mock("../../shared/components/CustomScrollbar", () => ({
   default: () => null,
 }));
 vi.mock("./VisualizerSeekBar", () => ({ default: () => null }));
-vi.mock("../../app/lifecycle/useWindowActive", () => ({
-  useWindowActive: () => true,
-}));
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getVirtualItems: () =>

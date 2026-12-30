@@ -20,7 +20,6 @@ import {
   useState,
 } from "react";
 import { getModifierLabel } from "../../app/lifecycle/shortcuts";
-import { useWindowActive } from "../../app/lifecycle/useWindowActive";
 import { useUiStore } from "../../app/state/uiStore";
 import { hideToBackground, seekTo } from "../../infrastructure/ipc/tauri";
 import AccessibleSlider from "../../shared/components/AccessibleSlider";
@@ -51,15 +50,14 @@ const backgroundCloseTitle =
 
 function MiniProgressRow({
   isPlaying,
-  windowActive,
   prefersReducedMotion,
   reduceVisualEffects,
 }: {
   isPlaying: boolean;
-  windowActive: boolean;
   prefersReducedMotion: boolean;
   reduceVisualEffects: boolean;
 }) {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
   const positionSecs = usePlaybackProgressStore((s) => s.positionSecs);
   const durationSecs = usePlaybackProgressStore((s) => s.durationSecs);
   const generation = usePlaybackProgressStore((s) => s.generation);
@@ -71,22 +69,14 @@ function MiniProgressRow({
     <div className="mini-progress-row" data-tauri-no-drag>
       <span className="mini-time">{formatTime(displaySecs)}</span>
       <VisualizerSeekBar
-        barCount={46}
-        barGapMultiplier={2}
+        track={currentTrack}
         wrapperClassName="mini-vis-wrap"
-        canvasClassName="mini-visualizer"
-        redrawOnThemeChange
         progress={
           durationSecs > 0 ? (dragPct ?? positionSecs / durationSecs) : 0
         }
         durationSecs={durationSecs}
         generation={generation}
-        isPlaying={
-          isPlaying &&
-          windowActive &&
-          !prefersReducedMotion &&
-          !reduceVisualEffects
-        }
+        isPlaying={isPlaying && !prefersReducedMotion && !reduceVisualEffects}
         onSeek={(pct) => {
           void runActionWithFeedback(() => seekTo(pct * durationSecs), {
             failureMessage: "Could not seek to that position.",
@@ -221,7 +211,6 @@ export default function MiniPlayer({ onExpand }: Props) {
   );
   const reduceVisualEffects = useSettingsStore((s) => s.reduceVisualEffects);
   const prefersReducedMotion = usePrefersReducedMotion();
-  const windowActive = useWindowActive();
   const setMiniPlayerAlwaysOnTop = useSettingsStore(
     (s) => s.setMiniPlayerAlwaysOnTop,
   );
@@ -391,7 +380,6 @@ export default function MiniPlayer({ onExpand }: Props) {
       {/* ── Visualizer / progress row ── */}
       <MiniProgressRow
         isPlaying={isPlaying}
-        windowActive={windowActive}
         prefersReducedMotion={prefersReducedMotion}
         reduceVisualEffects={reduceVisualEffects}
       />

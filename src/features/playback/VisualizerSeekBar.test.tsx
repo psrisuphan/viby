@@ -13,17 +13,14 @@ describe("VisualizerSeekBar", () => {
   function renderBar(simple = false) {
     return render(
       <VisualizerSeekBar
+        track={null}
         progress={0.25}
         durationSecs={100}
         isPlaying={false}
         onSeek={onSeek}
         onDragProgress={onDragProgress}
         simple={simple}
-        barCount={46}
-        barGapMultiplier={2}
         wrapperClassName="mini-vis-wrap"
-        canvasClassName="mini-visualizer"
-        redrawOnThemeChange
       />,
     );
   }
@@ -43,15 +40,6 @@ describe("VisualizerSeekBar", () => {
         unobserve() {}
         disconnect() {}
       },
-    );
-    // jsdom has no 2D canvas; the visualizer only needs a context that accepts draw calls.
-    const canvasContext: unknown = new Proxy(() => {}, {
-      get: () => canvasContext,
-      apply: () => canvasContext,
-      set: () => true,
-    });
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-      () => canvasContext as CanvasRenderingContext2D,
     );
     Element.prototype.setPointerCapture = () => {};
     Element.prototype.hasPointerCapture = () => true;
@@ -76,24 +64,21 @@ describe("VisualizerSeekBar", () => {
     vi.restoreAllMocks();
   });
 
-  it("pass2 gesture from a previous track cannot seek a new one", () => {
+  it("a gesture from a previous track cannot seek a new one", () => {
     const { getByRole, rerender } = renderBar();
     const slider = getByRole("slider");
     fireEvent.pointerDown(slider, { ...POINTER, clientX: 50 });
     const seekB = vi.fn();
     rerender(
       <VisualizerSeekBar
+        track={null}
         progress={0}
         durationSecs={240}
         isPlaying={false}
         onSeek={seekB}
         onDragProgress={onDragProgress}
         simple={false}
-        barCount={46}
-        barGapMultiplier={2}
         wrapperClassName="mini-vis-wrap"
-        canvasClassName="mini-visualizer"
-        redrawOnThemeChange
       />,
     );
     fireEvent.pointerUp(slider, { ...POINTER, clientX: 80 });
@@ -103,6 +88,7 @@ describe("VisualizerSeekBar", () => {
   it("a generation change with equal duration also cancels the gesture", () => {
     const bar = (generation: number, seek: typeof onSeek) => (
       <VisualizerSeekBar
+        track={null}
         progress={0.25}
         durationSecs={100}
         generation={generation}
@@ -110,11 +96,7 @@ describe("VisualizerSeekBar", () => {
         onSeek={seek}
         onDragProgress={onDragProgress}
         simple={false}
-        barCount={46}
-        barGapMultiplier={2}
         wrapperClassName="mini-vis-wrap"
-        canvasClassName="mini-visualizer"
-        redrawOnThemeChange
       />
     );
     const { getByRole, rerender } = render(bar(1, onSeek));
@@ -125,11 +107,11 @@ describe("VisualizerSeekBar", () => {
     fireEvent.pointerUp(slider, { ...POINTER, clientX: 80 });
     expect(seekB).not.toHaveBeenCalled();
   });
-  it("renders the canvas slider with the playback position aria text", () => {
+  it("renders the fallback slider with the playback position aria text", () => {
     const { container, getByRole } = renderBar();
     const slider = getByRole("slider", { name: "Playback position" });
     expect(slider.getAttribute("aria-valuetext")).toBe("0:25 of 1:40");
-    expect(container.querySelector("canvas.mini-visualizer")).toBeTruthy();
+    expect(container.querySelector(".simple-playback-progress")).toBeTruthy();
     expect(slider.className).toContain("mini-vis-wrap");
   });
 
