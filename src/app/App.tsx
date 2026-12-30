@@ -11,6 +11,7 @@ import { usePlaybackProgressStore } from "../features/playback/playbackProgressS
 import { usePlayerStore } from "../features/playback/playerStore";
 import { useQueueStore } from "../features/playback/queueStore";
 import { usePlayerSync } from "../features/playback/usePlayerSync";
+import { HistoryNotice } from "../features/settings/historyPreferences";
 import { useSettingsStore } from "../features/settings/settingsStore";
 import {
   applyTheme,
@@ -469,6 +470,7 @@ function App() {
         <div className="content-wrapper">
           <div className="content-row">
             <main className="content-area">
+              <HistoryNotice />
               {isLibraryLoading && isLibraryLoaded && (
                 <div
                   className="app-status-banner"

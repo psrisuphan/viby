@@ -40,6 +40,7 @@ import { notifyActionFailure } from "../../shared/utils/actionFeedback";
 import { getPlatform } from "../../shared/utils/platform";
 import EqualizerTab, { type EqualizerView } from "../equalizer/EqualizerTab";
 import { usePlayerStore } from "../playback/playerStore";
+import { useHistoryPreferences } from "./historyPreferences";
 import { useSettingsStore } from "./settingsStore";
 import ThemePicker from "./ThemePicker";
 import "./SettingsModal.css";
@@ -296,8 +297,8 @@ export default function SettingsModal({
           }
           description={
             pendingStorageClear === "history"
-              ? "This permanently removes play history used by Recently Played and Top Artists. This cannot be undone."
-              : "This permanently removes play history and clears cached artwork. This cannot be undone."
+              ? "This permanently removes all listens and the play history used by Recently Played and Top Artists. This cannot be undone."
+              : "This permanently removes all listens and play history and clears cached artwork. This cannot be undone."
           }
           confirmLabel={
             pendingStorageClear === "history" ? "Clear history" : "Clear all"
@@ -836,8 +837,59 @@ function StorageTab({
   onClearArtwork,
   onClearAll,
 }: StorageTabProps) {
+  const { preferences, busy, save, error, load } = useHistoryPreferences();
+  const [recording, privateSession] = preferences ?? [false, false];
   return (
     <div className="settings-panel-list">
+      <section className="settings-panel-group">
+        <h3 className="settings-panel-title">Listening history</h3>
+        <div className="settings-select-row">
+          <div>
+            <div className="settings-select-label">
+              Record listening history
+            </div>
+            <div className="settings-control-desc" id="history-description">
+              Save song details, local start time, time listened and how each
+              listen ended on this device until you clear history, even after
+              removing a song. Turning recording off keeps past history.
+              Recording resumes with the next song when enabled.
+            </div>
+          </div>
+          <SettingsSwitch
+            label="Record listening history"
+            describedBy="history-description"
+            checked={recording}
+            disabled={!preferences || busy}
+            onChange={(value) => void save(value, privateSession)}
+          />
+        </div>
+        <div className="settings-select-row">
+          <div>
+            <div className="settings-select-label">Private Session</div>
+            <div className="settings-control-desc" id="private-description">
+              Pause both recent plays and listening history until you turn this
+              off or quit Viby. Discord and system media controls are separate.
+            </div>
+          </div>
+          <SettingsSwitch
+            label="Private Session"
+            describedBy="private-description"
+            checked={privateSession}
+            disabled={!preferences || busy}
+            onChange={(value) => void save(recording, value)}
+          />
+        </div>
+        {error && (
+          <div role="alert">
+            {error}
+            {!preferences && (
+              <button type="button" onClick={() => void load()}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+      </section>
       <section className="settings-panel-group">
         <h3 className="settings-panel-title">Stored Data</h3>
         <div className="storage-panel">
@@ -851,7 +903,7 @@ function StorageTab({
                 Powers Recently Played and Top Artists.
               </div>
               <div className="cache-item-badge">
-                Persistent · Up to 5,000 plays
+                All listens · Up to 5,000 recent starts
               </div>
             </div>
             <div className="cache-item-action">

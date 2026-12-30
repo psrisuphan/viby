@@ -599,6 +599,10 @@ export async function getGenres(): Promise<string[]> {
   return commands.getGenres();
 }
 
+export const historyPreferences = () => commands.historyPreferences();
+export const configureHistory = (recording: boolean, privateSession: boolean) =>
+  discardResult(commands.configureHistory(recording, privateSession));
+
 export async function clearPlayHistory(): Promise<void> {
   return discardResult(commands.clearPlayHistory());
 }
