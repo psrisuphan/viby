@@ -292,6 +292,23 @@ fails. Recording does not wait for a database write; saturation or shutdown
 timeout can leave plays unrecorded. History is not a durable acknowledgment of
 playback.
 
+The same worker maintains independent `listens` rows for recaps. The
+audio source counts interleaved samples after seek fallback and inside
+the gapless gate. Recovery reuses the occurrence, while repeat creates
+another. These counts measure content pulled by the output pipeline,
+including any frames still buffered by the device. The worker checks
+once a second and saves changes after ten more seconds of content or
+when playback ends. An unclosed checkpoint reads as interrupted.
+A stalled database or unavailable writer can extend the recovery window.
+Clear History invalidates active meters and deletes both tables' contents
+in a single transaction. Recording resumes on the next track.
+
+To measure incremental storage run
+`cargo test --manifest-path src-tauri/Cargo.toml --lib simulated_listening_year -- --ignored --nocapture`.
+With synthetic metadata, 18,250 listens (50 per day for 365 days)
+added about 3.4 MiB of SQLite pages including indexes, excluding the
+existing recent-start cache, temporary WAL and migration backups.
+
 ## 6. EQ and optional integrations
 
 [Curve commands](../src-tauri/src/commands/curves.rs) read local measurements

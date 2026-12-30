@@ -1,7 +1,10 @@
+mod listening;
+pub(crate) use listening::{End, Meter};
+use listening::{Listen, Policy};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
@@ -19,6 +22,8 @@ struct PlayHistoryEntry {
 }
 
 enum PlayHistoryCommand {
+    Listen(Box<Listen>),
+    Configure(bool, bool, SyncSender<Result<(), String>>),
     Record(PlayHistoryEntry),
     AliasBarrier(SyncSender<()>),
     Clear(SyncSender<Result<(), String>>),
@@ -72,6 +77,8 @@ enum WorkerShutdownState {
 /// Accepted entries retain FIFO order; a saturated queue is reported to the
 /// caller instead of blocking playback while a scan owns the DB writer.
 pub struct PlayHistoryWriter {
+    policy: Arc<Policy>,
+    disclosed: Arc<AtomicBool>,
     sender: Mutex<Option<SyncSender<PlayHistoryCommand>>>,
     worker_shutdown: Mutex<WorkerShutdownState>,
     stats: std::sync::Arc<PlayHistoryWorkerStats>,
@@ -102,11 +109,47 @@ impl PlayHistoryWriter {
         let (sender, receiver) = mpsc::sync_channel(capacity);
         let stats = std::sync::Arc::new(PlayHistoryWorkerStats::default());
         let worker_stats = std::sync::Arc::clone(&stats);
+        let (recording, seen) = database
+            .history_preferences()
+            .map_err(std::io::Error::other)?;
+        let policy = Arc::new(Policy::new(recording));
+        let worker_policy = policy.clone();
+        let disclosed = Arc::new(AtomicBool::new(seen));
+        let worker_disclosed = disclosed.clone();
         let worker = std::thread::Builder::new()
             .name("viby-play-history".into())
             .spawn(move || {
-                while let Ok(command) = receiver.recv() {
+                let mut listens = Vec::<Listen>::new();
+                let mut next = Instant::now();
+                loop {
+                    if !listens.is_empty() && Instant::now() >= next {
+                        listens.retain_mut(|l| l.checkpoint(&database, false));
+                        next = Instant::now() + Duration::from_secs(1);
+                    }
+                    let command = if listens.is_empty() {
+                        let Ok(command) = receiver.recv() else { break };
+                        command
+                    } else {
+                        match receiver.recv_timeout(next.saturating_duration_since(Instant::now()))
+                        {
+                            Ok(command) => command,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    };
                     match command {
+                        PlayHistoryCommand::Listen(listen) => listens.push(*listen),
+                        PlayHistoryCommand::Configure(recording, private, ack) => {
+                            let result = database
+                                .save_history_preferences(recording)
+                                .map_err(|e| e.to_string());
+                            if result.is_ok() {
+                                worker_policy.change(recording, private);
+                                worker_disclosed.store(true, Ordering::Release);
+                                listens.retain_mut(|l| l.checkpoint(&database, false));
+                            }
+                            let _ = ack.send(result);
+                        }
                         PlayHistoryCommand::Record(entry) => {
                             let track_id = entry.track_id;
                             match database.record_play_at(&track_id, entry.played_at) {
@@ -132,18 +175,27 @@ impl PlayHistoryWriter {
                             let result = database
                                 .clear_play_history()
                                 .map_err(|error| error.to_string());
+                            if result.is_ok() {
+                                worker_policy.clear();
+                            }
                             let _ = acknowledgement.send(result);
                         }
                         #[cfg(test)]
                         PlayHistoryCommand::Flush(acknowledgement) => {
+                            listens.retain_mut(|l| l.checkpoint(&database, false));
                             let _ = acknowledgement.send(());
                         }
                     }
                     worker_stats.pending_commands.fetch_sub(1, Ordering::SeqCst);
                 }
+                for mut listen in listens {
+                    listen.checkpoint(&database, true);
+                }
             })?;
 
         Ok(Self {
+            policy,
+            disclosed,
             sender: Mutex::new(Some(sender)),
             worker_shutdown: Mutex::new(WorkerShutdownState::Running(Some(worker))),
             stats,
@@ -187,6 +239,9 @@ impl PlayHistoryWriter {
             return Err(PlayHistoryQueueError::Disconnected);
         };
 
+        if !self.policy.enabled() {
+            return Ok(());
+        }
         self.stats.pending_commands.fetch_add(1, Ordering::SeqCst);
         self.stats.pending_records.fetch_add(1, Ordering::SeqCst);
         sender

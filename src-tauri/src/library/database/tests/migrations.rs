@@ -678,7 +678,7 @@ fn v8_migration_converts_second_precision_mtimes_to_nanoseconds() {
         schema_version(&reopened.writer()).unwrap(),
         CURRENT_SCHEMA_VERSION
     );
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     assert_eq!(
         reopened
             .get_track("dated")

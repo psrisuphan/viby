@@ -316,6 +316,10 @@ export async function invoke<T = unknown>(
   }
 
   switch (command) {
+    case "history_preferences":
+      return [true, false, true] as T;
+    case "configure_history":
+      return null as T;
     case "get_all_tracks":
     case "get_albums":
     case "get_artists":

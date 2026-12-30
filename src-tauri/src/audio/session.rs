@@ -9,6 +9,7 @@ use crate::audio::decoder::SymphoniaDecoder;
 use crate::audio::eq::{EqParams, EqSource};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::{AudioOutput, OutputSummary};
+use crate::library::play_history::{End, Meter};
 use crate::models::Track;
 use crate::playback::queue::{PreloadGateState, PreloadToken};
 
@@ -30,6 +31,7 @@ pub(crate) fn normalized_seek_position(position_secs: f64, duration_secs: f64) -
 
 #[derive(Clone, Debug)]
 pub(crate) struct SessionRestoreSpec {
+    pub(crate) meter: Option<Arc<Meter>>,
     pub(crate) path: String,
     pub(crate) position_secs: f64,
     pub(crate) volume: f32,
@@ -40,6 +42,54 @@ pub(crate) struct SessionRestoreSpec {
 pub(crate) struct AudioSession {
     pub(crate) output: AudioOutput,
     pub(crate) sink: Player,
+}
+
+/// Wrap the prepared source *inside* the preload gate. Paused players,
+/// held preloads and sequential seeks therefore never advance the meter.
+pub(crate) struct Metered<S> {
+    inner: S,
+    meter: Option<Arc<Meter>>,
+    rate: u64,
+}
+impl<S: Source> Metered<S> {
+    pub(crate) fn new(inner: S, meter: Option<Arc<Meter>>) -> Self {
+        let rate = u64::from(inner.sample_rate().get()) * u64::from(inner.channels().get());
+        Self { inner, meter, rate }
+    }
+}
+impl<S: Source> Iterator for Metered<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.inner.next();
+        if let Some(meter) = &self.meter {
+            if sample.is_some() {
+                meter.sample(self.rate)
+            } else {
+                meter.finish(End::Finished)
+            }
+        }
+        sample
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+impl<S: Source> Source for Metered<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)
+    }
 }
 
 /// Stops a queued source before it produces samples once the queue occurrence
@@ -200,6 +250,7 @@ pub(crate) fn append_preloaded_source(
     eq_params: &Arc<EqParams>,
     normalization_params: &Arc<NormalizationParams>,
     preload_token: PreloadToken,
+    meter: Option<Arc<Meter>>,
 ) -> DecodedTrackSpec {
     let normalized_source = NormalizationSource::new(
         decoded.source,
@@ -208,7 +259,10 @@ pub(crate) fn append_preloaded_source(
         track.replaygain_track_peak,
     );
     let eq_source = EqSource::new(normalized_source, Arc::clone(eq_params));
-    sink.append(PreloadGate::new(eq_source, preload_token));
+    sink.append(PreloadGate::new(
+        Metered::new(eq_source, meter),
+        preload_token,
+    ));
     decoded.spec
 }
 
@@ -260,7 +314,10 @@ where
         request.gain_db,
         request.peak,
     );
-    sink.append(EqSource::new(normalized_source, Arc::clone(eq_params)));
+    sink.append(Metered::new(
+        EqSource::new(normalized_source, Arc::clone(eq_params)),
+        request.meter.clone(),
+    ));
     Ok(ReopenedSession {
         session: AudioSession { output, sink },
         spec,

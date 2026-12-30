@@ -172,3 +172,5 @@ fn find_migration_backup(database_path: &Path) -> PathBuf {
         })
         .expect("migration should leave a verified pre-migration backup")
 }
+
+mod listening;

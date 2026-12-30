@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Result as SqlResult};
 use std::path::{Path, PathBuf};
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 pub(super) fn schema_version(conn: &Connection) -> SqlResult<u32> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -554,6 +554,41 @@ where
             }),
             9,
             10,
+            backup_path.as_deref(),
+        )?;
+    }
+
+    if version < 11 {
+        with_migration_context(
+            apply_migration(conn, 11, |tx| {
+                // No foreign key: the listen outlives the library entry.
+                tx.execute_batch(
+                    "
+                    CREATE TABLE IF NOT EXISTS listens (
+                        id TEXT PRIMARY KEY,
+                        track_id TEXT NOT NULL,
+                        started_ms INTEGER NOT NULL,
+                        offset_seconds INTEGER NOT NULL,
+                        heard_ms INTEGER NOT NULL,
+                        end_reason TEXT NOT NULL,
+                        title TEXT NOT NULL, artist TEXT NOT NULL,
+                        album TEXT NOT NULL, genre TEXT NOT NULL, year INTEGER,
+                        duration_ms INTEGER NOT NULL,
+                        qualifies INTEGER GENERATED ALWAYS AS (
+                            heard_ms >= 30000 OR (duration_ms > 0 AND heard_ms * 2 >= duration_ms)
+                        ) VIRTUAL
+                    );
+                    CREATE INDEX IF NOT EXISTS listens_started ON listens(started_ms);
+                    CREATE TABLE IF NOT EXISTS history_preferences (
+                        id INTEGER PRIMARY KEY CHECK(id=1),
+                        recording INTEGER NOT NULL, disclosed INTEGER NOT NULL
+                    );
+                    INSERT OR IGNORE INTO history_preferences VALUES (1,1,0);
+                ",
+                )
+            }),
+            10,
+            11,
             backup_path.as_deref(),
         )?;
     }

@@ -11,6 +11,7 @@ use crate::FrontendVisible;
 use crate::audio::eq::{EqParams, EqSource, TrackEqProfile};
 use crate::audio::normalization::{NormalizationParams, NormalizationSource};
 use crate::audio::output::AudioOutput;
+use crate::audio::session::Metered;
 use crate::audio::session::{
     AudioSession, DecodedTrackSpec, PreloadDecodeOutcome, SessionRestoreSpec, TRACK_START_FADE,
     append_preloaded_source, decode_preload_track, normalized_seek_position, open_session_at,
@@ -19,6 +20,7 @@ use crate::audio::session::{
 use crate::diagnostics::{DiagnosticKind, duration_ms_since, record_diagnostic};
 use crate::integrations::media::queue_metadata;
 use crate::library::database::Database;
+use crate::library::play_history::{End, Meter, PlayHistoryWriter};
 use crate::models::{PlaybackProgressPayload, PlaybackState, TrackEqOverride};
 use crate::playback::advance::AdvanceOutcome;
 use crate::playback::events::emit_queue_position_changed;
@@ -190,6 +192,8 @@ struct AudioRuntime {
     global_eq_params: Arc<EqParams>,
     normalization_params: Arc<NormalizationParams>,
     preferences: PlaybackPreferencesStore,
+    meter: Option<Arc<Meter>>,
+    queued_meter: Option<Arc<Meter>>,
     session: Option<AudioSession>,
     release_after_track_end: bool,
     // The loaded source owns automatic transitions; never borrow an ingress ticket.
@@ -229,6 +233,8 @@ pub(crate) fn run_audio_thread(
         global_eq_params: global_eq_params_thread,
         normalization_params: normalization_params_thread,
         preferences,
+        meter: None,
+        queued_meter: None,
         session: None,
         release_after_track_end: false,
         source_ticket: None,
@@ -503,6 +509,7 @@ impl AudioRuntime {
     }
 
     fn shutdown(&mut self, done: mpsc::Sender<()>) -> ControlFlow<()> {
+        self.finish_listen(End::Shutdown);
         stop_audio_session(&mut self.session);
         let _ = done.send(());
         ControlFlow::Break(())
@@ -586,6 +593,7 @@ impl AudioRuntime {
                     debug_log_event("audio_thread", "Failed to open audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to open audio source.");
                     self.record_load_failed(Some(duration_ms_since(load_start)));
+                    self.finish_listen(End::Error);
                     self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
@@ -601,6 +609,7 @@ impl AudioRuntime {
                     debug_log_event("audio_thread", "Failed to decode audio source.");
                     eprintln!("[AudioPlayer][ERROR] Failed to decode audio source.");
                     self.record_load_failed(Some(duration_ms_since(load_start)));
+                    self.finish_listen(End::Error);
                     self.end_session(load_id);
                     return ControlFlow::Continue(());
                 }
@@ -620,6 +629,7 @@ impl AudioRuntime {
             ),
         );
 
+        self.finish_listen(End::Skipped);
         let reused_output = self.session.is_some();
         let mut output = match self.session.take() {
             Some(active) => {
@@ -640,6 +650,7 @@ impl AudioRuntime {
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to open audio output.");
                         self.record_load_failed(Some(duration_ms_since(load_start)));
+                        self.finish_listen(End::Error);
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -669,6 +680,7 @@ impl AudioRuntime {
                     Err(_err) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to reopen audio output.");
                         self.record_load_failed(Some(duration_ms_since(load_start)));
+                        self.finish_listen(End::Error);
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -710,7 +722,14 @@ impl AudioRuntime {
             track.replaygain_track_peak,
         );
         let eq_source = EqSource::new(normalized_source, Arc::clone(&track_eq));
-        sink.append(eq_source.fade_in(TRACK_START_FADE));
+        let meter = self
+            .app_handle
+            .try_state::<PlayHistoryWriter>()
+            .and_then(|w| w.meter(&track));
+        sink.append(Metered::new(
+            eq_source.fade_in(TRACK_START_FADE),
+            meter.clone(),
+        ));
         debug_log_event("audio_thread", "Source appended to sink");
 
         let mut seek_used_fallback = false;
@@ -724,6 +743,7 @@ impl AudioRuntime {
                 debug_log_event("audio_thread", "Initial seek failed; attempting fallback.");
                 eprintln!("[AudioPlayer][WARN] Initial seek failed after load; using fallback");
                 let fallback_request = SessionRestoreSpec {
+                    meter: meter.clone(),
                     path: path.clone(),
                     position_secs,
                     volume: pending_volume.as_ref().copied().unwrap_or_else(|| {
@@ -745,6 +765,7 @@ impl AudioRuntime {
                     Err(_fallback_error) => {
                         eprintln!("[AudioPlayer][ERROR] Initial fallback seek failed.");
                         self.record_load_failed(Some(duration_ms_since(load_start)));
+                        self.finish_listen(End::Error);
                         self.end_session(load_id);
                         return ControlFlow::Continue(());
                     }
@@ -816,6 +837,7 @@ impl AudioRuntime {
             &format!("Track loaded in {:?}.", load_start.elapsed()),
         );
 
+        self.meter = meter;
         self.session = Some(AudioSession { output, sink });
         self.source_ticket = Some(ticket);
         self.source_load_id = Some(load_id);
@@ -863,6 +885,7 @@ impl AudioRuntime {
                 }
                 let track = state.current_track.as_ref()?;
                 Some(SessionRestoreSpec {
+                    meter: self.meter.clone(),
                     path: state.current_path.clone()?,
                     position_secs: state.position_secs,
                     volume: state.volume,
@@ -899,6 +922,7 @@ impl AudioRuntime {
                     Err(_) => {
                         eprintln!("[AudioPlayer][ERROR] Failed to restore playback session.");
                         self.record_load_failed(None);
+                        self.finish_listen(End::Error);
                         self.end_session(load_id);
                         return;
                     }
@@ -919,7 +943,17 @@ impl AudioRuntime {
         }
     }
 
+    fn finish_listen(&mut self, reason: End) {
+        for meter in [self.meter.take(), self.queued_meter.take()]
+            .into_iter()
+            .flatten()
+        {
+            meter.finish(reason);
+        }
+    }
+
     fn end_session(&mut self, load_id: LoadId) {
+        self.finish_listen(End::Stopped);
         if let Some(active) = self.session.take() {
             active.sink.stop();
         }
@@ -951,6 +985,7 @@ impl AudioRuntime {
                     position,
                     state.is_playing,
                     SessionRestoreSpec {
+                        meter: self.meter.clone(),
                         path: state.current_path.clone()?,
                         position_secs: position,
                         volume: state.volume,
@@ -1074,6 +1109,7 @@ impl AudioRuntime {
     }
 
     fn clear_preload(&mut self) {
+        self.queued_meter = None;
         match self.inner.lock() {
             Ok(mut state) => {
                 let owns_state = self.owns_state(&state);
@@ -1112,6 +1148,7 @@ impl AudioRuntime {
                     recovery_request = state.current_path.as_ref().map(|path| {
                         let track = state.current_track.as_ref();
                         SessionRestoreSpec {
+                            meter: self.meter.clone(),
                             path: path.clone(),
                             position_secs: state.position_secs,
                             volume: state.volume,
@@ -1167,6 +1204,7 @@ impl AudioRuntime {
                 }
                 Err(_) => {
                     eprintln!("[AudioPlayer][ERROR] Failed to recover stalled audio output.");
+                    self.finish_listen(End::Error);
                     self.end_session(load_id);
                 }
             }
@@ -1317,6 +1355,10 @@ impl AudioRuntime {
             latest_profile,
         );
         if committed {
+            self.queued_meter = self
+                .app_handle
+                .try_state::<PlayHistoryWriter>()
+                .and_then(|w| w.meter(&fresh_track));
             append_preloaded_source(
                 &active.sink,
                 &fresh_track,
@@ -1324,6 +1366,7 @@ impl AudioRuntime {
                 &next_eq,
                 &self.normalization_params,
                 token.clone(),
+                self.queued_meter.clone(),
             );
         }
         settle_preload_commit(
@@ -1455,6 +1498,7 @@ impl AudioRuntime {
         };
 
         if let Some((track_id, active_eq, payload)) = promoted {
+            self.meter = self.queued_meter.take();
             self.eq_params = active_eq.unwrap_or_else(|| Arc::clone(&self.global_eq_params));
             finish_gapless_promotion(transition, || {
                 emit_queue_position_changed(&self.app_handle, &payload);

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   clearPlayHistory: vi.fn(),
+  configureHistory: vi.fn(),
   getArtworkCacheSize: vi.fn(),
   getDiagnosticsSnapshot: vi.fn(),
   invalidateArtwork: vi.fn(),
@@ -24,6 +25,8 @@ vi.mock("../../infrastructure/ipc/tauri", async (importOriginal) => {
   return {
     ...actual,
     clearPlayHistory: mocks.clearPlayHistory,
+    historyPreferences: async () => [true, false, false],
+    configureHistory: mocks.configureHistory,
     getDiagnosticsSnapshot: mocks.getDiagnosticsSnapshot,
     setDiagnosticsEnabled: mocks.setDiagnosticsEnabled,
     setVolume: mocks.setVolume,
@@ -39,6 +42,7 @@ vi.mock("../../shared/hooks/useArtwork", () => ({
 import { useHistoryRevisionStore } from "../../shared/state/historyRevisionStore";
 import { useToastStore } from "../../shared/state/toastStore";
 import { usePlayerStore } from "../playback/playerStore";
+import { HistoryNotice } from "./historyPreferences";
 import SettingsModal from "./SettingsModal";
 import { useSettingsStore } from "./settingsStore";
 
@@ -338,4 +342,38 @@ describe("SettingsModal diagnostics", () => {
       ).toBe(true),
     );
   });
+});
+
+it("shares the one-time choice and Private Session with Storage and preserves settings on failure", async () => {
+  const notice = render(<HistoryNotice />);
+  fireEvent.click(await screen.findByRole("button", { name: "Turn off" }));
+  await waitFor(() =>
+    expect(screen.queryByText(/Listening history is on/)).toBeNull(),
+  );
+  expect(mocks.configureHistory).toHaveBeenCalledWith(false, false);
+  notice.unmount();
+  render(
+    <>
+      <HistoryNotice />
+      <SettingsModal isOpen initialTab="storage" onClose={vi.fn()} />
+    </>,
+  );
+  expect(screen.queryByText(/Listening history is on/)).toBeNull();
+  const recording = screen.getByLabelText<HTMLInputElement>(
+    "Record listening history",
+  );
+  expect(recording.checked).toBe(false);
+  mocks.configureHistory.mockRejectedValueOnce(new Error("locked"));
+  fireEvent.click(recording);
+  await screen.findByText(/previous history settings still apply/);
+  expect(recording.checked).toBe(false);
+  fireEvent.click(recording);
+  await waitFor(() => expect(recording.checked).toBe(true));
+  const session = screen.getByLabelText<HTMLInputElement>("Private Session");
+  fireEvent.click(session);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "End session", hidden: true }),
+  );
+  await waitFor(() => expect(session.checked).toBe(false));
+  expect(mocks.configureHistory).toHaveBeenLastCalledWith(true, false);
 });

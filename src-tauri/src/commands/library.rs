@@ -880,6 +880,27 @@ fn base64_encode(data: &[u8]) -> String {
 
 #[tauri::command]
 #[specta::specta]
+pub fn history_preferences(app: AppHandle) -> (bool, bool, bool) {
+    app.state::<PlayHistoryWriter>().preferences()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_history(
+    app: AppHandle,
+    recording: bool,
+    private_session: bool,
+) -> Result<(), AppError> {
+    super::worker::run_blocking_app("History preferences", move || {
+        app.state::<PlayHistoryWriter>()
+            .configure(recording, private_session)
+            .map_err(AppError::Database)
+    })
+    .await?
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn clear_play_history(app: AppHandle) -> Result<(), AppError> {
     run_clear_play_history_blocking(move || {
         app.state::<PlayHistoryWriter>()
