@@ -24,6 +24,8 @@ pub fn ipc_builder() -> Builder<tauri::Wry> {
             lib_cmds::search,
             lib_cmds::get_track_artwork,
             lib_cmds::clear_artwork_cache,
+            commands::waveform::get_waveform,
+            commands::waveform::clear_waveform_cache,
             lib_cmds::get_artwork_cache_revision,
             lib_cmds::get_recently_played,
             lib_cmds::get_top_artists_played,

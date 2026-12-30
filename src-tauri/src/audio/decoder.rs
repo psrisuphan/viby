@@ -284,7 +284,7 @@ mod opus_tests;
 #[cfg(test)]
 mod seek_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub struct SeekableFileSource {
     file: File,

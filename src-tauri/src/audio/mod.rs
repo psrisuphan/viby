@@ -39,3 +39,4 @@ pub mod normalization;
 /// AutoEQ optimizer and target curves.
 pub mod autoeq;
 pub(crate) mod embedded_curves;
+pub(crate) mod waveform;

@@ -72,6 +72,7 @@ pub(super) fn initialize_persistence<R: tauri::Runtime>(
 
     // Inject persistence states into Tauri Manager so commands and the exit path share them.
     app.manage(db.clone());
+    app.manage(crate::commands::waveform::WaveformCache::new(app_data_dir));
     app.manage(play_history_writer);
     app.manage(Mutex::new(db));
     app.manage(preferences.clone());

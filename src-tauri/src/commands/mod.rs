@@ -19,3 +19,4 @@ pub mod library;
 
 /// Playlist commands — create, delete, add/remove tracks
 pub mod playlist;
+pub(crate) mod waveform;
