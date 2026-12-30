@@ -168,3 +168,77 @@ fn valid_preloaded_source_keeps_gapless_samples_after_metadata_refresh() {
     assert_eq!(source.next(), Some(0.25));
     assert_eq!(source.next(), Some(0.25));
 }
+
+#[test]
+fn metered_gapless_repeat_and_seek_recovery_only_count_consumed_content() {
+    use crate::library::{database::Database, play_history::PlayHistoryWriter};
+    let db = Database::open(":memory:").unwrap();
+    let history = PlayHistoryWriter::new(db.clone()).unwrap();
+    let track = test_track("A", 4.);
+    let mut queue = PlaybackQueue::new();
+    queue.replace(vec![track.clone(), track.clone()]);
+    let (token, _) = queue.preload_candidate().unwrap();
+    token.hold_until_promotion();
+    let source = || TestSource {
+        samples: vec![0.5; 48000 * 4].into_iter(),
+    };
+    let first = history.meter(&track).unwrap();
+    let mut playing = Metered::new(source(), Some(first.clone())).pausable(true);
+    assert!(playing.by_ref().take(48000).all(|v| v == 0.));
+    history.flush_for_test();
+    assert!(db.listens_for_test().is_empty());
+    playing.set_paused(false);
+    let mut next = PreloadGate::new(Metered::new(source(), history.meter(&track)), token.clone());
+    assert_eq!(playing.by_ref().take(48000).count(), 48000);
+    drop(playing);
+    let reopened = Metered::new(source().skip_duration(Duration::from_secs(3)), Some(first));
+    assert_eq!(reopened.count(), 48000);
+    assert!(next.by_ref().take(48000).all(|v| v == 0.));
+    history.flush_for_test();
+    assert_eq!(db.listens_for_test(), [(2000, true, "finished".into())]);
+    queue.commit_preloaded_next(token).unwrap();
+    assert_eq!(next.count(), 192000);
+    history.shutdown();
+    assert_eq!(
+        db.listens_for_test(),
+        [
+            (2000, true, "finished".into()),
+            (4000, true, "finished".into())
+        ]
+    );
+}
+
+#[test]
+fn stereo_native_seeks_and_player_pause_preserve_only_rendered_time() {
+    use crate::library::{database::Database, play_history::PlayHistoryWriter};
+    use rodio::buffer::SamplesBuffer;
+    let db = Database::open(":memory:").unwrap();
+    let history = PlayHistoryWriter::new(db.clone()).unwrap();
+    let track = test_track("stereo", 60.);
+    let input = SamplesBuffer::new(
+        ChannelCount::new(2).unwrap(),
+        SampleRate::new(48000).unwrap(),
+        vec![0.25; 96000 * 60],
+    );
+    let mut source = Metered::new(input, history.meter(&track));
+    assert_eq!(source.by_ref().take(96000).count(), 96000);
+    source.try_seek(Duration::from_secs(50)).unwrap();
+    assert_eq!(source.by_ref().take(96000).count(), 96000);
+    source.try_seek(Duration::from_secs(48)).unwrap();
+
+    // Drive the actual player without a device. A blocked SQLite writer
+    // cannot prevent the player from draining its sources.
+    let (player, mut output) = Player::new();
+    db.with_writer_lock_for_test(|| {
+        player.pause();
+        player.append(source);
+        assert!(output.by_ref().take(96000).all(|s| s == 0.));
+        player.play();
+        assert_eq!(
+            output.by_ref().take_while(|s| *s == 0.25).count(),
+            12 * 96000
+        );
+    });
+    history.shutdown();
+    assert_eq!(db.listens_for_test(), [(14000, false, "finished".into())]);
+}

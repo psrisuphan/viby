@@ -28,6 +28,8 @@ pub fn ipc_builder() -> Builder<tauri::Wry> {
             lib_cmds::get_recently_played,
             lib_cmds::get_top_artists_played,
             lib_cmds::get_recently_added_tracks,
+            lib_cmds::history_preferences,
+            lib_cmds::configure_history,
             lib_cmds::clear_play_history,
             play_cmds::play_track,
             play_cmds::play_tracks,

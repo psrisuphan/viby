@@ -116,6 +116,10 @@ export const commands = {
     __TAURI_INVOKE<TopArtist[]>("get_top_artists_played"),
   getRecentlyAddedTracks: () =>
     __TAURI_INVOKE<Track[]>("get_recently_added_tracks"),
+  historyPreferences: () =>
+    __TAURI_INVOKE<[boolean, boolean, boolean]>("history_preferences"),
+  configureHistory: (recording: boolean, privateSession: boolean) =>
+    __TAURI_INVOKE<null>("configure_history", { recording, privateSession }),
   clearPlayHistory: () => __TAURI_INVOKE<null>("clear_play_history"),
   /**
    *  Play a track by its library ID.

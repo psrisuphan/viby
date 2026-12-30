@@ -21,7 +21,49 @@ impl Database {
     }
 
     pub fn clear_play_history(&self) -> SqlResult<()> {
-        self.writer().execute("DELETE FROM play_history", [])?;
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM play_history", [])?;
+        tx.execute("DELETE FROM listens", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn history_preferences(&self) -> SqlResult<(bool, bool)> {
+        self.reader().query_row(
+            "SELECT recording, disclosed FROM history_preferences WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    pub(crate) fn save_history_preferences(&self, recording: bool) -> SqlResult<()> {
+        self.writer().execute(
+            "UPDATE history_preferences SET recording=?1, disclosed=1 WHERE id=1",
+            [recording],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_listen(
+        &self,
+        id: &str,
+        track: &Track,
+        started_ms: i64,
+        heard_ms: i64,
+        reason: &str,
+    ) -> SqlResult<()> {
+        // SQLite applies the local rules for the start instant, including DST.
+        // Freeze that offset and metadata on first insert, even across a move.
+        self.writer().execute(
+            "INSERT INTO listens (id, track_id, started_ms, offset_seconds, heard_ms, end_reason,
+                                  title, artist, album, genre, year, duration_ms)
+             VALUES (?1, ?2, ?3, unixepoch(?3/1000,'unixepoch','localtime') - ?3/1000,
+                     ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET heard_ms=excluded.heard_ms, end_reason=excluded.end_reason",
+            params![id,track.id,started_ms,heard_ms,reason,track.title,track.artist,
+                    track.album,track.genre,track.year,(track.duration_secs * 1000.).round() as i64],
+        )?;
         Ok(())
     }
 
