@@ -54,12 +54,12 @@ jobs:
             fi
           fi
           echo "required=$required" >> "$GITHUB_OUTPUT"
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: steps.scan.outputs.required == 'true'
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: steps.scan.outputs.required == 'true'
         with:
           category: '/language:${{ matrix.language }}'
@@ -96,7 +96,7 @@ jobs:
               echo "required=false" >> "$GITHUB_OUTPUT"
             fi
           fi
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         if: steps.audit.outputs.required == 'true'
         with:
           tool: cargo-audit@0.23.0
